@@ -1,0 +1,30 @@
+Item,Category,Designator,Qty,Comment / Value,MPN,LCSC Part #,Footprint,Technical Notes
+1,Alarm_In/Power/Safety_Brake,"R_LED1, R_LA1, R_LA2, R_LA3, R_LA4, R_LA5, R_LA6, R_LBRK",8,1k,RC0603FR-071KL,C21190,Resistor_SMD:R_0603_1608Metric,Tro han dong LED nguon 5V / Alarm / Brake
+2,Alarm_In,"R_ALM1, R_ALM2, R_ALM3, R_ALM4, R_ALM5, R_ALM6",6,4.7k,RC0805FR-074K7L,C17673,Resistor_SMD:R_0805_2012Metric,Tro han dong 4.7k 0805 chiu cham 24V cho 6 kenh ALM1..6 Domino 5V -> 3.3V truoc IC dem 5V-tolerant SN74LVC245ADWR
+3,Alarm_In/ESD_Protection,"DZ1, DZ2, DZ3, DZ4, DZ5, DZ6, DZ_TX1, DZ_RX1, DZ_EXP1, DZ_EXP2, DZ_EXP3, DZ_EXP4",12,BZT52C3V3,BZT52C3V3,C8559,Diode_SMD:D_SOD-123,"Zener 3.3V 500mW BZT52C3V3 SOD-123 2-pin kep ap bao ve dau vao SN74LVC245ADWR, UART1 J_SYS.2..3 (sau R_UART1..2) & ADC/GPIO J_EXP5.1,4,5,6 (sau R_EXP1..4) (1=K, 2=A)"
+4,Alarm_In/Encoder_In/Expansion/Motion_Out/Power/Safety_Brake,"J_PWR, J_STEP, J_DIR, J_ENA, J_ALM, J_ENC_L, J_ENC_H, J_SYS, J_EXP1, J_EXP2, J_EXP3, J_EXP4, J_EXP5, J_EXP6, J_EXP7, J_EXP8, J_EXP9, J_EXP10, J_EXP11, J_EXP12, J_EXP13, J_EXP14",22,"Phoenix PT 1,5/6-3,5-H","Phoenix PT 1,5/6-3,5-H",C6368705,"TerminalBlock_Phoenix:TerminalBlock_Phoenix_PT-1,5-6-3.5-H_1x06_P3.50mm_Horizontal",Domino 6P 3.5mm giao tiep 5V cong nghiep: Xuat 3.3V->5V (SN74HCT245DWR + 33R + SMBJ5.0A) & Nhan 5V->3.3V (RC 100R/220pF + BZT52C3V3 + 74LVC245A / SN74LVC245ADWR)
+5,Alarm_In,"LED_A1, LED_A2, LED_A3, LED_A4, LED_A5, LED_A6",6,RED,0603 Red LED,C2286,LED_SMD:LED_0603_1608Metric,"LED do bao loi truc 1..6 (2=A, 1=K active-low)"
+6,DFT_TestPoint,"TP_GND, TP_5VIN, TP_5V, TP_3V3, TP_BRK",5,TestPoint_D1.5mm,TestPoint_D1.5mm,N/A,TestPoint:TestPoint_Pad_D1.5mm,Diem do kiem thu GND / +5V_IN / +5V / +3V3 / BRAKE_24V_SW
+7,Encoder_In/Safety_Brake/IO_Protection,"R_E1, R_E2, R_E3, R_E4, R_E5, R_E6, R_E7, R_E8, R_E9, R_E10, R_E11, R_E12, R_G1, R_UART1, R_UART2, R_EXP1, R_EXP2, R_EXP3, R_EXP4",19,100R,RC0603FR-07100RL,C22775,Resistor_SMD:R_0603_1608Metric,Tro loc RC 100R ENC1..6_A/B Domino 5V truoc IC dem ha ap 5V->3.3V 74LVC245A / SN74LVC245ADWR va tro han dong bao ve UART1 J_SYS.2..3 / ADC J_EXP5.1..6 / Gate Q1
+8,Encoder_In,"C_E1, C_E2, C_E3, C_E4, C_E5, C_E6, C_E7, C_E8, C_E9, C_E10, C_E11, C_E12",12,220pF_C0G,0603CG221J500NT,C1604,Capacitor_SMD:C_0603_1608Metric,Tu loc RC 220pF 50V C0G/NP0 (fc=7.23MHz) cho 12 kenh Encoder ENC1..6_A/B Domino 5V truoc 74LVC245A / SN74LVC245ADWR
+9,MCU_Socket,"J20, J21",2,PinSocket_2x30_2.54mm,PinSocket_2x30_2.54mm,C124376,Connector_PinHeader_2.54mm:PinHeader_2x30_P2.54mm_Vertical,Socket 2x30 hang D/C va B/A cho bo STM32H723ZGT6 LXB723ZG-P1
+10,Mechanical,"H1, H2, H3, H4",4,MountingHole_3.2mm_M3,MountingHole_3.2mm_M3,N/A,MountingHole:MountingHole_3.2mm_M3,Lo bat oc co dinh M3 (Keepout >= 2mm)
+11,Motion_Out/Encoder_In/PDN/Power/USB_Comm,"C4, C_MCU1, C_MCU2, C_BUF1, C_BUF2, C_BUF3, C_BUF4, C_BUF5, C_BUF6, C_USB",10,100nF_50V,CL10B104KB8NNNC,C14663,Capacitor_SMD:C_0603_1608Metric,Tu bypass cao tan 100nF 50V X7R cho U2..U7 & MCU
+12,Motion_Out,"R_ST1, R_ST2, R_ST3, R_ST4, R_ST5, R_ST6, R_DR1, R_DR2, R_DR3, R_DR4, R_DR5, R_DR6, R_EN1, R_EN2, R_EN3, R_EN4, R_EN5, R_EN6",18,33R,RC0603FR-0733RL,C23179,Resistor_SMD:R_0603_1608Metric,Tro damping 33R triet ringing STEP/DIR/ENA 6 truc Domino 5V
+13,Motion_Out,"U2, U3, U4",3,74HCT245DW,SN74HCT245DWR,C5642,Package_SO:SOIC-20W_7.5x12.8mm_P1.27mm,IC dem nang ap 3.3V->5V push-pull +-24mA 74HCT245 / SN74HCT245DWR cho STEP/DIR/ENA 6 truc & PB14
+14,PDN/Power,"C3, C_MCU3",2,10uF_25V,CL31A106KAHNNNE,C13585,Capacitor_SMD:C_1206_3216Metric,Tu MLCC 10uF 25V 1206 chong suy giam DC Bias
+15,Power,"C1, C2",2,100uF_16V,Low-ESR 100uF/16V,C134542,Capacitor_THT:CP_Radial_D6.3mm_P2.50mm,Tu hoa Low-ESR 16V (>3x Derating) truoc va sau Schottky
+16,Power,F1,1,2A_PTC,1206L200SLYR,C70068,Fuse:Fuse_1206_3216Metric,Cau chi tu phuc hoi PTC 2A 1206
+17,Power,LED1,1,BLUE,0603 Blue LED,C72043,LED_SMD:LED_0603_1608Metric,"LED xanh duong bao nguon +5V (2=A, 1=K)"
+18,Power,D1,1,SMBJ5.0A,SMBJ5.0A,C80854,Diode_SMD:D_SMB,"TVS 5V 600W chong xung/set (1=K:+5V_PROT, 2=A:GND)"
+19,Power,"D2, D4",2,SS34_3A,SS34,C8678,Diode_SMD:D_SMA,"Schottky 3A 40V chong nguoc cuc & OR-ing (2=A:+5V_PROT, 1=K:+5V)"
+20,SMT_DFMA,"FID1, FID2, FID3",3,Fiducial_1mm_Mask2mm,Fiducial_1mm_Mask2mm,N/A,Fiducial:Fiducial_1mm_Mask2mm,Diem dinh vi quang hoc may dan SMT
+21,Safety_Brake/Alarm_In,"R_PD_BRK, R_PD1, R_PU1, R_PU2, R_PU3, R_PU4, R_PU5, R_PU6",8,10k,RC0603FR-0710KL,C25804,Resistor_SMD:R_0603_1608Metric,Tro keo xuong 10k khoa phanh luc MCU reset & tro keo len 10k truc tiep +5V cho 6 kenh /ALM1_IN..ALM6_IN
+22,Safety_Brake,LED_BRK,1,GREEN,0603 Green LED,C72041,LED_SMD:LED_0603_1608Metric,"LED xanh bao nha phanh (2=A, 1=K)"
+23,Safety_Brake,Q1,1,IRLR024NPBF,IRLR024NPBF,C37538,Package_TO_SOT_SMD:TO-252-2,N-MOSFET 55V 17A Logic-Level TO-252 lai phanh 24V
+24,Safety_Brake,D3,1,SMBJ26CA,SMBJ26CA,C123844,Diode_SMD:D_SMB,"TVS 26V 600W kep xung cam ung phanh 24V (<42V, khong nguoc ve 5V)"
+25,USB_Comm,"R_CC1, R_CC2",2,5.1k,RC0603FR-075K1L,C23186,Resistor_SMD:R_0603_1608Metric,Tro CC1/CC2 5.1k USB-C UFP Sink
+26,USB_Comm,J2,1,TYPE-C-31-M-12,TYPE-C-31-M-12,C165948,Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12,Cong USB-C 16P nap/debug (vo noi GND)
+27,USB_Comm,U_ESD,1,USBLC6-2SC6,USBLC6-2SC6,C7519,Package_TO_SOT_SMD:SOT-23-6,IC chong ESD duong USB D+/D- & VBUS SOT-23-6 USBLC6-2SC6
+28,Encoder_In/Alarm_In,"U5, U6, U7",3,74LVC245ADWR,SN74LVC245ADWR,C7843,Package_SO:SOIC-20W_7.5x12.8mm_P1.27mm,IC dem ha ap 5V->3.3V 5V-tolerant 5.5V 74LVC245A / SN74LVC245ADWR cho 12 kenh Encoder J_ENC_L/J_ENC_H & 6 kenh Alarm J_ALM Domino 5V
+29,Power,JP_5V_MCU,1,JUMPER_5V_MCU,PinHeader_1x02_P2.54mm_Vertical,C492401,Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical,Jumper chon nguon +5V Shield cap sang /5V_MCU (J20.3..4) chong xung dot VBUS khi cam USB-C tren bo loi LXB723ZG-P1

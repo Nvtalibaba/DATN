@@ -1,0 +1,117 @@
+(version 1)
+# ==============================================================================
+# QUY TAC DRC CONG NGHIEP CHUAN IPC-2221B / IPC-2152 / IEC 60664-1
+# Ap dung cho Robot 6-DOF Industrial Shield v4.9-IND (ke thua v4.8-IND / v4.7-IND, STM32H723ZGT6)
+# ==============================================================================
+
+# 1. Cach dien tang cuong 6.0mm (du phong cho he thong 220VAC)
+(rule "HV_220VAC_Primary_to_Secondary_Reinforced_Isolation"
+  (condition "A.NetClass == 'HV_220VAC' && B.NetClass != 'HV_220VAC'")
+  (constraint clearance (min 6.0mm)))
+
+# 2. Cach dien co ban 3.0mm cho day L/N 220VAC
+(rule "HV_220VAC_Line_to_Neutral_Clearance"
+  (condition "A.NetClass == 'HV_220VAC' && B.NetClass == 'HV_220VAC'")
+  (constraint clearance (min 3.0mm))
+  (constraint track_width (min 1.5mm) (opt 2.5mm)))
+
+# 3. Cach dien 2.5mm cho vung cach ly quang/galvanic
+(rule "Galvanic_Isolation_Barrier_2_5mm"
+  (condition "A.NetClass == 'Isolated_IO' && B.NetClass != 'Isolated_IO'")
+  (constraint clearance (min 2.5mm)))
+
+# 4. Quy tac Duong nguon & Phanh 24VDC (Dong lon, chong phong dien cam ung)
+(rule "Industrial_24VDC_Power_Rail"
+  (condition "A.NetClass == 'Power_24V' || A.NetName == 'BRAKE_OUT'")
+  (constraint track_width (min 0.8mm) (opt 1.2mm))
+  (constraint clearance (min 0.30mm))
+  (constraint via_diameter (min 0.8mm))
+  (constraint hole_size (min 0.4mm)))
+
+# 5. Quy tac Duong nguon Logic +5VIN / +5V_PROT / +5V / /5V_MCU / +3V3 / GND (tru chan fine-pitch 0.20mm noi bo J2 USB-C)
+(rule "Logic_Power_5V_3V3_Rail"
+  (condition "(A.NetClass == 'Power_Logic' || A.NetName == '+5VIN' || A.NetName == '+5V_PROT' || A.NetName == '+5V' || A.NetName == '/5V_MCU' || A.NetName == '+3V3' || A.NetName == 'GND') && !(A.NetName == 'GND' && B.NetName == 'VBUS_USB')")
+  (constraint track_width (min 0.40mm) (opt 0.80mm))
+  (constraint clearance (min 0.20mm))
+  (constraint via_diameter (min 0.60mm))
+  (constraint hole_size (min 0.30mm)))
+
+# 6. Khoang cach an toan tu moi lop dong den mep cat bo mach (IPC-2221B)
+(rule "Copper_to_Board_Edge_Safety"
+  (constraint edge_clearance (min 0.40mm)))
+
+# 7. Vung cam dong >= 2.0mm quanh 4 lo bat oc co khi M3 (Keepout >= 6.8mm OD)
+(rule "Mechanical_M3_Hole_Clearance"
+  (condition "A.Type == 'Pad' && A.Pad_Type == 'NPTH' && A.Hole_Size_X >= 2.5mm")
+  (constraint hole_clearance (min 2.0mm)))
+
+# 8. Quy tac chan Fine-Pitch cong USB-C (0.20mm vat ly GND-VBUS, 0.15mm USB diff > 5mil fab)
+(rule "USB_C_FinePitch_Connector_Clearance"
+  (condition "(A.NetClass == 'Power_USB' && B.NetClass == 'Power_USB') || ((A.NetName == 'VBUS_USB' || A.NetName == 'USB_DM' || A.NetName == 'USB_DP' || A.NetName == '/PA11' || A.NetName == '/PA12' || A.NetName == 'CC1' || A.NetName == 'CC2') && (B.NetName == 'VBUS_USB' || B.NetName == 'USB_DM' || B.NetName == 'USB_DP' || B.NetName == '/PA11' || B.NetName == '/PA12' || B.NetName == 'CC1' || B.NetName == 'CC2')) || (A.NetName == 'GND' && B.NetName == 'VBUS_USB')")
+  (constraint clearance (min 0.15mm)))
+
+# 9. Chuan IPC-6012 Class 3 do day vanh dong (Annular Ring >= 0.15mm) & lo khoan Via >= 0.30mm (JLCPCB)
+(rule "IPC6012_Class3_Via_Annular_Ring_and_Drill"
+  (condition "A.Type == 'Via'")
+  (constraint annular_width (min 0.15mm))
+  (constraint hole_size (min 0.30mm)))
+
+# 10. Chuan IPC-A-610 khoang cach chu in lua den pad han >= 0.15mm (chong dinh muc in len thiec han)
+(rule "Silkscreen_to_SolderMask_Clearance"
+  (condition "A.Type == 'Text' && (A.Layer == 'F.SilkS' || A.Layer == 'B.SilkS') && B.Type == 'Pad' && B.Pad_Type != 'NPTH'")
+  (constraint silk_clearance (min 0.15mm)))
+
+# 11. Chuan IPC-6012 Class 3 do rong mach dong toi thieu >= 0.20mm (chong dut mach an mon JLCPCB)
+(rule "IPC6012_Class3_Minimum_Track_Width"
+  (constraint track_width (min 0.20mm)))
+
+# 12. Chuan IPC-2221B chong moc soi dan dien CAF (khoang cach thanh lo khoan khac net >= 0.45mm)
+(rule "IPC2221B_CAF_Hole_to_Hole_Clearance"
+  (condition "A.NetName != B.NetName")
+  (constraint hole_to_hole (min 0.45mm)))
+
+# 13. Chuan gia cong Via cong nghiep JLCPCB khong phu phi & IPC-6012 Class 3 (Via >= 0.60mm / Drill >= 0.30mm)
+(rule "JLCPCB_IPC6012_Standard_Via_Tooling"
+  (condition "A.Type == 'Via'")
+  (constraint via_diameter (min 0.60mm))
+  (constraint hole_size (min 0.30mm)))
+
+# 14. San an toan khoang ho dong toan bo mach chuan IPC-2221B / JLCPCB (>= 0.15mm)
+(rule "IPC2221B_Global_Copper_Clearance_Floor"
+  (constraint clearance (min 0.15mm)))
+
+# 15. Chuan IPC-A-610 chieu cao & do day net chu in lua de doc khi bao tri (>= 0.80mm / 0.15mm)
+(rule "IPC_A610_Silkscreen_Text_Readability"
+  (condition "A.Type == 'Text' && (A.Layer == 'F.SilkS' || A.Layer == 'B.SilkS')")
+  (constraint text_height (min 0.80mm))
+  (constraint text_thickness (min 0.15mm)))
+
+(rule "IPC_2221B_Board_Edge_Copper_Keepout"
+    (constraint edge_clearance (min 0.50mm))
+)
+
+# 17. Khoa cung dong tai & cach ly ngo ra cuon phanh co khi 24V Q1 IRLR024NPBF (IEC 61800-5-2 / ISO 13849-1)
+(rule "IEC61800_PB14_Brake_Drain_Output_Current_Guard"
+  (condition "A.NetName == 'BRAKE_OUT'")
+  (constraint track_width (min 0.80mm) (opt 1.00mm))
+  (constraint clearance (min 0.30mm)))
+
+# 18. Khoa cung do rong ray phan phoi nguon chinh +5VIN / +5V_PROT / +5V / /5V_MCU / +3V3 chuan IPC-2152 (>= 0.70mm)
+(rule "IPC2152_Primary_5V_3V3_Distribution_Current_Capacity"
+  (condition "A.NetName == '+5VIN' || A.NetName == '+5V_PROT' || A.NetName == '+5V' || A.NetName == '/5V_MCU' || A.NetName == '+3V3'")
+  (constraint track_width (min 0.70mm) (opt 1.00mm)))
+
+# 19. Khoa cung cach ly an toan chan tham chieu Analog 16-bit VREF+ STM32H723 (J20.12 = NC) & ngo vao Analog/GPIO J_EXP5
+(rule "IPC2221B_VREF_Analog_Reference_Minimum_Width"
+  (condition "A.NetName == 'unconnected-(J20-P12-Pad12)' || A.NetName == '/PC0_IO' || A.NetName == '/PC3_C_IO' || A.NetName == '/PA5_IO' || A.NetName == '/PA3_IO'")
+  (constraint track_width (min 0.25mm) (opt 0.45mm)))
+
+# 20. Khoa cung do rong 18 mang ngo vao cong nghiep /ALM1..6_IN & /ENC1..6_A/B_IN chong xung >= 0.35mm (IEC 61131-2)
+(rule "IEC61131_2_Field_IO_Terminal_Surge_Track_Width"
+  (condition "A.NetName == '/ALM1_IN' || A.NetName == '/ALM2_IN' || A.NetName == '/ALM3_IN' || A.NetName == '/ALM4_IN' || A.NetName == '/ALM5_IN' || A.NetName == '/ALM6_IN' || A.NetName == '/ENC1_A_IN' || A.NetName == '/ENC1_B_IN' || A.NetName == '/ENC2_A_IN' || A.NetName == '/ENC2_B_IN' || A.NetName == '/ENC3_A_IN' || A.NetName == '/ENC3_B_IN' || A.NetName == '/ENC4_A_IN' || A.NetName == '/ENC4_B_IN' || A.NetName == '/ENC5_A_IN' || A.NetName == '/ENC5_B_IN' || A.NetName == '/ENC6_A_IN' || A.NetName == '/ENC6_B_IN'")
+  (constraint track_width (min 0.35mm) (opt 0.40mm)))
+
+# 21. Khoa cung do rong 36 mang truyen dong truoc & sau dem 74HCT245DW (/S_B1..6, /D_B1..6, /E_B1..6, /STEP1..6_OUT, /DIR1..6_OUT, /ENA1..6_OUT) >= 0.25mm (IEC 61800-5-2)
+(rule "IEC61800_Buffered_Motion_StepDirEna_Track_Width"
+  (condition "A.NetName == '/S_B1' || A.NetName == '/S_B2' || A.NetName == '/S_B3' || A.NetName == '/S_B4' || A.NetName == '/S_B5' || A.NetName == '/S_B6' || A.NetName == '/D_B1' || A.NetName == '/D_B2' || A.NetName == '/D_B3' || A.NetName == '/D_B4' || A.NetName == '/D_B5' || A.NetName == '/D_B6' || A.NetName == '/E_B1' || A.NetName == '/E_B2' || A.NetName == '/E_B3' || A.NetName == '/E_B4' || A.NetName == '/E_B5' || A.NetName == '/E_B6' || A.NetName == '/STEP1_OUT' || A.NetName == '/STEP2_OUT' || A.NetName == '/STEP3_OUT' || A.NetName == '/STEP4_OUT' || A.NetName == '/STEP5_OUT' || A.NetName == '/STEP6_OUT' || A.NetName == '/DIR1_OUT' || A.NetName == '/DIR2_OUT' || A.NetName == '/DIR3_OUT' || A.NetName == '/DIR4_OUT' || A.NetName == '/DIR5_OUT' || A.NetName == '/DIR6_OUT' || A.NetName == '/ENA1_OUT' || A.NetName == '/ENA2_OUT' || A.NetName == '/ENA3_OUT' || A.NetName == '/ENA4_OUT' || A.NetName == '/ENA5_OUT' || A.NetName == '/ENA6_OUT'")
+  (constraint track_width (min 0.25mm) (opt 0.40mm)))

@@ -1,0 +1,36 @@
+{
+  "_huong_dan": "File cau hinh mau de chay dieu_khien_xoay_6_khop_mujoco.py voi mo hinh robot 6-DOF khac. Chay: python dieu_khien_xoay_6_khop_mujoco.py --meshes <thu_muc_STL_cua_ban> --config cau_hinh_mo_hinh_mau.json",
+  "pivots_rel_mm": [
+    [0.0, 20.0, 0.0],
+    [55.0, 131.0, 0.0],
+    [87.934, 459.352, 0.0],
+    [272.410, 399.413, 0.0],
+    [435.069, 346.561, 0.0],
+    [435.069, 200.947, 0.0]
+  ],
+  "axes_cad": [
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [0.0, 0.0, 1.0],
+    [0.951057, -0.309017, 0.0],
+    [0.0, 0.0, 1.0],
+    [0.0, -1.0, 0.0]
+  ],
+  "masses_kg": [
+    7.6753,
+    1.0473,
+    4.7744,
+    2.3153,
+    1.0686,
+    0.0303
+  ],
+  "stl_to_link": {
+    "ten_file_de_cua_ban.stl": 0,
+    "ten_file_khau_1_cua_ban.stl": 1,
+    "ten_file_khau_2_cua_ban.stl": 2,
+    "ten_file_khau_3_cua_ban.stl": 3,
+    "ten_file_khau_4_cua_ban.stl": 4,
+    "ten_file_khau_5_cua_ban.stl": 5,
+    "ten_file_khau_6_cua_ban.stl": 6
+  }
+}

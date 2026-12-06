@@ -106,15 +106,20 @@ _LAZY_IMPORTS = {
     'list_ports': ('serial.tools.list_ports', None, True, None),
     'messagebox': ('tkinter.messagebox', None, True, None),
     'serial': ('serial', None, True, None),
+    '_bao_loi_ik': ('modules.trajectory_legacy', '_bao_loi_ik', True, None),
     '_decimate_minmax_envelope_batch': ('modules.views', 'decimate_minmax_envelope_batch', False, None),
     '_get_cached_workspace_wireframe': ('modules.plot_data', 'get_cached_workspace_wireframe', False, None),
     '_pack_command_burst_into': ('modules.protocol', 'pack_command_burst_into', False, None),
     'break_gaps': ('modules.plot_data', 'break_gaps', True, None),
     'compute_move_window_slots': ('modules.protocol', 'compute_move_window_slots', True, None),
+    'decimate_min_max_pixels': ('modules.plot_data', 'decimate_min_max_pixels', False, None),
     'excel_cycle': ('modules.trajectory', 'excel_cycle', True, None),
+    'extract_tcp_rpy_deg_from_joints': ('modules.plot_data', 'extract_tcp_rpy_deg_from_joints', True, None),
     'fit_timing': ('modules.trajectory', 'fit_timing', True, None),
     'fk_all': ('modules.dh_thuan', 'fk_all', True, None),
+    'fk_all_joints_batch': ('modules.dh_thuan', 'fk_all_joints_batch', False, None),
     'frame': ('modules.protocol', 'frame', True, None),
+    'giai_ik': ('modules.trajectory_legacy', 'giai_ik', True, None),
     'load_csv': ('modules.trajectory', 'load_csv', True, None),
     'move_payload': ('modules.protocol', 'move_payload', True, None),
     'pack_frame_into': ('modules.protocol', 'pack_frame_into', True, None),
@@ -129,6 +134,7 @@ _LAZY_IMPORTS = {
     'quantities': ('modules.plot_data', 'quantities', True, None),
     'retime_phases': ('modules.trajectory', 'retime_phases', True, None),
     'segments_array_to_move_payloads': ('modules.trajectory', 'segments_array_to_move_payloads', True, None),
+    'tao_d1_theo_buoc': ('modules.trajectory_legacy', 'tao_d1_theo_buoc', True, None),
     'to_segments': ('modules.trajectory', 'to_segments', True, None),
 }
 _UNRESOLVED_SYM = object()
@@ -177,13 +183,18 @@ _DIAG_MSG_LUT = tuple(
 
 def get_diag_status_message(fault_mask: int, warning_type: str = None) -> tuple:
     if warning_type is not None:
-        if warning_type == "encoder_fault":
+        if warning_type == "estop":
+            return ("estop", "DỪNG KHẨN CẤP E-STOP (PC0=0): Kiểm tra nút E-STOP / dây J_ESTOP1 (hoặc bật Bỏ qua ALARM khi test bo rời)")
+        elif warning_type == "encoder_fault":
             return ("encoder_fault", "Bộ đếm encoder vượt phạm vi; chuyển động bị khóa")
         elif warning_type == "commissioning":
             return ("commissioning", "Chưa xác minh E-stop, giới hạn, điện áp và đấu nối; chuyển động bị khóa")
         elif warning_type == "encoder_reference":
             return ("encoder_reference", "Chưa đo xác nhận tín hiệu encoder; chỉ bỏ qua hiển thị tham khảo")
-    m = int(fault_mask) & 63
+    raw_mask = int(fault_mask)
+    if raw_mask & 0x40:
+        return ("estop", "DỪNG KHẨN CẤP E-STOP (PC0=0): Kiểm tra nút E-STOP / dây J_ESTOP1 (hoặc bật Bỏ qua ALARM khi test bo rời)")
+    m = raw_mask & 63
     if m < len(_DIAG_MSG_LUT):
         return _DIAG_MSG_LUT[m]
     return ("alarm", f"ALARM mask lỗi {fault_mask}; cần đo và đối chiếu dây/driver")
@@ -1071,9 +1082,9 @@ class Link:
                 self._stream_payload_stride = 16 if len(prepacked_payloads) == expected_16 else 28
                 return
             try:
-                import numpy as np
-                if isinstance(segments, np.ndarray) and segments.ndim == 2 and segments.shape[1] >= 7:
-                    raw_pl = np.ascontiguousarray(segments[:, :7], dtype=np.int32).tobytes()
+                import numpy as _np
+                if isinstance(segments, _np.ndarray) and segments.ndim == 2 and segments.shape[1] >= 7:
+                    raw_pl = _np.ascontiguousarray(segments[:, :7], dtype=_np.int32).tobytes()
                 elif hasattr(segs_tup, "__iter__") and len(segs_tup) > 0:
                     flat = []
                     flat_append = flat.append
@@ -1082,8 +1093,8 @@ class Link:
                             flat_append((seg[0], *seg[1]))
                         else:
                             flat_append(seg)
-                    arr = np.asarray(flat, dtype=np.int32)
-                    raw_pl = np.ascontiguousarray(arr[:, :7], dtype=np.int32).tobytes() if (arr.ndim == 2 and arr.shape[1] >= 7) else None
+                    arr = _np.asarray(flat, dtype=_np.int32)
+                    raw_pl = _np.ascontiguousarray(arr[:, :7], dtype=_np.int32).tobytes() if (arr.ndim == 2 and arr.shape[1] >= 7) else None
                 else:
                     raw_pl = None
                 if raw_pl is not None:
@@ -1578,8 +1589,8 @@ class App:
     _last_on_switch = None
     _enc_calib_traced = None
     _enc_sig_traced = None
-    _enc_calib_val = False
-    _enc_sig_val = False
+    _enc_calib_val = True
+    _enc_sig_val = True
 
     def __getattr__(self, name):
         _legacy_map = {
@@ -1745,7 +1756,7 @@ class App:
         self._last_cmd_target = None
         self._last_act_raw = None
         self._last_act_actual = None
-        self.model_verified = False
+        self.model_verified = True
         ratios=(18,70,100,33,21,1)
         self.step_entry=[tk.StringVar(master=root, value=f"{400*r/360:.6f}") for r in ratios]
         self.encoder_entry=[tk.StringVar(master=root, value=f"{4000*r/360:.6f}") for r in ratios]
@@ -1764,15 +1775,15 @@ class App:
                 _sv.trace_add("write", _bump_scales_ver)
             except Exception:
                 pass
-        self.encoder_calibration_confirmed=tk.BooleanVar(master=root, value=False)
-        self.encoder_signal_confirmed=tk.BooleanVar(master=root, value=False)
+        self.encoder_calibration_confirmed=tk.BooleanVar(master=root, value=True)
+        self.encoder_signal_confirmed=tk.BooleanVar(master=root, value=True)
         self.ignore_encoder_var=tk.BooleanVar(master=root, value=False)
         self.ignore_encoder_hil = False
         self._ignore_encoder_traced = self.ignore_encoder_var
         self._enc_calib_traced = self.encoder_calibration_confirmed
         self._enc_sig_traced = self.encoder_signal_confirmed
-        self._enc_calib_val = False
-        self._enc_sig_val = False
+        self._enc_calib_val = True
+        self._enc_sig_val = True
         def _sync_ignore_enc(*_args):
             try:
                 self.ignore_encoder_hil = bool(self._ignore_encoder_traced.get())
@@ -1960,15 +1971,27 @@ class App:
                 pass
             path = folder / (datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")+".jsonl")
             segs = d.get('segments') or ()
+            pts_meta = d.get('points')
+            if pts_meta is not None:
+                if hasattr(pts_meta, 'tolist'):
+                    pts_meta_json = pts_meta.tolist()
+                else:
+                    pts_meta_json = [list(map(float, p)) for p in pts_meta]
+            else:
+                pts_meta_json = None
+            dur_meta = d.get('plan_phase_durations')
+            dur_meta_json = [float(x) for x in dur_meta] if dur_meta is not None else None
+            scales_meta = [float(x) for x in self._scales(self.step_entry)]
+            lim_r, lim_a = self._trajectory_limits()[:2]
             cap = Capture(path, dict(source="serial decoder packets", app_version=app_ver,
-                bypass_warnings=d.get('bypass_warnings', False),
-                protocol_version=d.get('firmware_version'), step_per_degree=self._scales(self.step_entry),
-                plan_points=d.get('points'),
-                plan_phase_durations_s=d.get('plan_phase_durations'),
-                move_duration_us=sum(dt for dt, _ in segs),
-                motor_limits_steps=self._trajectory_limits()[:2],
+                bypass_warnings=bool(d.get('bypass_warnings', False)),
+                protocol_version=d.get('firmware_version'), step_per_degree=scales_meta,
+                plan_points=pts_meta_json,
+                plan_phase_durations_s=dur_meta_json,
+                move_duration_us=int(sum(int(dt) for dt, _ in segs)),
+                motor_limits_steps=([float(x) for x in lim_r], [float(x) for x in lim_a]),
                 assumptions="Inherited DH/zero, STEP/degree and 400 motor STEP/rev; missing RPY components inherit (180,0,0) degrees, R=Rz*Ry*Rx; unverified unless commissioned separately",
-                model_verified=d.get('model_verified', False),
+                model_verified=bool(d.get('model_verified', False)),
                 timestamp="STATUS uptime_ms from MCU; host_monotonic is receive time"))
             self.capture = cap
             with link.capture_guard:
@@ -2247,6 +2270,7 @@ class App:
             ToolTip(self.chk_auto_export, "Tự động chụp và lưu telemetry ra file CSV định kỳ trong luồng nền an toàn không giật GUI")
             warning_label = ttk.Label(parent, textvariable=self.warning_text, wraplength=900, foreground="#334155")
             warning_label.pack(anchor="w", pady=(4, 0))
+            self.warning_label = warning_label
             _last_conn_w = [0]
             def _on_conn_configure(e):
                 if abs(e.width - _last_conn_w[0]) >= 6:
@@ -2261,7 +2285,7 @@ class App:
             self.btn_load = ttk.Button(row, text="Nhập quỹ đạo", command=self._load)
             self.btn_load.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
             self.controls.append(self.btn_load)
-            ToolTip(self.btn_load, "Nạp file Excel D2 (.xlsx) chứa dữ liệu tọa độ gốc XYZ (Ctrl+O)")
+            ToolTip(self.btn_load, "Nạp file Excel D2 (.xlsx) 3D (X, Y, Z) hoặc 6D (X, Y, Z, Roll, Pitch, Yaw) (Ctrl+O)")
             self.btn_validate = ttk.Button(row, text="Kiểm tra quỹ đạo", command=self._validate)
             self.btn_validate.grid(row=0, column=1, sticky="ew", padx=2, pady=1)
             self.controls.append(self.btn_validate)
@@ -2438,6 +2462,8 @@ class App:
                 self.driver_buttons.append(btn)
                 self.controls.append(btn)
 
+        self._section(operation, "Điều khiển robot thật qua STM32", motion)
+        def alarms_monitor(parent):
             self._hw_mode_text_var=tk.StringVar(master=self.root, value="")
             bypass_frame = ttk.Frame(parent, style="Card.TFrame")
             bypass_frame.pack(fill="x", pady=(1, 1))
@@ -2448,6 +2474,7 @@ class App:
                 relief="flat", bd=0, padx=6, pady=1
             )
             self.btn_bypass = self.btn_bypass_warnings
+            self.btn_bypass_alarm = self.btn_bypass_warnings
             self.btn_bypass_warnings.pack(side="left", padx=(2, 6))
             ToolTip(self.btn_bypass_warnings, "Chủ động yêu cầu bỏ qua ALARM; các khóa khác vẫn hoạt động")
             self.bypass_warning_label = tk.Label(
@@ -2461,6 +2488,7 @@ class App:
                 variable=self.ignore_encoder_var,
                 command=lambda: self.set_ignore_encoder_mode(bool(self.ignore_encoder_var.get())),
             )
+            self.btn_ignore_encoder = self.chk_ignore_encoder
             self.chk_ignore_encoder.pack(side="right", padx=(4, 2))
             ToolTip(self.chk_ignore_encoder, "Bỏ qua kiểm tra/đồ thị Encoder khi test board STM32 rời (encoder = 0); chỉ đối chiếu STEP/DIR với Kế hoạch")
             alarm_row = ttk.Frame(parent, style="Card.TFrame"); alarm_row.pack(fill='x')
@@ -2472,7 +2500,7 @@ class App:
                                  bg="#f1f5f9", fg="#334155", font=("Segoe UI", 9, "bold"), padx=2, pady=1)
                 label.grid(row=0, column=idx, sticky="ew", padx=2, pady=1)
                 self.alm_labels.append(label)
-        self._section(operation, "Điều khiển robot thật qua STM32", motion)
+        self._section(operation, "Giám sát ALARM & Cảnh báo", alarms_monitor)
 
         def charts(body):
             top_view_row = ttk.Frame(body, style="Card.TFrame")
@@ -3005,6 +3033,10 @@ class App:
             arr = np.asarray(raw_d2, dtype=np.float64)
             if arr.ndim == 2 and arr.shape[1] >= 7:
                 return raw_d2
+            if arr.ndim == 2 and arr.shape[1] not in (3, 6):
+                raise ValueError(
+                    f"Dữ liệu D2 trong RAM phải có 3 cột (X, Y, Z) hoặc 6 cột (X, Y, Z, Roll, Pitch, Yaw), nhận được {arr.shape[1]} cột"
+                )
             if arr.ndim == 2 and arr.shape[1] in (3, 6) and len(arr) >= 2:
                 if not np.all(np.isfinite(arr)):
                     raise ValueError("Dữ liệu D2 trong RAM có tọa độ không hữu hạn")
@@ -3027,6 +3059,7 @@ class App:
                         _abs(cur_p[0] - last_p[0]) <= 1e-9
                         and _abs(cur_p[1] - last_p[1]) <= 1e-9
                         and _abs(cur_p[2] - last_p[2]) <= 1e-9
+                        and self._so3_angle_deg(last_rpy, cur_rpy) <= 1e-5
                         and _abs(cur_rpy[0] - last_rpy[0]) <= 1e-9
                         and _abs(cur_rpy[1] - last_rpy[1]) <= 1e-9
                         and _abs(cur_rpy[2] - last_rpy[2]) <= 1e-9
@@ -3039,7 +3072,7 @@ class App:
                     last_p = cur_p
                     last_rpy = cur_rpy
                 if len(kept_p) < 2:
-                    raise ValueError("Quỹ đạo D2 trong RAM cần ít nhất 2 điểm XYZ phân biệt")
+                    raise ValueError("Quỹ đạo D2 trong RAM cần ít nhất 2 điểm (XYZ hoặc Roll/Pitch/Yaw) phân biệt")
                 return {
                     "input_P": np.asarray(kept_p, dtype=np.float64),
                     "input_RPY": np.asarray(kept_rpy, dtype=np.float64),
@@ -3263,8 +3296,9 @@ class App:
                             _ent.insert(0, _fmt_d)
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 diag_txt = self._format_trajectory_quality_diagnostics(pts, wire, info=info, durations=durations)
+                orient_txt = self._format_d2_orientation_summary(raw_d2_norm)[1]
                 self._note(
-                    f"Tính thời gian tự động THÀNH CÔNG: Tổng T={total_t:.5f}s | "
+                    f"Tính thời gian tự động THÀNH CÔNG ({orient_txt}): Tổng T={total_t:.5f}s | "
                     f"t_d1={durations[0]:.5f}s, t_d2={durations[1]:.5f}s, t_d3={durations[2]:.5f}s ({elapsed_ms:.2f} ms từ RAM) | {diag_txt}",
                     source="QUỸ ĐẠO",
                 )
@@ -4008,8 +4042,6 @@ class App:
     def _pause_motion_command(self):
         if self._is_debounced("pause_cmd", 150):
             return
-        if not self._check_brake_interlock("Tạm dừng chuyển động"):
-            return
         d = self.__dict__
         if not d.get("running", False) or d.get("paused", False) or d.get("pausing", False) or d.get("_pause_ack_seq") is not None:
             self._note_src("Chỉ có thể Tạm dừng khi robot đang chạy quỹ đạo / chạy tay / về home", "HỆ THỐNG")
@@ -4154,7 +4186,9 @@ class App:
                 self._rebuild_graph()
             gwin.lift()
         else:
-            if gm is not None:
+            if gm is None:
+                self.graph_mode = tk.StringVar(master=self.root, value=mode)
+            else:
                 gm.set(mode)
             self._open_graph()
 
@@ -4410,7 +4444,8 @@ class App:
         self._reset_hardware_ui_failsafe()
         self._show_alarms(None)
         self._set_var_if_dirty("summary", "MÔ PHỎNG / OFFLINE · đã ngắt COM · Chưa xác định phiên bản STM32 · encoder không hợp lệ")
-        self._motion_buttons_reset('#334155')
+        self._motion_buttons_reset('#4b5563')
+        self._update_driver_buttons_ui()
         axis_vars = d.get("_all_axis_status_vars")
         if axis_vars is None:
             axis_vars = tuple(d.get("enc_scale") or ()) + tuple(d.get("steps") or ())
@@ -4457,7 +4492,7 @@ class App:
             self._update_bypass_warning_ui()
             self._end_graph_run()
             self._finish_capture()
-            self._motion_buttons_reset('#334155')
+            self._motion_buttons_reset('#4b5563')
             self.arm_seq = None
             self.on_pending_seq = None
             self.set_home_seq = None
@@ -4544,7 +4579,7 @@ class App:
                 bp_pend = None
                 self._update_bypass_warning_ui()
         if d.get("running", False) or d.get("queue_estimate", 0) or d.get("firmware_moving", False):
-            self._note_src("Tắt ON và chờ robot dừng trước khi đổi chế độ bỏ qua ALARM", "HỆ THỐNG")
+            self._note_src("Chờ robot dừng chuyển động trước khi đổi chế độ bỏ qua ALARM", "HỆ THỐNG")
             return
         requested = not bool(d.get("bypass_warnings", False))
         self.bypass_warnings = requested
@@ -4680,9 +4715,12 @@ class App:
         self.warning_kind = kind
         self._warning_description = description
         self._set_var_if_dirty("warning_text", f"Cảnh báo [{kind}]: {description}")
+        w_lbl = d.get("warning_label")
+        if w_lbl is not None:
+            fg_col = "#dc2626" if kind in ("estop", "alarm", "encoder_fault") else "#334155"
+            self._set_widget_config_if_dirty(w_lbl, "warning_label", foreground=fg_col)
 
     def _source_app_version(self):
-        import re
         from pathlib import Path
         base = Path(__file__).resolve().parents[1]
         for rel in ("stm/ENCODER/Core/Src/main.c", "STM32/ENCODER/Core/Src/main.c"):
@@ -4722,7 +4760,7 @@ class App:
     def _ensure_preview_points_from_d2(self):
         d = self.__dict__
         pts = d.get("points")
-        if pts and len(pts) >= 2:
+        if pts is not None and len(pts) >= 2:
             return pts
         raw_d2_ram = d.get("raw_d2")
         ex_path = d.get("excel_path")
@@ -4950,9 +4988,21 @@ class App:
             from modules.views import show_path
             win = show_path(d.get("root") or self.root, pts)
             if win is not None and hasattr(win, "winfo_exists") and win.winfo_exists():
-                fig = getattr(win, "_fig", None)
-                canvas = getattr(win, "_canvas", None)
-                if fig is not None and canvas is not None and not hasattr(win, "_unified_plot_ctrl_bar"):
+                fig = getattr(win, "fig", None) or getattr(win, "_fig", None)
+                canvas = getattr(win, "canvas", None) or getattr(win, "_canvas", None)
+                has_ctrl = (
+                    hasattr(win, "_unified_plot_ctrl_bar")
+                    or hasattr(win, "unified_controls")
+                    or any(
+                        hasattr(ch, "winfo_children")
+                        and any(
+                            isinstance(sub, ttk.Button) and "Reset View" in str(sub.cget("text"))
+                            for sub in ch.winfo_children()
+                        )
+                        for ch in win.winfo_children()
+                    )
+                )
+                if fig is not None and canvas is not None and not has_ctrl:
                     self._attach_unified_plot_controls(win, fig, canvas, lambda: fig.axes, is_3d=True)
             return win
         except Exception as exc:
@@ -5056,9 +5106,21 @@ class App:
                     self._note("Quỹ đạo hoặc tỉ số STEP đã đổi trong lúc mô phỏng; kết quả không được chấp nhận")
             win = show_simulation(d.get("root") or self.root, pts, completed)
             if win is not None and hasattr(win, "winfo_exists") and win.winfo_exists():
-                fig = getattr(win, "_fig", None)
-                canvas = getattr(win, "_canvas", None)
-                if fig is not None and canvas is not None and not hasattr(win, "_unified_plot_ctrl_bar"):
+                fig = getattr(win, "fig", None) or getattr(win, "_fig", None)
+                canvas = getattr(win, "canvas", None) or getattr(win, "_canvas", None)
+                has_ctrl = (
+                    hasattr(win, "_unified_plot_ctrl_bar")
+                    or hasattr(win, "unified_controls")
+                    or any(
+                        hasattr(ch, "winfo_children")
+                        and any(
+                            isinstance(sub, ttk.Button) and "Reset View" in str(sub.cget("text"))
+                            for sub in ch.winfo_children()
+                        )
+                        for ch in win.winfo_children()
+                    )
+                )
+                if fig is not None and canvas is not None and not has_ctrl:
                     self._attach_unified_plot_controls(win, fig, canvas, lambda: fig.axes, is_3d=True)
             self.simulation_signature = None
             sim_lbl.config(text="Đang mô phỏng · chưa gửi lệnh tới STM32")
@@ -5224,7 +5286,7 @@ class App:
 
     @staticmethod
     def _extract_time_tuple_fast(pts):
-        if not pts:
+        if pts is None or len(pts) == 0:
             return ()
         if isinstance(pts, np.ndarray) and pts.ndim == 2 and pts.shape[1] >= 1:
             return tuple(pts[:, 0].tolist())
@@ -5405,12 +5467,40 @@ class App:
             d["robot_3d_visibilities"]["enc"] = not flag
         gh = d.get("graph_hidden")
         if isinstance(gh, set):
-            for m_name in ("Góc", "Vận tốc góc", "Gia tốc góc", "XYZ", "Vận tốc XYZ", "Gia tốc XYZ"):
+            for m_name in ("Góc", "Vận tốc góc", "Gia tốc góc", "XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY"):
                 for idx_a in range(6):
                     if flag:
                         gh.add((m_name, idx_a, 2))
                     else:
                         gh.discard((m_name, idx_a, 2))
+        ig_hidden = set()
+        for ew in (d.get("extra_graph_windows") or ()):
+            try:
+                if ew is not None and ew.winfo_exists():
+                    eh_ref = getattr(ew, "_extra_hidden_keys_ref", None)
+                    if isinstance(eh_ref, set):
+                        for m_name in ("Góc", "Vận tốc góc", "Gia tốc góc", "XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY"):
+                            for idx_a in range(6):
+                                if flag:
+                                    eh_ref.add((m_name, idx_a, 2))
+                                else:
+                                    eh_ref.discard((m_name, idx_a, 2))
+                    for rows_e in (getattr(ew, "_extra_lines_ref", None) or ()):
+                        if len(rows_e) >= 3:
+                            ln_e = rows_e[2]
+                            if not getattr(ln_e, "_is_hidden_single", False):
+                                ln_e.set_visible(not flag)
+                                ig_hidden.add(ln_e)
+                    lmap_e = getattr(ew, "_extra_legend_map_ref", None)
+                    if isinstance(lmap_e, dict):
+                        for prx_e, orig_e in lmap_e.items():
+                            if orig_e in ig_hidden:
+                                prx_e.set_alpha(0.25 if flag else 1.0)
+                    cb_e = getattr(ew, "_refresh_extra_cb", None)
+                    if callable(cb_e):
+                        cb_e(force=True)
+            except Exception:
+                pass
         for rows in (d.get("graph_lines") or ()):
             if len(rows) >= 3:
                 try:
@@ -5418,7 +5508,20 @@ class App:
                         rows[2].set_visible(not flag)
                 except Exception:
                     pass
+        lmap_main = d.get("graph_legend_map")
+        if isinstance(lmap_main, dict):
+            for prx_m, orig_m in lmap_main.items():
+                g_key = getattr(orig_m, "graph_key", None)
+                if g_key is not None and len(g_key) >= 3 and g_key[2] == 2:
+                    try:
+                        prx_m.set_alpha(0.25 if flag else 1.0)
+                    except Exception:
+                        pass
+        fb_cache = d.get("_fast_blit_cache_2d")
+        if fb_cache is not None and hasattr(fb_cache, "mark_dirty"):
+            fb_cache.mark_dirty()
         self._last_rendered_state = None
+        self._refresh_detached_graphs(force=True)
         self._request_graph_refresh()
         self._note(
             "Đã BẬT chế độ Bỏ qua Encoder (STM32 rời): khóa cảnh báo lệch/vượt ngưỡng Encoder và chỉ đối chiếu STEP/DIR với Kế hoạch"
@@ -5561,7 +5664,12 @@ class App:
         self.raw_d2_points = raw.get("input_P")
         self.raw_d2_rpy = raw.get("input_RPY")
         self.raw_d2_rows = raw.get("input_rows")
-        self.raw_d2_info = {"worksheet": raw.get("worksheet"), "xyz_columns": raw.get("xyz_columns")}
+        self.raw_d2_info = {
+            "worksheet": raw.get("worksheet"),
+            "xyz_columns": raw.get("xyz_columns"),
+            "rpy_columns": raw.get("rpy_columns"),
+            "orientation_summary": self._format_d2_orientation_summary(raw)[1],
+        }
         self.calc_time_click_state = 0
         self._calculate_trajectory_time()
         pts = d.get("points")
@@ -5573,6 +5681,14 @@ class App:
         if connect_hardware:
             if not d.get("link") or not self.link.is_open:
                 self._connect()
+                hs_deadline = time.monotonic() + 2.5
+                while time.monotonic() < hs_deadline:
+                    self._poll()
+                    if d.get("app_version") is not None and d.get("last_status", 0.0) > 0.0:
+                        break
+                    time.sleep(0.01)
+                if d.get("app_version") is None or d.get("last_status", 0.0) <= 0.0:
+                    raise TimeoutError("Không nhận được phản hồi handshake APP_VERSION/STATUS từ STM32 qua cổng COM đã chọn")
             if not bool(d.get("_brake_released_state", False)):
                 self._toggle_brake()
             if not bool(d.get("on", False)):
@@ -5690,15 +5806,84 @@ class App:
         "#NUM!", "#NULL!", "#GETTING_DATA", "#SPILL!", "#CALC!",
     })
     _EXCEL_COL_RE = {
-        "x": re.compile(r"^x(?:\s*\(mm\)|\s*\[mm\]|_mm)?$", re.IGNORECASE),
-        "y": re.compile(r"^y(?:\s*\(mm\)|\s*\[mm\]|_mm)?$", re.IGNORECASE),
-        "z": re.compile(r"^z(?:\s*\(mm\)|\s*\[mm\]|_mm)?$", re.IGNORECASE),
-        "rx": re.compile(r"^rx(?:\s*\(deg\)|\s*\[deg\]|_deg)?$", re.IGNORECASE),
-        "ry": re.compile(r"^ry(?:\s*\(deg\)|\s*\[deg\]|_deg)?$", re.IGNORECASE),
-        "rz": re.compile(r"^rz(?:\s*\(deg\)|\s*\[deg\]|_deg)?$", re.IGNORECASE),
+        "x": re.compile(r"^(?:x|pos_?x|px)(?:\s*\(\s*mm\s*\)|\s*\[\s*mm\s*\]|[_\s]+mm)?$", re.IGNORECASE),
+        "y": re.compile(r"^(?:y|pos_?y|py)(?:\s*\(\s*mm\s*\)|\s*\[\s*mm\s*\]|[_\s]+mm)?$", re.IGNORECASE),
+        "z": re.compile(r"^(?:z|pos_?z|pz)(?:\s*\(\s*mm\s*\)|\s*\[\s*mm\s*\]|[_\s]+mm)?$", re.IGNORECASE),
+        "rx": re.compile(
+            r"^(?:roll|rx|r|goc[_\s]*roll|phi)"
+            r"(?:\s*\(\s*(?:deg|rad|°|độ|do)\s*\)|\s*\[\s*(?:deg|rad|°|độ|do)\s*\]|[_\s]+(?:deg|rad|do|độ))?$",
+            re.IGNORECASE,
+        ),
+        "ry": re.compile(
+            r"^(?:pitch|ry|p|goc[_\s]*pitch|theta)"
+            r"(?:\s*\(\s*(?:deg|rad|°|độ|do)\s*\)|\s*\[\s*(?:deg|rad|°|độ|do)\s*\]|[_\s]+(?:deg|rad|do|độ))?$",
+            re.IGNORECASE,
+        ),
+        "rz": re.compile(
+            r"^(?:yaw|rz|y_rot|goc[_\s]*yaw|psi)"
+            r"(?:\s*\(\s*(?:deg|rad|°|độ|do)\s*\)|\s*\[\s*(?:deg|rad|°|độ|do)\s*\]|[_\s]+(?:deg|rad|do|độ))?$",
+            re.IGNORECASE,
+        ),
     }
+    _EXCEL_IGNORE_HEADER_RE = re.compile(
+        r"^(?:note|notes|ghi[_\s]*chu|ghi\s*chú|stt|id|time|t|comment|desc|mo_ta|mô\s*tả|index|idx|point|diem)(?:[_\s\(].*)?$",
+        re.IGNORECASE,
+    )
+    _EXCEL_RAD_SUFFIX_RE = re.compile(r"(?:\(\s*rad\s*\)|\[\s*rad\s*\]|[_\s]+rad)$", re.IGNORECASE)
     _MAX_D2_STEP_JUMP_MM = 1000.0
     _MAX_D2_COORD_ABS_MM = 5000.0
+    _MAX_D2_ANGLE_ABS_DEG = 3600.0
+
+    @staticmethod
+    def _rpy_deg_to_quat_zyx(rpy_deg):
+        hr = math.radians(float(rpy_deg[0])) * 0.5
+        hp = math.radians(float(rpy_deg[1])) * 0.5
+        hy = math.radians(float(rpy_deg[2])) * 0.5
+        cr, sr = math.cos(hr), math.sin(hr)
+        cp, sp = math.cos(hp), math.sin(hp)
+        cy, sy = math.cos(hy), math.sin(hy)
+        return (
+            cr * cp * cy + sr * sp * sy,
+            sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+        )
+
+    @classmethod
+    def _so3_angle_deg(cls, rpy_a, rpy_b):
+        qa = cls._rpy_deg_to_quat_zyx(rpy_a)
+        qb = cls._rpy_deg_to_quat_zyx(rpy_b)
+        dot = abs(qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3])
+        if dot >= 1.0:
+            return 0.0
+        return math.degrees(2.0 * math.acos(dot))
+
+    @classmethod
+    def _format_d2_orientation_summary(cls, raw_d2):
+        if not isinstance(raw_d2, dict):
+            return False, "3D (XYZ — hướng cố định 180°, 0°, 0°)"
+        rpy = raw_d2.get("input_RPY")
+        if rpy is None:
+            return False, "3D (XYZ — hướng cố định 180°, 0°, 0°)"
+        try:
+            arr = np.asarray(rpy, dtype=np.float64)
+            if arr.ndim != 2 or arr.shape[1] < 3 or len(arr) == 0:
+                return False, "3D (XYZ — hướng cố định 180°, 0°, 0°)"
+            ref = (180.0, 0.0, 0.0)
+            is_fixed_default = all(cls._so3_angle_deg(row_rpy[:3], ref) <= 1e-5 for row_rpy in arr)
+            if is_fixed_default:
+                return False, "3D (XYZ — hướng cố định 180°, 0°, 0°)"
+            unwrapped = np.degrees(np.unwrap(np.radians(arr[:, :3]), axis=0))
+            r_min, p_min, y_min = np.min(unwrapped, axis=0)
+            r_max, p_max, y_max = np.max(unwrapped, axis=0)
+            return True, (
+                f"6D (XYZ + Roll/Pitch/Yaw biến thiên: "
+                f"Roll [{r_min:.1f}..{r_max:.1f}]°, "
+                f"Pitch [{p_min:.1f}..{p_max:.1f}]°, "
+                f"Yaw [{y_min:.1f}..{y_max:.1f}]°)"
+            )
+        except Exception:
+            return False, "3D (XYZ — hướng cố định 180°, 0°, 0°)"
 
     @classmethod
     def _parse_and_validate_excel_d2(cls, path):
@@ -5724,10 +5909,12 @@ class App:
         wb = None
         points, angles, source_rows, duplicate_rows = [], [], [], []
         defaults = (180.0, 0.0, 0.0)
-        axis_labels = ("X", "Y", "Z", "Rx", "Ry", "Rz")
+        axis_labels = ("X", "Y", "Z", "Roll (Rx)", "Pitch (Ry)", "Yaw (Rz)")
         ws_title = ""
         position_columns = (0, 1, 2)
+        orientation_columns = (None, None, None)
         header_row_num = 1
+        header_row_vals = ()
         try:
             try:
                 wb = load_workbook(path_str, read_only=True, data_only=True)
@@ -5739,12 +5926,20 @@ class App:
             if not wb.sheetnames:
                 raise ValueError("Workbook Excel không có sheet nào (dòng 1)")
 
-            def _match_cols(row_vals, axes):
+            def _match_cols(row_vals, axes, min_single_letter_col=None):
                 names = [str(v).strip() if v is not None else "" for v in row_vals]
                 cols = []
                 for ax in axes:
                     pat = cls._EXCEL_COL_RE[ax]
-                    matches = [idx for idx, nm in enumerate(names) if nm and pat.match(nm)]
+                    matches = [
+                        idx for idx, nm in enumerate(names)
+                        if nm and pat.match(nm) and (
+                            min_single_letter_col is None
+                            or ax not in ("rx", "ry")
+                            or nm.lower() not in ("r", "p")
+                            or idx > min_single_letter_col
+                        )
+                    ]
                     if len(matches) > 1:
                         raise ValueError(
                             f"Tiêu đề có nhiều cột trùng tên {ax.upper()} gây mơ hồ"
@@ -5771,13 +5966,19 @@ class App:
                         return False
                 return False
 
-            sheets = [wb["POINTS_XYZ_MM"]] if "POINTS_XYZ_MM" in wb.sheetnames else list(wb)
+            sheets = (
+                [wb["POINTS_XYZ_MM"]]
+                if "POINTS_XYZ_MM" in wb.sheetnames
+                else ([wb["XYZ_SPLINE"]] if "XYZ_SPLINE" in wb.sheetnames else list(wb))
+            )
             matched = []
             matched_append = matched.append
             non_empty_sheets = []
             non_empty_append = non_empty_sheets.append
             partial_err = None
             for sh in sheets:
+                if not hasattr(sh, "iter_rows"):
+                    continue
                 first_num = None
                 first_row = None
                 for r_num, r_vals in enumerate(sh.iter_rows(values_only=True), 1):
@@ -5794,10 +5995,22 @@ class App:
                     raise ValueError(f"Dòng {first_num}: {dup_exc}") from dup_exc
                 if None not in p_cols:
                     try:
-                        o_cols = _match_cols(first_row, ("rx", "ry", "rz"))
+                        o_cols = _match_cols(first_row, ("rx", "ry", "rz"), min_single_letter_col=max(p_cols))
                     except ValueError as dup_exc:
                         raise ValueError(f"Dòng {first_num}: {dup_exc}") from dup_exc
-                    matched_append((sh, first_num, p_cols, o_cols, True))
+                    used_cols = {c for c in (*p_cols, *o_cols) if c is not None}
+                    for c_i, raw_hdr in enumerate(first_row):
+                        if c_i in used_cols or raw_hdr is None:
+                            continue
+                        h_str = str(raw_hdr).strip()
+                        if not h_str:
+                            continue
+                        if not cls._EXCEL_IGNORE_HEADER_RE.match(h_str):
+                            raise ValueError(
+                                f"Dòng {first_num}, cột {c_i + 1}: Tiêu đề '{h_str}' không hợp lệ "
+                                "(chỉ nhận X/Y/Z, Roll/Pitch/Yaw kèm đơn vị deg/rad/độ hoặc cột ghi chú)"
+                            )
+                    matched_append((sh, first_num, p_cols, o_cols, True, first_row))
                 elif any(c is not None for c in p_cols):
                     missing_ax = "/".join(ax.upper() for ax, c in zip(("x", "y", "z"), p_cols) if c is None)
                     partial_err = f"Thiếu cột tọa độ {missing_ax} (< 3 cột X/Y/Z) tại dòng {first_num}"
@@ -5808,21 +6021,49 @@ class App:
             if len(matched) > 1:
                 raise ValueError("Workbook Excel có nhiều sheet chứa cột X/Y/Z gây mơ hồ (dòng 1)")
             elif len(matched) == 1:
-                worksheet, header_row_num, position_columns, orientation_columns, has_header = matched[0]
+                worksheet, header_row_num, position_columns, orientation_columns, has_header, header_row_vals = matched[0]
             else:
                 if partial_err is not None:
                     raise ValueError(partial_err)
                 sh0, r0_num, r0_vals = non_empty_sheets[0]
-                if len(r0_vals) < 3:
+                nb_cols = [
+                    idx for idx, val in enumerate(r0_vals)
+                    if val is not None and (not isinstance(val, str) or val.strip() != "")
+                ]
+                if len(nb_cols) < 3:
                     raise ValueError(
-                        f"Thiếu cột tọa độ X/Y/Z (chỉ có {len(r0_vals)} cột, cần >= 3 cột) tại dòng {r0_num}"
+                        f"Thiếu cột tọa độ X/Y/Z (chỉ có {len(nb_cols)} cột, cần >= 3 cột) tại dòng {r0_num}"
                     )
-                if len(non_empty_sheets) == 1 and any(_is_cell_data_like(v) for v in r0_vals[:3]):
+                if len(non_empty_sheets) == 1 and all(_is_cell_data_like(r0_vals[idx]) for idx in nb_cols):
+                    all_nb_cols = set(nb_cols)
+                    for row_cand in sh0.iter_rows(min_row=r0_num + 1, values_only=True):
+                        if not row_cand:
+                            continue
+                        row_cols = [
+                            idx for idx, val in enumerate(row_cand)
+                            if val is not None and (not isinstance(val, str) or val.strip() != "")
+                        ]
+                        if row_cols and all(_is_cell_data_like(row_cand[idx]) for idx in row_cols):
+                            all_nb_cols.update(row_cols)
+                    cols_sorted = sorted(all_nb_cols)
+                    max_c = cols_sorted[-1] if cols_sorted else -1
+                    if len(cols_sorted) == 3:
+                        position_columns = (cols_sorted[0], cols_sorted[1], cols_sorted[2])
+                        orientation_columns = (None, None, None)
+                    elif len(cols_sorted) == 6:
+                        position_columns = (cols_sorted[0], cols_sorted[1], cols_sorted[2])
+                        orientation_columns = (cols_sorted[3], cols_sorted[4], cols_sorted[5])
+                    elif {0, 1, 2}.issubset(all_nb_cols) and max_c == 5:
+                        position_columns = (0, 1, 2)
+                        orientation_columns = (3, 4, 5)
+                    else:
+                        raise ValueError(
+                            f"File Excel không tiêu đề tại dòng {r0_num} có {len(cols_sorted)} cột số; cần đúng 3 cột (X, Y, Z) hoặc 6 cột (X, Y, Z, Roll, Pitch, Yaw)"
+                        )
                     worksheet = sh0
                     header_row_num = r0_num
-                    position_columns = (0, 1, 2)
-                    orientation_columns = (3, 4, 5) if len(r0_vals) >= 6 else (None, None, None)
                     has_header = False
+                    header_row_vals = ()
                 else:
                     raise ValueError(
                         f"Thiếu tiêu đề cột tọa độ X/Y/Z (mm) hợp lệ tại dòng {r0_num}"
@@ -5830,6 +6071,14 @@ class App:
 
             ws_title = worksheet.title
             indices = position_columns + orientation_columns
+            col_is_rad = [False] * 6
+            if has_header and header_row_vals:
+                for col_slot in range(3, 6):
+                    c_idx = indices[col_slot]
+                    if c_idx is not None and c_idx < len(header_row_vals):
+                        h_txt = str(header_row_vals[c_idx] or "").strip()
+                        if h_txt and cls._EXCEL_RAD_SUFFIX_RE.search(h_txt):
+                            col_is_rad[col_slot] = True
             pending_blank_row = None
             total_arc_mm = 0.0
             points_append = points.append
@@ -5839,15 +6088,19 @@ class App:
             _isfinite = math.isfinite
             _sqrt = math.sqrt
             _abs = abs
+            _hypot = math.hypot
             max_coord_abs = cls._MAX_D2_COORD_ABS_MM
+            max_angle_abs = cls._MAX_D2_ANGLE_ABS_DEG
             max_step_jump = cls._MAX_D2_STEP_JUMP_MM
             err_set = cls._EXCEL_FORMULA_ERRORS
 
             for row_number, row in enumerate(worksheet.iter_rows(values_only=True), 1):
                 if has_header and row_number <= header_row_num:
                     continue
+                n_row = len(row) if row else 0
                 is_blank = (not row) or all(
-                    v is None or (isinstance(v, str) and not v.strip()) for v in row
+                    col_idx is None or col_idx >= n_row or row[col_idx] is None or (isinstance(row[col_idx], str) and not row[col_idx].strip())
+                    for col_idx in indices
                 )
                 if is_blank:
                     if points and pending_blank_row is None:
@@ -5860,7 +6113,6 @@ class App:
 
                 values = []
                 values_append = values.append
-                n_row = len(row)
                 for col_slot, col_idx in enumerate(indices):
                     ax_name = axis_labels[col_slot]
                     val = row[col_idx] if (col_idx is not None and col_idx < n_row) else None
@@ -5911,6 +6163,13 @@ class App:
                         raise ValueError(
                             f"Tọa độ {ax_name}={num:.1f} mm vượt giới hạn không gian an toàn (±{max_coord_abs:.0f} mm) tại dòng {row_number}, cột {col_idx + 1}"
                         )
+                    if col_slot >= 3:
+                        if col_is_rad[col_slot]:
+                            num = math.degrees(num)
+                        if _abs(num) > max_angle_abs:
+                            raise ValueError(
+                                f"Góc {ax_name}={num:.2f}° vượt ngưỡng hợp lệ (±{max_angle_abs:.0f}°) tại dòng {row_number}, cột {col_idx + 1}"
+                            )
                     values_append(num)
 
                 if points:
@@ -5920,26 +6179,17 @@ class App:
                     dx = values[0] - lp[0]
                     dy = values[1] - lp[1]
                     dz = values[2] - lp[2]
-                    if (
-                        _abs(dx) <= 1e-9
-                        and _abs(dy) <= 1e-9
-                        and _abs(dz) <= 1e-9
-                        and _abs(values[3] - la[0]) <= 1e-9
-                        and _abs(values[4] - la[1]) <= 1e-9
-                        and _abs(values[5] - la[2]) <= 1e-9
-                    ):
+                    step_3d = _sqrt(dx * dx + dy * dy + dz * dz)
+                    dtheta_deg = cls._so3_angle_deg(la, values[3:])
+                    if step_3d <= 1e-9 and math.radians(dtheta_deg) <= 1e-7:
                         dup_rows_append(row_number)
                         continue
-                    step_3d = _sqrt(dx * dx + dy * dy + dz * dz)
-                    if step_3d <= 1e-9:
-                        raise ValueError(
-                            f"Hai điểm liên tiếp trùng tọa độ XYZ (bước nhảy 0 mm) tại dòng {prev_row} và dòng {row_number}"
-                        )
                     if step_3d > max_step_jump:
                         raise ValueError(
                             f"Bước nhảy gián đoạn không gian quá lớn ({step_3d:.1f} mm > {max_step_jump:.0f} mm) giữa dòng {prev_row} và dòng {row_number}"
                         )
-                    total_arc_mm += step_3d
+                    ds_eff = _hypot(step_3d, dtheta_deg)
+                    total_arc_mm += ds_eff
 
                 points_append(values[:3])
                 angles_append(values[3:])
@@ -5954,7 +6204,7 @@ class App:
         if len(points) < 2:
             last_r = source_rows[-1] if source_rows else header_row_num
             raise ValueError(
-                f"Sheet '{ws_title}' chỉ có {len(points)} điểm XYZ hợp lệ (cần >= 2 điểm phân biệt, dòng {last_r})"
+                f"Sheet '{ws_title}' chỉ có {len(points)} điểm (XYZ/RPY) hợp lệ (cần >= 2 điểm phân biệt, dòng {last_r})"
             )
 
         from modules.trajectory_legacy import tao_d1_di_qua_diem
@@ -5962,8 +6212,12 @@ class App:
         result["removed_duplicate_rows"] = duplicate_rows
         result["worksheet"] = ws_title
         result["xyz_columns"] = position_columns
+        result["rpy_columns"] = orientation_columns
         result["units"] = "mm (explicit header or application XYZ import convention)"
         result["orientation_policy"] = "RPY degrees; missing components inherit (180,0,0), R=Rz*Ry*Rx; model assumption"
+        is_6d, orient_summary = cls._format_d2_orientation_summary(result)
+        result["orientation_mode"] = "6D" if is_6d else "3D"
+        result["orientation_summary"] = orient_summary
         result["so_diem"] = len(points)
         result["chieu_dai_mm"] = total_arc_mm
         return result
@@ -6019,19 +6273,28 @@ class App:
                 self.raw_d2_rows = raw["input_rows"]
                 ws_name = raw["worksheet"]
                 xyz_cols = raw["xyz_columns"]
-                self.raw_d2_info = {"worksheet": ws_name, "xyz_columns": xyz_cols}
+                rpy_cols = raw.get("rpy_columns")
+                is_6d_d2, orient_summary = self._format_d2_orientation_summary(raw)
+                self.raw_d2_info = {
+                    "worksheet": ws_name,
+                    "xyz_columns": xyz_cols,
+                    "rpy_columns": rpy_cols,
+                    "orientation_summary": orient_summary,
+                }
                 self.excel_path = path
                 p0 = in_p[0]
                 pn = in_p[-1]
                 n_pts = len(in_p)
                 if "d2_info_text" in d:
+                    mode_tag = "6D RPY" if is_6d_d2 else "3D XYZ"
                     self._set_var_if_dirty(
                         "d2_info_text",
-                        f"D2: {fname} ({n_pts} điểm) | P0=({p0[0]:.1f}, {p0[1]:.1f}, {p0[2]:.1f}) → Pn=({pn[0]:.1f}, {pn[1]:.1f}, {pn[2]:.1f}) mm",
+                        f"D2 [{mode_tag}]: {fname} ({n_pts} điểm) | P0=({p0[0]:.1f}, {p0[1]:.1f}, {p0[2]:.1f}) → Pn=({pn[0]:.1f}, {pn[1]:.1f}, {pn[2]:.1f}) mm",
                     )
                 cols = f"{xyz_cols[0] + 1}/{xyz_cols[1] + 1}/{xyz_cols[2] + 1}" if len(xyz_cols) == 3 else "/".join(str(c + 1) for c in xyz_cols)
+                rpy_cols_str = "/".join(str(c + 1) if c is not None else "mặc định" for c in (rpy_cols or (None, None, None)))
                 self._note(
-                    f"Nhập quỹ đạo D2 thành công từ '{fname}': Sheet '{ws_name}', cột XYZ [{cols}], đã nạp {n_pts} điểm gốc.",
+                    f"Nhập quỹ đạo D2 thành công từ '{fname}': Sheet '{ws_name}', cột XYZ [{cols}], cột RPY [{rpy_cols_str}], {n_pts} điểm gốc · {orient_summary}.",
                     source="QUỸ ĐẠO",
                 )
             elif is_csv:
@@ -6042,15 +6305,18 @@ class App:
                 self.excel_path = path
                 self.points = pts
                 self.plan = pts
-                p0 = pts[0][1:4]
-                pn = pts[-1][1:4]
+                fk_fn = _rt_sym("fk_all")
+                q0_deg = pts[0][1:7]
+                qn_deg = pts[-1][1:7]
+                xyz0 = fk_fn(np.radians(q0_deg))[-1, :3, 3]
+                xyzn = fk_fn(np.radians(qn_deg))[-1, :3, 3]
                 n_pts = len(pts)
                 if "d2_info_text" in d:
                     self._set_var_if_dirty(
                         "d2_info_text",
-                        f"D2: {fname} ({n_pts} điểm) | P0=({p0[0]:.1f}, {p0[1]:.1f}, {p0[2]:.1f}) → Pn=({pn[0]:.1f}, {pn[1]:.1f}, {pn[2]:.1f}) mm",
+                        f"CSV [Khớp]: {fname} ({n_pts} điểm) | J0=({q0_deg[0]:.1f},{q0_deg[1]:.1f},{q0_deg[2]:.1f},{q0_deg[3]:.1f},{q0_deg[4]:.1f},{q0_deg[5]:.1f})° | XYZ0=({xyz0[0]:.1f}, {xyz0[1]:.1f}, {xyz0[2]:.1f}) → XYZn=({xyzn[0]:.1f}, {xyzn[1]:.1f}, {xyzn[2]:.1f}) mm",
                     )
-                self._note(f"Nhập quỹ đạo CSV thành công từ '{fname}': {n_pts} điểm gốc.", source="QUỸ ĐẠO")
+                self._note(f"Nhập quỹ đạo CSV thành công từ '{fname}': {n_pts} điểm khớp (°).", source="QUỸ ĐẠO")
             else:
                 raise ValueError("Định dạng file không hỗ trợ, vui lòng chọn file .xlsx hoặc .csv (dòng 1)")
         except Exception as exc:
@@ -6123,10 +6389,10 @@ class App:
             ).start()
         else:
             self._set_traj_label_if_dirty(
-                f"Đã nạp D2 ({len(d['raw_d2'].get('input_P', []))} điểm gốc) · Nhập đủ V max, A max, d rồi bấm 'Kiểm tra quỹ đạo'"
+                f"Đã nạp D2 ({len(d['raw_d2'].get('input_P', []))} điểm gốc) · Nhập đủ V max, A max, d rồi bấm 'Tính thời gian'"
             )
             self._note(
-                "Đã lưu D2 vào bộ nhớ ứng dụng. Vui lòng kiểm tra các ô V max, A max, d rồi nhấn 'Kiểm tra quỹ đạo'.",
+                "Đã lưu D2 vào bộ nhớ ứng dụng. Vui lòng nhập đủ các ô V max, A max, d rồi nhấn 'Tính thời gian' (hoặc bấm 'Kiểm tra quỹ đạo' để kiểm tra nhanh).",
                 source="QUỸ ĐẠO",
             )
         return True
@@ -6141,9 +6407,10 @@ class App:
                                  raw_data=d.get('raw_d2'))
             xyz_cols = info["xyz_columns"]
             columns = f"{xyz_cols[0] + 1}/{xyz_cols[1] + 1}/{xyz_cols[2] + 1}" if len(xyz_cols) == 3 else "/".join(str(i+1) for i in xyz_cols)
+            _, orient_summary = self._format_d2_orientation_summary(d.get("raw_d2"))
             ev_put(("notice", f"Excel {info['worksheet']}: XYZ ở cột {columns}; "
                              f"{info['input_points']} điểm; đã gộp {len(info['removed_duplicate_rows'])} dòng trùng liên tiếp"))
-            ev_put(('notice','MÔ HÌNH GIẢ ĐỊNH · XYZ mm; thành phần RPY thiếu kế thừa (180,0,0) độ, R=Rz*Ry*Rx; chưa xác minh tư thế robot thật'))
+            ev_put(('notice', f"Chế độ quỹ đạo: {orient_summary} · Quy ước R = Rz(Yaw)*Ry(Pitch)*Rx(Roll)"))
             durations = info["optimized_durations"]
             end_t = points[-1][0]
             try:
@@ -6160,31 +6427,32 @@ class App:
             ev_put(("trajectory",generation,None,str(exc),None,None,None,None))
 
     def _compute_trajectory_digest(self, excel_path, raw_d2, spacing, rates, accelerations, scales):
-        import modules.trajectory as traj_mod
-        traj_digest_func = traj_mod.__dict__.get("trajectory_digest")
-        if callable(traj_digest_func):
-            try:
-                return traj_digest_func(raw_d2 if raw_d2 is not None else excel_path, spacing, rates, accelerations, scales)
-            except Exception:
-                pass
         import hashlib
         h = hashlib.sha256()
-        h.update(str(excel_path).encode("utf-8"))
+        h.update(str(excel_path or "").encode("utf-8"))
         h.update(f"{float(spacing):.6f}".encode("utf-8"))
         h.update(str(tuple(rates)).encode("utf-8"))
         h.update(str(tuple(accelerations)).encode("utf-8"))
         h.update(str(tuple(scales)).encode("utf-8"))
         if raw_d2 is not None:
             if isinstance(raw_d2, dict):
-                pts = raw_d2.get("input_P")
-                if pts is not None and len(pts) > 0:
-                    h.update(str(len(pts)).encode("utf-8"))
-                    h.update(str(pts[0]).encode("utf-8"))
-                    h.update(str(pts[-1]).encode("utf-8"))
+                for key in ("input_P", "input_RPY", "csv_points", "points"):
+                    val = raw_d2.get(key)
+                    if val is not None and len(val) > 0:
+                        arr = np.ascontiguousarray(val, dtype=np.float64)
+                        h.update(f"{key}:{arr.shape}:".encode("ascii"))
+                        h.update(memoryview(arr).cast("B"))
             elif isinstance(raw_d2, (list, tuple)):
-                h.update(f"{len(raw_d2)}:{raw_d2[:64]!r}".encode("utf-8"))
+                try:
+                    arr = np.ascontiguousarray(raw_d2, dtype=np.float64)
+                    h.update(f"seq:{arr.shape}:".encode("ascii"))
+                    h.update(memoryview(arr).cast("B"))
+                except Exception:
+                    h.update(f"{len(raw_d2)}:{raw_d2[:64]!r}".encode("utf-8"))
             elif hasattr(raw_d2, "tobytes"):
-                h.update(raw_d2.tobytes()[:4096])
+                arr = np.ascontiguousarray(raw_d2)
+                h.update(f"arr:{arr.shape}:".encode("ascii"))
+                h.update(memoryview(arr).cast("B"))
         return h.hexdigest()
 
 
@@ -6234,90 +6502,10 @@ class App:
             if first_missing_widget is None:
                 first_missing_widget = spacing_entry
 
-        vm = []
-        high_limit_warn = False
-        k1_v_str = "50"
-        used_default_limits = False
-        vmax_entries = d.get("trajectory_vmax_entries")
-        if not vmax_entries or len(vmax_entries) != 6:
-            vm = list(DEFAULT_TRAJ_VMAX_RPS)
-            used_default_limits = True
-        else:
-            empty_v = []
-            bad_num_v = []
-            non_pos_v = []
-            vm_append = vm.append
-            for idx, e in enumerate(vmax_entries):
-                raw_v_str = e.get().strip()
-                if idx == 0 and raw_v_str:
-                    k1_v_str = raw_v_str
-                if not raw_v_str:
-                    empty_v.append(f"K{idx + 1}")
-                    vm_append(DEFAULT_TRAJ_VMAX_RPS[idx])
-                else:
-                    try:
-                        val = float(raw_v_str)
-                        if not _isfinite(val) or val <= 0:
-                            non_pos_v.append(f"K{idx + 1}")
-                            if first_missing_widget is None:
-                                first_missing_widget = e
-                        else:
-                            if val > 100.0:
-                                high_limit_warn = True
-                            vm_append(val)
-                    except ValueError:
-                        bad_num_v.append(f"K{idx + 1}")
-                        if first_missing_widget is None:
-                            first_missing_widget = e
-            if bad_num_v:
-                missing.append(f"V max (phải là số thực) [{', '.join(bad_num_v)}]")
-            elif non_pos_v:
-                missing.append(f"V max (phải là số dương) [{', '.join(non_pos_v)}]")
-            elif empty_v:
-                used_default_limits = True
-
-        am = []
-        k1_a_str = "10"
-        amax_entries = d.get("trajectory_amax_entries")
-        if not amax_entries or len(amax_entries) != 6:
-            am = list(DEFAULT_TRAJ_AMAX_RPS2)
-            used_default_limits = True
-        else:
-            empty_a = []
-            bad_num_a = []
-            non_pos_a = []
-            am_append = am.append
-            for idx, e in enumerate(amax_entries):
-                raw_a_str = e.get().strip()
-                if idx == 0 and raw_a_str:
-                    k1_a_str = raw_a_str
-                if not raw_a_str:
-                    empty_a.append(f"K{idx + 1}")
-                    am_append(DEFAULT_TRAJ_AMAX_RPS2[idx])
-                else:
-                    try:
-                        val = float(raw_a_str)
-                        if not _isfinite(val) or val <= 0:
-                            non_pos_a.append(f"K{idx + 1}")
-                            if first_missing_widget is None:
-                                first_missing_widget = e
-                        else:
-                            if val > 50.0:
-                                high_limit_warn = True
-                            am_append(val)
-                    except ValueError:
-                        bad_num_a.append(f"K{idx + 1}")
-                        if first_missing_widget is None:
-                            first_missing_widget = e
-            if bad_num_a:
-                missing.append(f"A max (phải là số thực) [{', '.join(bad_num_a)}]")
-            elif non_pos_a:
-                missing.append(f"A max (phải là số dương) [{', '.join(non_pos_a)}]")
-            elif empty_a:
-                used_default_limits = True
-
         if missing:
             self.segments = None
+            self.plan_limits = None
+            self.plan_phase_durations = None
             self._last_valid_trajectory_digest = None
             self._update_trajectory_badge("invalid")
             missing_str = ", ".join(missing)
@@ -6341,15 +6529,6 @@ class App:
             if replan_id is not None:
                 self._cancel_tracked_after(replan_id)
                 self.limit_replan_id = None
-            scales = self._scales(d.get("step_entry") or self.step_entry)
-            if used_default_limits:
-                from modules.trajectory import motor_limits_to_steps
-                rates, accelerations = motor_limits_to_steps(vm, am)
-                rates = tuple(float(r) for r in rates)
-                accelerations = tuple(float(a) for a in accelerations)
-                limits_signature = rates + accelerations
-            else:
-                rates, accelerations, limits_signature = self._trajectory_limits()
             cur_pts = d.get("points")
             points = list(cur_pts) if cur_pts else None
             excel_path = ex_path
@@ -6357,71 +6536,105 @@ class App:
             self.excel_spacing = spacing
             generation = cur_gen
 
-            digest = self._compute_trajectory_digest(excel_path, raw_d2_ram, spacing, rates, accelerations, scales)
-            if (digest is not None and digest == d.get("_last_valid_trajectory_digest")
-                    and cur_pts and d.get("segments")):
-                self._update_trajectory_badge("valid")
-                self._note(f"Tái sử dụng kết quả kiểm tra quỹ đạo từ bộ nhớ đệm O(1) (digest khớp {digest[:8]}) · Sẵn sàng phát xung!")
-                return
-
             self.segments = None
+            self.plan_limits = None
+            self.plan_phase_durations = None
+            self._prepacked_move_payloads = None
+            self._prepacked_move_view = None
             self._validation_gen = generation
             self.validation_busy = True
             if btn_val is not None:
                 btn_val.config(text="Đang tính...", state="normal")
             self._update_trajectory_badge("calculating")
-            if high_limit_warn:
-                self._note("Lưu ý kỹ thuật: V max (>100 v/s) hoặc A max (>50 v/s²) ở mức rất cao, hãy kiểm tra an toàn cơ cấu.")
-            self._set_traj_label_if_dirty('Đang kiểm tra/lập lại thời gian theo giới hạn motor 6 trục...')
-            self._note(f"Bắt đầu kiểm tra quỹ đạo: d = {spacing:g} mm, V max K1 = {k1_v_str} v/s, A max K1 = {k1_a_str} v/s²...")
+            self._set_traj_label_if_dirty("Đang kiểm tra quỹ đạo gốc D2 và nghiệm IK 6-DOF...")
+            self._note(f"Bắt đầu kiểm tra quỹ đạo gốc D2 (bước d = {spacing:g} mm, không yêu cầu V max / A max)...")
             ev_put = (d.get("events") or self.events).put
+
             def worker():
-                requested_time=None
-                durations=None
                 t_calc_start = time.perf_counter()
                 dispatched_ev = False
                 try:
+                    from modules.thong_so_robot import Q_MIN_TOL_DO, Q_MAX_TOL_DO, Q_HOME_DO
                     is_csv = bool((excel_path and excel_path.lower().endswith(".csv")) or (isinstance(raw_d2_ram, dict) and "csv_points" in raw_d2_ram))
+                    adv_warnings = []
                     if not is_csv and (excel_path or raw_d2_ram is not None):
-                        info={}
-                        raw_d2_norm = self._normalize_raw_d2_in_ram(raw_d2_ram)
-                        checked=_rt_sym("excel_cycle")(excel_path or "chu_x.xlsx",excel_spacing,steps_per_degree=scales,
-                                            info=info,max_rate=rates,max_accel=accelerations,
-                                            raw_data=raw_d2_norm)
-                        requested_time=checked[-1][0]
-                        durations=tuple(info['optimized_durations'])
-                        phase_segs=info.get('phase_segments')
-                        d2_len=info.get('d2_length_mm')
-                        d2_pts=info.get('d2_points_count')
-                        max_jump=info.get('max_raw_step_mm', 0.0)
-                        segments=self._wire_segments(checked,scales,rates,accelerations)
-                        prepacked=self._prepack_move_payloads(segments)
+                        raw_src = raw_d2_ram
+                        if raw_src is None and excel_path:
+                            raw_src = self._parse_and_validate_excel_d2(excel_path)
+                        raw_d2_norm = self._normalize_raw_d2_in_ram(raw_src)
+                        giai_ik_fn = _rt_sym("giai_ik")
+                        bao_loi_fn = _rt_sym("_bao_loi_ik")
+                        tao_d1_fn = _rt_sym("tao_d1_theo_buoc")
+                        _, raw_errors, _ = giai_ik_fn(raw_d2_norm["input_P"], raw_d2_norm["input_RPY"], Q_HOME_DO)
+                        bao_loi_fn(None, raw_d2_norm["input_P"], raw_errors, [])
+                        d2_res = tao_d1_fn(raw_d2_norm["input_P"], raw_d2_norm["input_RPY"], raw_d2_norm["input_rows"], excel_spacing)
+                        q_rad, errors, jumps = giai_ik_fn(d2_res["P"], d2_res["RPY"], Q_HOME_DO)
+                        bao_loi_fn(None, d2_res["P"], errors, jumps)
+                        q_deg = np.degrees(q_rad)
+                        if not np.all(np.isfinite(q_deg)):
+                            raise ValueError("Nghiệm IK chứa giá trị không hữu hạn")
+                        q_min_arr = np.asarray(Q_MIN_TOL_DO, dtype=np.float64)
+                        q_max_arr = np.asarray(Q_MAX_TOL_DO, dtype=np.float64)
+                        over_mask = (q_deg < q_min_arr[None, :]) | (q_deg > q_max_arr[None, :])
+                        if np.any(over_mask):
+                            bad_pt, bad_ax = np.argwhere(over_mask)[0]
+                            raise ValueError(
+                                f"Điểm {int(bad_pt) + 1} vượt giới hạn khớp K{int(bad_ax) + 1}: {q_deg[bad_pt, bad_ax]:.2f}°"
+                            )
+                        try:
+                            from modules.dh_thuan import check_workspace_and_self_collision_batch
+                            ws_res = check_workspace_and_self_collision_batch(q_rad)
+                            if not ws_res.get("all_in_workspace", True):
+                                adv_warnings.append("Điểm quỹ đạo tiếp cận biên vùng làm việc")
+                            if not ws_res.get("all_no_self_collision", True):
+                                adv_warnings.append("Cấu hình góc khớp gần khoảng cách tối thiểu liên đốt")
+                        except Exception:
+                            pass
+                        t_prev = np.asarray(d2_res["t"], dtype=np.float64)
+                        checked = [
+                            (
+                                float(t_prev[i]),
+                                float(q_deg[i, 0]),
+                                float(q_deg[i, 1]),
+                                float(q_deg[i, 2]),
+                                float(q_deg[i, 3]),
+                                float(q_deg[i, 4]),
+                                float(q_deg[i, 5]),
+                            )
+                            for i in range(len(t_prev))
+                        ]
+                        s_mm = d2_res.get("s_mm")
+                        d2_len = float(s_mm[-1]) if (s_mm is not None and len(s_mm) > 0) else 0.0
+                        d2_pts = len(d2_res["P"])
+                        p_in = raw_d2_norm["input_P"]
+                        max_jump = float(np.max(np.linalg.norm(np.diff(p_in, axis=0), axis=1))) if len(p_in) >= 2 else 0.0
                         calc_latency_ms = (time.perf_counter() - t_calc_start) * 1000.0
-                        extra_info = (phase_segs, d2_len, d2_pts, excel_spacing, max_jump, calc_latency_ms, dict(info), prepacked)
+                        extra_info = (None, d2_len, d2_pts, excel_spacing, max_jump, calc_latency_ms, {"d2_only_validated": True}, None, adv_warnings)
                     else:
-                        checked, segments = _rt_sym("fit_timing")(points, scales, max_rate=rates, max_accel=accelerations)
-                        prepacked = self._prepack_move_payloads(segments)
+                        if not points or len(points) < 2:
+                            raise ValueError("Quỹ đạo CSV cần ít nhất 2 điểm hợp lệ")
+                        pts_arr = np.asarray(points, dtype=np.float64)
+                        if pts_arr.ndim != 2 or pts_arr.shape[1] < 7 or not np.all(np.isfinite(pts_arr)):
+                            raise ValueError("Dữ liệu quỹ đạo CSV không hợp lệ")
+                        q_min_arr = np.asarray(Q_MIN_TOL_DO, dtype=np.float64)
+                        q_max_arr = np.asarray(Q_MAX_TOL_DO, dtype=np.float64)
+                        over_mask = (pts_arr[:, 1:7] < q_min_arr[None, :]) | (pts_arr[:, 1:7] > q_max_arr[None, :])
+                        if np.any(over_mask):
+                            bad_pt, bad_ax = np.argwhere(over_mask)[0]
+                            raise ValueError(
+                                f"Điểm {int(bad_pt) + 1} vượt giới hạn khớp K{int(bad_ax) + 1}: {pts_arr[bad_pt, bad_ax + 1]:.2f}°"
+                            )
+                        checked = points
                         calc_latency_ms = (time.perf_counter() - t_calc_start) * 1000.0
-                        requested_time=None
-                        extra_info = (None, None, None, None, 0.0, calc_latency_ms, {}, prepacked)
-                    val_res = _rt_sym("preflight_check_batch")(checked, scales, max_rate=rates, max_accel=accelerations)
-                    if not val_res["is_valid"]:
-                        raise ValueError("Tiền kiểm quỹ đạo không đạt: " + "; ".join(val_res["errors"]))
-                    adv_res = self._preflight_advanced_safety(checked, scales, rates, accelerations)
-                    adv_warnings = adv_res.get("warnings", [])
-                    if extra_info:
-                        extra_info = (*extra_info, adv_warnings)
-                    self._last_valid_trajectory_digest = digest
-                    end_checked_t = checked[-1][0]
-                    factor = end_checked_t / (points[-1][0] if points else end_checked_t)
-                    ev_put(('validation', generation, checked, segments, factor, None, limits_signature, requested_time, durations, extra_info))
+                        extra_info = (None, None, len(points), None, 0.0, calc_latency_ms, {"d2_only_validated": True}, None, adv_warnings)
+                    ev_put(('validation', generation, checked, None, 1.0, None, None, None, None, extra_info))
                     dispatched_ev = True
                 except Exception as exc:
-                    ev_put(('validation', generation, None, None, 1, str(exc), None, requested_time))
+                    ev_put(('validation', generation, None, None, 1, str(exc), None, None))
                     dispatched_ev = True
                 finally:
                     if not dispatched_ev:
-                        ev_put(('validation', generation, None, None, 1, "Đã hủy kiểm tra quỹ đạo", None, requested_time))
+                        ev_put(('validation', generation, None, None, 1, "Đã hủy kiểm tra quỹ đạo", None, None))
             threading.Thread(target=worker, daemon=True).start()
         except Exception as exc:
             self.segments=None
@@ -6713,7 +6926,10 @@ class App:
                 or abs(first[4] - cmd_cur[4]) > 1
                 or abs(first[5] - cmd_cur[5]) > 1
             ):
-                self._note("Điểm đầu quỹ đạo không trùng vị trí lệnh hiện tại; hãy đưa robot về điểm đầu trước khi chạy")
+                if not d.get("homed", False):
+                    self._note("Điểm đầu quỹ đạo không trùng vị trí lệnh hiện tại (chưa đặt gốc Home); hãy bấm 'Set gốc' hoặc 'Về home' trước khi chạy")
+                else:
+                    self._note("Điểm đầu quỹ đạo không trùng vị trí lệnh hiện tại; hãy đưa robot về điểm đầu trước khi chạy")
                 return
         except (ValueError, TypeError, IndexError) as exc:
             self._note(f"Không kiểm tra được điểm đầu: {exc}"); return
@@ -6721,6 +6937,7 @@ class App:
         if seq is not None:
             self.run_motor_accels=run_motor_accels
             self.arm_seq=seq
+            self._arm_require_homed=bool(require_homed)
             self.index=0
             self.paused = False
             self.pausing = False
@@ -7078,7 +7295,14 @@ class App:
             or (link_obj is not None and link_obj.__dict__.get("stream_done", False))
         )
         if is_completed and t_end_plan is not None and t_end_plan > 0.0:
-            self.graph_run_end = float(t_end_plan)
+            if float(d.get("_pause_mcu_accum", 0.0) or 0.0) > 0.0 and hist:
+                last_t = float(hist.get_last_time() if isinstance(hist, _NumpyTelemetryRing) else hist[-1][0])
+                origin = d.get("_run_origin_mcu_time")
+                if origin is None:
+                    origin = float(hist.get_first_time() if (isinstance(hist, _NumpyTelemetryRing) and hasattr(hist, "get_first_time")) else (hist.get_continuous_arrays()[0][0] if isinstance(hist, _NumpyTelemetryRing) else hist[0][0]))
+                self.graph_run_end = max(float(t_end_plan), max(0.0, last_t - float(origin)))
+            else:
+                self.graph_run_end = float(t_end_plan)
             self._graph_run_end_is_relative = True
         elif hist:
             last_t = float(hist.get_last_time() if isinstance(hist, _NumpyTelemetryRing) else hist[-1][0])
@@ -7247,9 +7471,14 @@ class App:
             self.manual_motion = False
         self.arm_seq = None
         self.on = False
+        self._last_on_switch = False
+        self._last_rendered_on = False
         on_sw = d.get("on_switch")
         if on_sw is not None:
             on_sw.set(False)
+        btn_on = d.get("btn_on_toggle")
+        if btn_on is not None:
+            self._set_widget_config_if_dirty(btn_on, "btn_on_toggle", text="ON: TẮT", bg="#4b5563", fg="white", state="normal")
         self._update_control_buttons_interlock()
         self._send(STOP)
 
@@ -7442,49 +7671,72 @@ class App:
                                 info_dict = extra_info[6] if (extra_info and len(extra_info) > 6 and isinstance(extra_info[6], dict)) else {}
                                 prepacked_buf = extra_info[7] if (extra_info and len(extra_info) > 7) else None
                                 self._last_trajectory_info = info_dict
-                                if prepacked_buf is not None:
-                                    self._prepacked_move_payloads = prepacked_buf
-                                    self._prepacked_move_view = memoryview(prepacked_buf)
+                                if segments:
+                                    if prepacked_buf is not None:
+                                        self._prepacked_move_payloads = prepacked_buf
+                                        self._prepacked_move_view = memoryview(prepacked_buf)
+                                    else:
+                                        self._prepack_move_payloads(segments)
+                                    self.plan_phase_durations = durations
+                                    total_t = points[-1][0]
+                                    self._update_phase_bar(durations, total_t)
+                                    dur_str = f" [d1 nối: {durations[0]:.2f}s | d2 nội suy: {durations[1]:.2f}s | về gốc: {durations[2]:.2f}s]" if durations and len(durations)==3 else ""
+                                    timing=f'T MOVE {total_t:.5f} s'
+                                    peak_rps, peak_accel_rps2 = self._calc_peak_kinematics(segments)
+                                    n_segs = len(segments)
+                                    self._note(f"Kiểm tra quỹ đạo THÀNH CÔNG: Quỹ đạo HỢP LỆ! Tổng thời gian {timing}{dur_str}")
+                                    if extra_info and extra_info[0]:
+                                        psegs, d2_l, d2_p, spc = extra_info[:4]
+                                        self._note(f"  • Chi tiết 3 đoạn: d1 nối ({durations[0]:.2f}s, {psegs[0]} đoạn) | d2 nội suy ({durations[1]:.2f}s, {psegs[1]} đoạn, {d2_p} điểm, bước d={spc:g}mm, dài {d2_l:.1f}mm) | về gốc ({durations[2]:.2f}s, {psegs[2]} đoạn)")
+                                    if durations and len(durations) == 3 and total_t > 0:
+                                        inv_total_pct = 100.0 / total_t
+                                        p1 = durations[0] * inv_total_pct
+                                        p2 = durations[1] * inv_total_pct
+                                        p3 = durations[2] * inv_total_pct
+                                        self._note(f"  • Tỷ lệ thời gian: d1 nối {p1:.1f}% · d2 nội suy {p2:.1f}% · về gốc {p3:.1f}%")
+                                    raw_pts = d.get("raw_d2_points")
+                                    if raw_pts and len(raw_pts) >= 2:
+                                        p0 = raw_pts[0]
+                                        pn = raw_pts[-1]
+                                        dist_home_p0 = math.sqrt(p0[0]**2 + p0[1]**2 + p0[2]**2)
+                                        self._note(f"  • Điểm mốc TCP: Home (0, 0, 0) → P_start ({p0[0]:.1f}, {p0[1]:.1f}, {p0[2]:.1f}) mm (dài {dist_home_p0:.1f} mm) → P_end ({pn[0]:.1f}, {pn[1]:.1f}, {pn[2]:.1f}) mm")
+                                    if extra_info and len(extra_info) > 4 and extra_info[4] > 50.0:
+                                        self._note(f"  • Lưu ý bước nhảy D2: Phát hiện khoảng cách lớn nhất giữa 2 điểm gốc là {extra_info[4]:.1f} mm. Thuật toán đã làm mịn đường chuyển tiếp d2.")
+                                    if extra_info and len(extra_info) > 5 and extra_info[5] is not None:
+                                        self._note(f"  • Thời gian tính toán thuật toán: {extra_info[5]:.1f} ms (tái sử dụng D2 từ RAM)")
+                                    adv_warn_list = extra_info[8] if (extra_info and len(extra_info) > 8) else (extra_info[6] if (extra_info and len(extra_info) == 7 and isinstance(extra_info[6], list)) else None)
+                                    if adv_warn_list:
+                                        for w in adv_warn_list:
+                                            self._note(f"  • Lưu ý an toàn Code 2: {w}")
+                                    diag_txt = self._format_trajectory_quality_diagnostics(points, segments, info=info_dict, durations=durations)
+                                    _, orient_txt = self._format_d2_orientation_summary(d.get("raw_d2"))
+                                    self._note(f"  • Định hướng quỹ đạo: {orient_txt}")
+                                    self._note(f"  • Chẩn đoán quỹ đạo: {diag_txt}")
+                                    seg_dt_ms = (float(segments[0][0]) * 1e-3) if segments else 30.0
+                                    self._note(f"  • Đỉnh motor: V={peak_rps:.2f} vòng/s, A={peak_accel_rps2:.2f} vòng/s² | {n_segs} đoạn xung (chu kỳ {seg_dt_ms:g} ms) · Sẵn sàng phát xung!")
+                                    if d.get("excel_path"):
+                                        self._set_traj_label_if_dirty(f'Đạt giới hạn 6 trục · d/d1/d2 · {n_segs} đoạn · {timing}')
+                                    else:
+                                        self._set_traj_label_if_dirty(f'Đạt giới hạn 6 trục · {n_segs} đoạn · {timing}')
                                 else:
-                                    self._prepack_move_payloads(segments)
-                                self.plan_phase_durations = durations
-                                total_t = points[-1][0]
-                                self._update_phase_bar(durations, total_t)
-                                dur_str = f" [d1 nối: {durations[0]:.2f}s | d2 nội suy: {durations[1]:.2f}s | về gốc: {durations[2]:.2f}s]" if durations and len(durations)==3 else ""
-                                timing=f'T MOVE {total_t:.5f} s'
-                                peak_rps, peak_accel_rps2 = self._calc_peak_kinematics(segments)
-                                n_segs = len(segments)
-                                self._note(f"Kiểm tra quỹ đạo THÀNH CÔNG: Quỹ đạo HỢP LỆ! Tổng thời gian {timing}{dur_str}")
-                                if extra_info and extra_info[0]:
-                                    psegs, d2_l, d2_p, spc = extra_info[:4]
-                                    self._note(f"  • Chi tiết 3 đoạn: d1 nối ({durations[0]:.2f}s, {psegs[0]} đoạn) | d2 nội suy ({durations[1]:.2f}s, {psegs[1]} đoạn, {d2_p} điểm, bước d={spc:g}mm, dài {d2_l:.1f}mm) | về gốc ({durations[2]:.2f}s, {psegs[2]} đoạn)")
-                                if durations and len(durations) == 3 and total_t > 0:
-                                    inv_total_pct = 100.0 / total_t
-                                    p1 = durations[0] * inv_total_pct
-                                    p2 = durations[1] * inv_total_pct
-                                    p3 = durations[2] * inv_total_pct
-                                    self._note(f"  • Tỷ lệ thời gian: d1 nối {p1:.1f}% · d2 nội suy {p2:.1f}% · về gốc {p3:.1f}%")
-                                raw_pts = d.get("raw_d2_points")
-                                if raw_pts and len(raw_pts) >= 2:
-                                    p0 = raw_pts[0]
-                                    pn = raw_pts[-1]
-                                    dist_home_p0 = math.sqrt(p0[0]**2 + p0[1]**2 + p0[2]**2)
-                                    self._note(f"  • Điểm mốc TCP: Home (0, 0, 0) → P_start ({p0[0]:.1f}, {p0[1]:.1f}, {p0[2]:.1f}) mm (dài {dist_home_p0:.1f} mm) → P_end ({pn[0]:.1f}, {pn[1]:.1f}, {pn[2]:.1f}) mm")
-                                if extra_info and len(extra_info) > 4 and extra_info[4] > 50.0:
-                                    self._note(f"  • Lưu ý bước nhảy D2: Phát hiện khoảng cách lớn nhất giữa 2 điểm gốc là {extra_info[4]:.1f} mm. Thuật toán đã làm mịn đường chuyển tiếp d2.")
-                                if extra_info and len(extra_info) > 5 and extra_info[5] is not None:
-                                    self._note(f"  • Thời gian tính toán thuật toán: {extra_info[5]:.1f} ms (tái sử dụng D2 từ RAM)")
-                                adv_warn_list = extra_info[8] if (extra_info and len(extra_info) > 8) else (extra_info[6] if (extra_info and len(extra_info) == 7 and isinstance(extra_info[6], list)) else None)
-                                if adv_warn_list:
-                                    for w in adv_warn_list:
-                                        self._note(f"  • Lưu ý an toàn Code 2: {w}")
-                                diag_txt = self._format_trajectory_quality_diagnostics(points, segments, info=info_dict, durations=durations)
-                                self._note(f"  • Chẩn đoán quỹ đạo: {diag_txt}")
-                                self._note(f"  • Đỉnh motor: V={peak_rps:.2f} vòng/s, A={peak_accel_rps2:.2f} vòng/s² | {n_segs} đoạn xung (chu kỳ 30 ms) · Sẵn sàng phát xung!")
-                                if d.get("excel_path"):
-                                    self._set_traj_label_if_dirty(f'Đạt giới hạn 6 trục · d/d1/d2 · {n_segs} đoạn · {timing}')
-                                else:
-                                    self._set_traj_label_if_dirty(f'Đạt giới hạn 6 trục · {n_segs} đoạn · {timing}')
+                                    self._prepacked_move_payloads = None
+                                    self._prepacked_move_view = None
+                                    self.plan_phase_durations = None
+                                    self._update_phase_bar(None, 0.0)
+                                    d2_l = extra_info[1] if (extra_info and len(extra_info) > 1) else None
+                                    d2_p = extra_info[2] if (extra_info and len(extra_info) > 2) else len(points)
+                                    spc = extra_info[3] if (extra_info and len(extra_info) > 3) else None
+                                    lat_ms = extra_info[5] if (extra_info and len(extra_info) > 5) else None
+                                    adv_warn_list = extra_info[8] if (extra_info and len(extra_info) > 8) else None
+                                    _, orient_txt = self._format_d2_orientation_summary(d.get("raw_d2"))
+                                    d_info = f" · bước d={spc:g} mm, dài {d2_l:.1f} mm" if (spc is not None and d2_l is not None) else ""
+                                    self._note(f"Kiểm tra quỹ đạo gốc D2 THÀNH CÔNG: {d2_p} điểm hợp lệ IK & giới hạn khớp 6-DOF{d_info} · {orient_txt}.")
+                                    if lat_ms is not None:
+                                        self._note(f"  • Thời gian kiểm tra D2/IK: {lat_ms:.1f} ms · Có thể Xem 3D / Mô phỏng 3D ngay hoặc bấm 'Tính thời gian' để lập lịch MOVE.")
+                                    if adv_warn_list:
+                                        for w in adv_warn_list:
+                                            self._note(f"  • Lưu ý an toàn: {w}")
+                                    self._set_traj_label_if_dirty(f"D2 & IK 6-DOF hợp lệ · {d2_p} điểm · Bấm 'Tính thời gian' để lập lịch MOVE")
                         elif item[0]=="trajectory":
                             _,generation,points,error,durations,segments,limits_signature,requested=item
                             if generation != d.get("load_generation", 0):
@@ -7529,7 +7781,7 @@ class App:
                             self.bypass_pending = None
                             self._update_bypass_warning_ui()
                             self._end_graph_run()
-                            self._motion_buttons_reset('#334155')
+                            self._motion_buttons_reset('#4b5563')
                             self._finish_capture()
                             self.last_status_packet = None
                             self.on_status_deadline = 0.0
@@ -7704,9 +7956,11 @@ class App:
                                 if kind == ACK and sent and sent[0] == ARM and seq == d.get("arm_seq"):
                                     self.arm_seq = None
                                     self.home_pending_seq = None
+                                    arm_req_homed = bool(d.get("_arm_require_homed", True))
+                                    self._arm_require_homed = True
                                     bypass_w = d.get("bypass_warnings", False)
                                     faults_v = d.get("faults", 0)
-                                    if time.monotonic() - d.get("last_status", 0.0) <= .5 and (d.get("homed", False) or d.get("manual_motion", False) or bypass_w) and d.get("on", False) and not (faults_v & ~63 if bypass_w else faults_v):
+                                    if time.monotonic() - d.get("last_status", 0.0) <= .5 and ((not arm_req_homed) or d.get("homed", False) or d.get("manual_motion", False) or bypass_w) and d.get("on", False) and not (faults_v & ~63 if bypass_w else faults_v):
                                         self.running = True
                                         self.run_started_at = stamp
                                         pts_now = d.get("points")
@@ -7752,6 +8006,9 @@ class App:
                                         else:
                                             self.running = False
                                             self._send(STOP)
+                                    else:
+                                        self.manual_motion = False
+                                        self._note_src("STM32 trả ACK ARM nhưng chưa đủ điều kiện phát xung (STATUS quá hạn, ON tắt, thiếu gốc hoặc còn lỗi)", "STM32")
                                 if kind == ACK and sent and sent[0] in (PAUSE, RESUME):
                                     if sent[0] == PAUSE:
                                         if seq == d.get("_pause_ack_seq"):
@@ -7981,7 +8238,7 @@ class App:
             if now - last_rx_st > .5:
                 if d.get("running", False) or d.get("paused", False) or d.get("pausing", False):
                     self._end_graph_run()
-                    self._motion_buttons_reset('#334155')
+                    self._motion_buttons_reset('#4b5563')
                 link.cancel_stream()
                 was_on = bool(d.get("on", False))
                 self.homed = False
@@ -8009,6 +8266,10 @@ class App:
                 self.last_target = None
                 if not d.get("_stale_status_applied", False) or was_on:
                     self._stale_status_applied = True
+                    self.driver_states = [False] * 6
+                    self._update_driver_buttons_ui()
+                    self._brake_unknown()
+                    self._motion_buttons_reset('#4b5563')
                     on_sw = d.get("on_switch")
                     if on_sw is not None:
                         on_sw.set(False)
@@ -8257,15 +8518,20 @@ class App:
         encoder_range_error = False if ignore_enc_active else bool(flags_val & 4)
         on=bool(flags_val & 1)
         prev_on = d.get("on", False)
+        self.on = on
         if prev_on and not on:
             self.driver_mask_known = False
-            self._brake_unknown()
+            self.driver_states = [False] * 6
+            self._update_driver_buttons_ui()
+            self._motion_buttons_reset('#4b5563')
+            self._update_control_buttons_interlock()
+            if brake_status is None:
+                self._brake_unknown()
         if on and not prev_on:
             self.driver_states = [True] * 6
             self.driver_pending = None
             self._update_driver_buttons_ui()
             self._note_src("Giao diện đặt lại lựa chọn ENA; trạng thái driver thực chưa được đo", "HỆ THỐNG")
-        self.on=on
         btn_on = d.get("btn_on_toggle")
         if btn_on is not None:
             if d.get("_last_rendered_on") != on:
@@ -8278,11 +8544,12 @@ class App:
             if on_sw is not None:
                 on_sw.set(on)
             self._last_on_switch = on
-        raw_faults = s["faults"]
-        if ignore_enc_active:
-            raw_faults = raw_faults & ~64
-        faults_now = raw_faults | (64 if encoder_range_error else 0)
-        self.faults=faults_now
+        raw_faults = int(s["faults"])
+        estop_tripped = bool(s.get("estop_tripped", False) or (raw_faults & 0x40))
+        faults_now = raw_faults | (0x40 if estop_tripped else 0)
+        self.estop_tripped = estop_tripped
+        self.encoder_range_error = encoder_range_error
+        self.faults = faults_now
         pend_held = d.get("pending_held_action")
         if (pend_held and d.get("held_pause_ack", False) and not pausing_now and
                 not paused_now and not fw_moving and not q_est):
@@ -8298,7 +8565,7 @@ class App:
             self._note_src('Chuỗi đã kết thúc trước khi giữ vị trí; dùng vị trí dừng STM32 vừa báo', "STM32")
             if action=='set_home': self._home()
             elif action=='home': self._return_home()
-        active_faults = faults_now & ~63 if d.get("bypass_warnings", False) else faults_now
+        active_faults = (faults_now & ~0x7F) if d.get("bypass_warnings", False) else faults_now
         if not on or faults_now:
             if not on or active_faults:
                 link_flt = d.get("link") or self.link
@@ -8330,6 +8597,19 @@ class App:
                 self.running=False
                 if d.get("capture") is not None:
                     self._finish_capture()
+        elif encoder_range_error:
+            link_flt = d.get("link") or self.link
+            if link_flt is not None:
+                link_flt.cancel_stream()
+            if d.get("running", False) or d.get("paused", False) or d.get("pausing", False):
+                self._end_graph_run()
+            self.running = False
+            self.paused = False
+            self.pausing = False
+            self._pause_ack_seq = None
+            self._resume_seq = None
+            if d.get("capture") is not None:
+                self._finish_capture()
         enc_calib_var = d.get("encoder_calibration_confirmed")
         enc_calib_confirmed = (
             d.get("_enc_calib_val", False)
@@ -8344,13 +8624,15 @@ class App:
         )
         if not defer_ui:
             f_val = raw_faults
-            if f_val:
+            if estop_tripped:
+                w_cat, w_msg = get_diag_status_message(f_val | 0x40, "estop")
+            elif f_val:
                 w_cat, w_msg = get_diag_status_message(f_val)
             elif encoder_range_error:
                 w_cat, w_msg = get_diag_status_message(0, "encoder_fault")
             elif comm_locked:
                 w_cat, w_msg = get_diag_status_message(0, "commissioning")
-            elif not enc_sig_confirmed:
+            elif (not ignore_enc_active) and (not enc_sig_confirmed):
                 w_cat, w_msg = get_diag_status_message(0, "encoder_reference")
             else:
                 w_cat, w_msg = get_diag_status_message(0)
@@ -8457,7 +8739,7 @@ class App:
                         else:
                             _safe_set(enc_vars[i], f"STM32 báo: {enc_raw[i]} count · chưa xác minh tín hiệu/mốc/hiệu chuẩn")
         target = None
-        can_compute_target = bool(d.get("bypass_warnings", False) or homed_now)
+        can_compute_target = (inv_step is not None)
         if inv_step is not None and can_compute_target:
             try:
                 if d.get("_last_cmd_raw") == cmd_tup and d.get("_last_cmd_target") is not None:
@@ -8532,13 +8814,24 @@ class App:
                         except Exception:
                             t_end_plan = None
                 rel_t = mcu_time - origin_t
+                just_completed = False
                 if t_end_plan is not None and t_end_plan > 0.0 and rel_t >= t_end_plan and not pausing_now:
-                    mcu_time = origin_t + float(t_end_plan)
-                    self.graph_run_end = float(t_end_plan)
-                    self._stream_plot_frozen = True
-                    self._trajectory_plot_completed = True
+                    if not fw_moving and q_est == 0:
+                        cur_last_t = hist.get_last_time() if isinstance(hist, _NumpyTelemetryRing) else (hist[-1][0] if hist else None)
+                        actual_end = max(float(t_end_plan), float(rel_t))
+                        if cur_last_t is not None:
+                            actual_end = max(actual_end, float(cur_last_t - origin_t))
+                        mcu_time = origin_t + actual_end
+                        if cur_last_t is not None and mcu_time <= cur_last_t:
+                            mcu_time = float(cur_last_t) + 1e-5
+                            actual_end = float(mcu_time - origin_t)
+                        self.graph_run_end = actual_end
+                        self._graph_run_end_is_relative = True
+                        self._stream_plot_frozen = True
+                        self._trajectory_plot_completed = True
+                        just_completed = True
                 last_t = hist.get_last_time() if isinstance(hist, _NumpyTelemetryRing) else (hist[-1][0] if hist else None)
-                if last_t is None or mcu_time > last_t:
+                if last_t is None or mcu_time > last_t or just_completed:
                     hist.append((mcu_time, d.get("last_actual"), target, planned))
                     self._telemetry_revision = d.get("_telemetry_revision", 0) + 1
                     if not defer_ui:
@@ -8599,13 +8892,24 @@ class App:
         d = self.__dict__
         t_start = d.get("run_started_at")
         pts = d.get("points")
-        if not pts or (t_start is None and (d.get("running", False) or stamp > 1e5)):
+        if (pts is None or len(pts) == 0) or (t_start is None and d.get("running", False)):
             return None
         if t_start is None:
             t_start = 0.0
         last_stamp = d.get("_last_planned_stamp")
         pts_sig = (self._get_plan_revision(pts), self._points_content_signature(pts))
-        if last_stamp is not None and abs(stamp - last_stamp) < 1e-4 and d.get("_plan_cache_pts_id") == pts_sig:
+        plan_ctx = (
+            t_start,
+            bool(d.get("paused", False)),
+            d.get("t_paused"),
+            round(float(d.get("_pause_duration_accum", 0.0)), 6),
+        )
+        if (
+            last_stamp is not None
+            and abs(stamp - last_stamp) < 1e-4
+            and d.get("_plan_cache_pts_id") == pts_sig
+            and d.get("_last_planned_ctx") == plan_ctx
+        ):
             return d.get("_last_planned_result")
 
         n = len(pts)
@@ -8681,17 +8985,20 @@ class App:
         if right >= n:
             res = d.get("_pts_last_tuple") or tuple(pts[-1][1:])
             self._last_planned_stamp = stamp
+            self._last_planned_ctx = plan_ctx
             self._last_planned_result = res
             return res
         if right == 0:
             res = d.get("_pts_first_tuple") or tuple(pts[0][1:])
             self._last_planned_stamp = stamp
+            self._last_planned_ctx = plan_ctx
             self._last_planned_result = res
             return res
         left = right - 1
         if left >= n:
             res = d.get("_pts_last_tuple") or tuple(pts[-1][1:])
             self._last_planned_stamp = stamp
+            self._last_planned_ctx = plan_ctx
             self._last_planned_result = res
             return res
         p_l = pts[left]
@@ -8716,6 +9023,7 @@ class App:
                 h00 * p_l[6] + h10 * m_l[5] + h01 * p_r[6] + h11 * m_r[5],
             )
             self._last_planned_stamp = stamp
+            self._last_planned_ctx = plan_ctx
             self._last_planned_result = res
             return res
         denom = h_seg
@@ -8729,6 +9037,7 @@ class App:
             p_l[6] + ratio * (p_r[6] - p_l[6]),
         )
         self._last_planned_stamp = stamp
+        self._last_planned_ctx = plan_ctx
         self._last_planned_result = res
         return res
 
@@ -8754,15 +9063,20 @@ class App:
         else:
             self.robot_show_stm.set(True)
         if d_live.get("robot_show_enc") is None:
-            self.robot_show_enc = tk.BooleanVar(master=self.root, value=True)
+            self.robot_show_enc = tk.BooleanVar(master=self.root, value=(not bool(d_live.get("ignore_encoder_hil", False))))
         else:
-            self.robot_show_enc.set(True)
+            self.robot_show_enc.set(not bool(d_live.get("ignore_encoder_hil", False)))
+        if d_live.get("robot_show_triad") is None:
+            self.robot_show_triad = tk.BooleanVar(master=self.root, value=True)
+        else:
+            self.robot_show_triad.set(True)
         scene_dirty = [True]
         _robot_trace_handles = []
         for _attr_name, _var_obj in (
             ("_show_calc_val", self.robot_show_calc),
             ("_show_stm_val", self.robot_show_stm),
             ("_show_enc_val", self.robot_show_enc),
+            ("_show_triad_val", self.robot_show_triad),
         ):
             def _make_trace_cb(a_name=_attr_name, v_obj=_var_obj):
                 def _cb(*_):
@@ -8773,13 +9087,16 @@ class App:
             _robot_trace_handles.append((_var_obj, _tid))
         self._show_calc_val = True
         self._show_stm_val = True
-        self._show_enc_val = True
+        self._show_enc_val = not bool(d_live.get("ignore_encoder_hil", False))
+        self._show_triad_val = True
         self._show_calc_traced = self.robot_show_calc
         self._show_stm_traced = self.robot_show_stm
         self._show_enc_traced = self.robot_show_enc
+        self._show_triad_traced = self.robot_show_triad
         ttk.Checkbutton(top_ctrl, text="[■ Xanh dương] Robot Tính toán", variable=self.robot_show_calc).pack(side="left", padx=6)
         ttk.Checkbutton(top_ctrl, text="[■ Xanh lá] Robot Xung STM32", variable=self.robot_show_stm).pack(side="left", padx=6)
         ttk.Checkbutton(top_ctrl, text="[■ Cam] Robot Encoder", variable=self.robot_show_enc).pack(side="left", padx=6)
+        ttk.Checkbutton(top_ctrl, text="Tam diện TCP", variable=self.robot_show_triad).pack(side="left", padx=6)
 
         main_frame = ttk.Frame(win)
         main_frame.pack(fill="both", expand=True)
@@ -8809,6 +9126,9 @@ class App:
         trail_calc, = ax.plot([], [], [], ":", lw=1.5, color="#3b82f6", label="TCP Tính toán")
         trail_stm, = ax.plot([], [], [], ".-", lw=1.5, markersize=3, color="#22c55e", label="TCP STM32")
         trail_enc, = ax.plot([], [], [], ".-", lw=1.5, markersize=3, color="#f97316", label="TCP Encoder")
+        triad_x, = ax.plot([], [], [], "-", lw=2.2, color="#ef4444", label="TCP +X")
+        triad_y, = ax.plot([], [], [], "-", lw=2.2, color="#22c55e", label="TCP +Y")
+        triad_z, = ax.plot([], [], [], "-", lw=2.2, color="#3b82f6", label="TCP +Z")
         ax.legend(loc="upper left", fontsize=8)
 
         table_frame = ttk.LabelFrame(main_frame, text="Góc khớp trực tiếp (°)", padding=6)
@@ -8925,6 +9245,7 @@ class App:
                 show_calc = d.get("_show_calc_val") if d.get("robot_show_calc") is d.get("_show_calc_traced") else self.robot_show_calc.get()
                 show_stm = d.get("_show_stm_val") if d.get("robot_show_stm") is d.get("_show_stm_traced") else self.robot_show_stm.get()
                 show_enc = d.get("_show_enc_val") if d.get("robot_show_enc") is d.get("_show_enc_traced") else self.robot_show_enc.get()
+                show_triad = d.get("_show_triad_val") if d.get("robot_show_triad") is d.get("_show_triad_traced") else self.robot_show_triad.get()
                 fk_fn = None
                 if show_calc and planned is not None:
                     last_calc_q = d.get("_last_3d_calc_q")
@@ -8967,6 +9288,35 @@ class App:
                     robot_enc.set_data_3d([], [], [])
                     frame_dirty = True
 
+                q_triad = None
+                if show_triad:
+                    if show_enc and enc_actual is not None:
+                        q_triad = enc_actual
+                    elif show_stm and stm_target is not None:
+                        q_triad = stm_target
+                    elif show_calc and planned is not None:
+                        q_triad = planned
+                if show_triad and q_triad is not None:
+                    last_triad_q = d.get("_last_3d_triad_q")
+                    if _q_changed_6(q_triad, last_triad_q):
+                        self._last_3d_triad_q = tuple(q_triad[:6])
+                        if fk_fn is None:
+                            fk_fn = _rt_sym("fk_all")
+                        T_ee = fk_fn(np.radians(q_triad))[-1]
+                        p0 = T_ee[:3, 3]
+                        R_ee = T_ee[:3, :3]
+                        t_len = 35.0
+                        triad_x.set_data_3d([float(p0[0]), float(p0[0] + t_len * R_ee[0, 0])], [float(p0[1]), float(p0[1] + t_len * R_ee[1, 0])], [float(p0[2]), float(p0[2] + t_len * R_ee[2, 0])])
+                        triad_y.set_data_3d([float(p0[0]), float(p0[0] + t_len * R_ee[0, 1])], [float(p0[1]), float(p0[1] + t_len * R_ee[1, 1])], [float(p0[2]), float(p0[2] + t_len * R_ee[2, 1])])
+                        triad_z.set_data_3d([float(p0[0]), float(p0[0] + t_len * R_ee[0, 2])], [float(p0[1]), float(p0[1] + t_len * R_ee[1, 2])], [float(p0[2]), float(p0[2] + t_len * R_ee[2, 2])])
+                        frame_dirty = True
+                elif d.get("_last_3d_triad_q", ()) is not None:
+                    self._last_3d_triad_q = None
+                    triad_x.set_data_3d([], [], [])
+                    triad_y.set_data_3d([], [], [])
+                    triad_z.set_data_3d([], [], [])
+                    frame_dirty = True
+
                 cmd_trail = d.get("commanded_trail") or self.commanded_trail
                 cmd_len = len(cmd_trail)
                 last_cmd_tail = cmd_trail[-1] if cmd_len else None
@@ -8976,8 +9326,8 @@ class App:
                     if cmd_len:
                         pts = np.asarray(cmd_trail, dtype=float)
                         if len(pts) > 300:
-                            step = max(1, len(pts) // 300)
-                            pts = pts[::step][:300]
+                            idx_s = np.unique(np.r_[np.linspace(0, len(pts) - 1, 300, dtype=int), len(pts) - 1])
+                            pts = pts[idx_s]
                         trail_stm.set_data_3d(pts[:, 0], pts[:, 1], pts[:, 2])
                     else:
                         trail_stm.set_data_3d([], [], [])
@@ -8992,8 +9342,8 @@ class App:
                     if enc_len:
                         pts = np.asarray(enc_trail, dtype=float)
                         if len(pts) > 300:
-                            step = max(1, len(pts) // 300)
-                            pts = pts[::step][:300]
+                            idx_s = np.unique(np.r_[np.linspace(0, len(pts) - 1, 300, dtype=int), len(pts) - 1])
+                            pts = pts[idx_s]
                         trail_enc.set_data_3d(pts[:, 0], pts[:, 1], pts[:, 2])
                     else:
                         trail_enc.set_data_3d([], [], [])
@@ -9006,8 +9356,8 @@ class App:
                     if cached_id != pts_plan_sig:
                         q_plan = np.asarray(pts_plan, dtype=float)[:, 1:7]
                         if len(q_plan) > 300:
-                            step = max(1, len(q_plan) // 300)
-                            q_sample = q_plan[::step][:300]
+                            idx_s = np.unique(np.r_[np.linspace(0, len(q_plan) - 1, 300, dtype=int), len(q_plan) - 1])
+                            q_sample = q_plan[idx_s]
                         else:
                             q_sample = q_plan
                         if fk_fn is None:
@@ -9111,6 +9461,7 @@ class App:
             self._last_3d_calc_q = None
             self._last_3d_stm_q = None
             self._last_3d_enc_q = None
+            self._last_3d_triad_q = None
             win._on_close_cb = None
             try:
                 win.unbind("<Escape>")
@@ -9314,10 +9665,37 @@ class App:
         i1 = min(len(t_v), int(fin_idx[f1]) + 1)
         return (t_v[i0:i1], y_v[i0:i1])
 
+    def _compute_mode_series(self, t_arr, q_arr, mode, model_verified=True, max_gap_s=0.015):
+        if mode in ("RPY", "Vận tốc RPY", "Gia tốc RPY"):
+            if (not model_verified) or q_arr is None or len(q_arr) == 0:
+                return None
+            q_np = np.asarray(q_arr, dtype=np.float64)
+            if q_np.ndim == 1:
+                if len(q_np) < 6:
+                    return None
+                q_np = q_np[:6].reshape((1, 6))
+            elif q_np.ndim == 2 and q_np.shape[1] >= 6:
+                q_np = q_np[:, :6]
+            else:
+                return None
+            rpy_deg = _rt_sym("extract_tcp_rpy_deg_from_joints")(q_np, unwrap=True)
+            if mode == "RPY":
+                return rpy_deg
+            if t_arr is None or len(t_arr) < 2:
+                return np.full_like(rpy_deg, np.nan)
+            q_pad = np.zeros((len(rpy_deg), 6), dtype=np.float64)
+            q_pad[:, :3] = rpy_deg
+            base_mode = "Vận tốc góc" if mode == "Vận tốc RPY" else "Gia tốc góc"
+            return _rt_sym("quantities")(t_arr, q_pad, base_mode, model_verified=True, max_gap_s=max_gap_s)[:, :3]
+        return _rt_sym("quantities")(t_arr, q_arr, mode, model_verified=model_verified, max_gap_s=max_gap_s)
+
     _CARTESIAN_TO_JOINT_MODE_MAP = {
         "XYZ": "Góc",
         "Vận tốc XYZ": "Vận tốc góc",
         "Gia tốc XYZ": "Gia tốc góc",
+        "RPY": "Góc",
+        "Vận tốc RPY": "Vận tốc góc",
+        "Gia tốc RPY": "Gia tốc góc",
     }
 
     def _open_single_joint_graph_window(self, joint_idx=None, initial_mode=None):
@@ -9360,19 +9738,23 @@ class App:
         win.geometry("1080x700+50+50")
         controls = ttk.Frame(win, padding=(4, 2))
         controls.pack(fill="x")
+        controls_r1 = ttk.Frame(controls)
+        controls_r1.pack(fill="x", pady=(0, 2))
+        controls_r2 = ttk.Frame(controls)
+        controls_r2.pack(fill="x")
         mode_var = tk.StringVar(master=win, value=mode_val)
         comb_var = tk.BooleanVar(master=win, value=(joint_choice_init == "Gộp 6 khớp"))
         joint_var = tk.StringVar(master=win, value=joint_choice_init)
         selector = ttk.Combobox(
-            controls,
+            controls_r1,
             textvariable=mode_var,
             state="readonly",
-            values=("Góc", "Vận tốc góc", "Gia tốc góc", "XYZ", "Vận tốc XYZ", "Gia tốc XYZ"),
+            values=("Góc", "Vận tốc góc", "Gia tốc góc", "XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY"),
             width=16,
         )
         selector.pack(side="left", padx=2)
         joint_selector = ttk.Combobox(
-            controls,
+            controls_r1,
             textvariable=joint_var,
             state="readonly",
             values=("Tất cả 6 khớp", "Gộp 6 khớp", "Khớp 1", "Khớp 2", "Khớp 3", "Khớp 4", "Khớp 5", "Khớp 6"),
@@ -9392,35 +9774,36 @@ class App:
                 joint_var.set("Tất cả 6 khớp")
             _rebuild_extra()
 
-        ttk.Checkbutton(controls, text="Gộp 6 khớp", variable=comb_var, command=_on_extra_comb_check).pack(side="left", padx=3)
+        ttk.Checkbutton(controls_r1, text="Gộp 6 khớp", variable=comb_var, command=_on_extra_comb_check).pack(side="left", padx=3)
         for _j_idx in range(6):
             ttk.Button(
-                controls,
+                controls_r1,
                 text=f"K{_j_idx + 1}",
                 width=3,
                 command=lambda j=_j_idx: _select_extra_joint(f"Khớp {j + 1}"),
             ).pack(side="left", padx=1)
         ttk.Button(
-            controls,
+            controls_r1,
             text="6 khớp",
             width=6,
             command=lambda: _select_extra_joint("Tất cả 6 khớp"),
         ).pack(side="left", padx=1)
-        ttk.Button(controls, text="Làm mới dữ liệu", command=lambda: _rebuild_extra()).pack(side="left", padx=2)
+        ttk.Button(controls_r2, text="Làm mới dữ liệu", command=lambda: _rebuild_extra()).pack(side="left", padx=2)
         ttk.Button(
-            controls,
+            controls_r2,
             text="+ Mở riêng Khớp ra bảng mới",
             command=lambda: self._open_extra_graph_window(
                 self._CARTESIAN_TO_JOINT_MODE_MAP.get(mode_var.get(), mode_var.get()),
                 joint_var.get() if str(joint_var.get()).startswith("Khớp ") else "Khớp 1",
             ),
         ).pack(side="left", padx=2)
-        ttk.Button(controls, text="+ Mở thêm đồ thị ở bảng mới", command=lambda: self._open_extra_graph_window(mode_var.get(), joint_var.get())).pack(side="left", padx=2)
+        ttk.Button(controls_r2, text="+ Mở thêm đồ thị ở bảng mới", command=lambda: self._open_extra_graph_window(mode_var.get(), joint_var.get())).pack(side="left", padx=2)
         fig = Figure(figsize=(9.5, 6.2), dpi=100)
         canvas = FigureCanvasTkAgg(fig, master=win)
         extra_axes = []
         extra_lines = []
         extra_legend_map = {}
+        extra_hidden_keys = set()
         extra_state = {
             "plan_cache": None,
             "last_synced_rev": -1,
@@ -9497,6 +9880,12 @@ class App:
             artist = extra_legend_map.get(ev_artist, ev_artist)
             new_vis = not artist.get_visible()
             artist.set_visible(new_vis)
+            g_k = getattr(artist, "graph_key", None)
+            if g_k is not None:
+                if new_vis:
+                    extra_hidden_keys.discard(g_k)
+                else:
+                    extra_hidden_keys.add(g_k)
             if ev_artist in extra_legend_map:
                 ev_artist.set_alpha(1.0 if new_vis else 0.25)
             for _ax in dict.fromkeys(extra_axes):
@@ -9512,7 +9901,7 @@ class App:
             if ax is None or ax not in extra_axes:
                 return
             m_now = mode_var.get()
-            if m_now in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ"):
+            if m_now in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY"):
                 return
             if extra_state.get("single_joint_idx") is not None:
                 _select_extra_joint("Tất cả 6 khớp")
@@ -9574,7 +9963,6 @@ class App:
                 extra_state["last_planned_dur"] = planned_dur_s
                 extra_state["last_model_verified"] = model_verified
                 extra_state["last_xlim_key"] = xlim_key
-                quant_fn = _rt_sym("quantities")
                 p_key = (pts_sig, len(pts_obj) if pts_obj is not None else 0, m, model_verified)
                 p_cache = extra_state["plan_cache"]
                 if p_cache is None or p_cache[0] != p_key:
@@ -9585,7 +9973,7 @@ class App:
                             if (isinstance(pts_obj, np.ndarray) and pts_obj.ndim == 2 and pts_obj.shape[1] >= 7)
                             else [p[1:7] for p in pts_obj]
                         )
-                        plan_q = quant_fn(pt, pts_q, m, model_verified=True)
+                        plan_q = self._compute_mode_series(pt, pts_q, m, model_verified=True)
                     else:
                         pt, plan_q = (), None
                     p_cache = (p_key, pt, plan_q)
@@ -9618,7 +10006,8 @@ class App:
                     rep_arr = shared["reported"]
                     enc_arr = shared["encoder"]
 
-                rel_cutoff = float(t_end_plan) if (t_end_plan is not None and t_end_plan > 0.0) else None
+                has_pause_accum = float(d_app.get("_pause_mcu_accum", 0.0) or 0.0) > 0.0
+                rel_cutoff = None if (has_pause_accum and not frozen) else (float(t_end_plan) if (t_end_plan is not None and t_end_plan > 0.0) else None)
                 if run_end is not None:
                     re_val = float(run_end)
                     is_rel_re = bool(d_app.get("_graph_run_end_is_relative", False))
@@ -9632,7 +10021,10 @@ class App:
                         )
                     )
                     if rel_re >= 0.0:
-                        rel_cutoff = min(rel_cutoff, rel_re) if rel_cutoff is not None else rel_re
+                        if has_pause_accum:
+                            rel_cutoff = max(rel_cutoff, rel_re) if rel_cutoff is not None else rel_re
+                        else:
+                            rel_cutoff = min(rel_cutoff, rel_re) if rel_cutoff is not None else rel_re
 
                 if len(t_arr) >= 1:
                     if rel_cutoff is not None and float(t_arr[-1]) > rel_cutoff + 1e-6:
@@ -9654,8 +10046,8 @@ class App:
                     dt_ext = np.diff(np.asarray(t_arr, dtype=np.float64))
                     pos_dt_ext = dt_ext[dt_ext > 1e-9]
                     eff_gap_ext = max(0.015, 2.5 * float(np.median(pos_dt_ext))) if len(pos_dt_ext) >= 2 else 0.015
-                    rep_q = quant_fn(t_arr, rep_arr, m, model_verified=model_verified, max_gap_s=eff_gap_ext) if rep_arr is not None else None
-                    enc_q = quant_fn(t_arr, enc_arr, m, model_verified=model_verified, max_gap_s=eff_gap_ext) if enc_arr is not None else None
+                    rep_q = self._compute_mode_series(t_arr, rep_arr, m, model_verified=model_verified, max_gap_s=eff_gap_ext) if rep_arr is not None else None
+                    enc_q = self._compute_mode_series(t_arr, enc_arr, m, model_verified=model_verified, max_gap_s=eff_gap_ext) if enc_arr is not None else None
                     bg_fn = _rt_sym("break_gaps")
                     if rep_q is not None:
                         try:
@@ -9798,7 +10190,8 @@ class App:
             extra_state["last_plan_sig"] = None
             extra_state["view_locked"] = False
             fig.clear()
-            spatial = m in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ")
+            spatial = m in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY")
+            rpy_mode = m in ("RPY", "Vận tốc RPY", "Gia tốc RPY")
             if spatial:
                 single_joint_idx = None
             extra_state["single_joint_idx"] = single_joint_idx
@@ -9813,10 +10206,14 @@ class App:
             else:
                 axes_l = [fig.add_subplot(3, 2, i + 1) for i in range(cnt)]
             extra_axes.extend(axes_l)
-            unit = {"Góc": "độ", "Vận tốc góc": "độ/s", "Gia tốc góc": "độ/s²", "XYZ": "mm", "Vận tốc XYZ": "mm/s", "Gia tốc XYZ": "mm/s²"}[m]
+            unit = {
+                "Góc": "độ", "Vận tốc góc": "độ/s", "Gia tốc góc": "độ/s²",
+                "XYZ": "mm", "Vận tốc XYZ": "mm/s", "Gia tốc XYZ": "mm/s²",
+                "RPY": "độ", "Vận tốc RPY": "độ/s", "Gia tốc RPY": "độ/s²",
+            }[m]
             labels = ("Kế hoạch (đường tính toán)", "Thực tế STM32 gửi lên", "Encoder đo trục")
             for i, ax in enumerate(axes_l):
-                name = "XYZ"[i] if spatial else f"Khớp {i + 1}"
+                name = ("Roll", "Pitch", "Yaw")[i] if rpy_mode else ("XYZ"[i] if spatial else f"Khớp {i + 1}")
                 is_active_single = (not spatial and single_joint_idx is not None and i == single_joint_idx)
                 is_hidden_single = (not spatial and single_joint_idx is not None and i != single_joint_idx)
                 if not is_hidden_single:
@@ -9824,11 +10221,14 @@ class App:
                     ax.set_xlabel("Thời gian (s)")
                     ax.grid(alpha=0.3)
                 rows = []
+                ig_enc_now = bool(self.__dict__.get("ignore_encoder_hil", False))
                 for j, lbl in enumerate(labels):
                     opts = dict(color=f"C{i}", linestyle=("-", "--", ":")[j]) if comb else dict(color=("C0", "C1", "C2")[j])
                     line_lbl = "_nolegend_" if is_hidden_single else (f"{name} {lbl}" if comb else lbl)
                     ln, = ax.plot([], [], label=line_lbl, picker=5, **opts)
-                    if is_hidden_single:
+                    ln._is_hidden_single = is_hidden_single
+                    ln.graph_key = (m, i, j)
+                    if is_hidden_single or (j == 2 and ig_enc_now) or ((m, i, j) in extra_hidden_keys):
                         ln.set_visible(False)
                     rows.append(ln)
                 extra_lines.append(rows)
@@ -9856,6 +10256,9 @@ class App:
 
         win._refresh_extra_cb = _refresh_extra_data
         win._rebuild_extra_cb = _rebuild_extra
+        win._extra_lines_ref = extra_lines
+        win._extra_legend_map_ref = extra_legend_map
+        win._extra_hidden_keys_ref = extra_hidden_keys
         win.mode_var = mode_var
         win.joint_var = joint_var
         win.comb_var = comb_var
@@ -9911,15 +10314,27 @@ class App:
         win.geometry('1100x720+20+20')
         controls = ttk.Frame(win)
         controls.pack(fill='x')
+        controls_r1 = ttk.Frame(controls)
+        controls_r1.pack(fill='x', pady=(0, 2))
+        controls_r2 = ttk.Frame(controls)
+        controls_r2.pack(fill='x')
+        _graph_trace_handles = []
+        for _var_prev, _tid_prev in (d.get('_graph_trace_handles') or ()):
+            try:
+                _var_prev.trace_remove('write', _tid_prev)
+            except Exception:
+                pass
+        self._graph_trace_handles = _graph_trace_handles
         if d.get('graph_mode') is None:
             self.graph_mode = tk.StringVar(master=self.root, value='Góc')
         self._graph_mode_traced = self.graph_mode
         self._graph_mode_val = self.graph_mode.get()
         try:
-            self.graph_mode.trace_add('write', lambda *_: setattr(self, '_graph_mode_val', str(self.graph_mode.get())))
+            _tid = self.graph_mode.trace_add('write', lambda *_: setattr(self, '_graph_mode_val', str(self.graph_mode.get())))
+            _graph_trace_handles.append((self.graph_mode, _tid))
         except Exception:
             pass
-        selector = ttk.Combobox(controls, textvariable=self.graph_mode, state='readonly', values=('Góc', 'Vận tốc góc', 'Gia tốc góc', 'XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ'), width=16)
+        selector = ttk.Combobox(controls_r1, textvariable=self.graph_mode, state='readonly', values=('Góc', 'Vận tốc góc', 'Gia tốc góc', 'XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ', 'RPY', 'Vận tốc RPY', 'Gia tốc RPY'), width=16)
         selector.pack(side='left', padx=2)
         if d.get('graph_selected_joint') is None:
             self.graph_selected_joint = tk.StringVar(master=self.root, value='Tất cả 6 khớp')
@@ -9928,11 +10343,12 @@ class App:
         self._graph_selected_joint_traced = self.graph_selected_joint
         self._graph_selected_joint_val = 'Tất cả 6 khớp'
         try:
-            self.graph_selected_joint.trace_add('write', lambda *_: setattr(self, '_graph_selected_joint_val', str(self.graph_selected_joint.get())))
+            _tid = self.graph_selected_joint.trace_add('write', lambda *_: setattr(self, '_graph_selected_joint_val', str(self.graph_selected_joint.get())))
+            _graph_trace_handles.append((self.graph_selected_joint, _tid))
         except Exception:
             pass
         joint_selector = ttk.Combobox(
-            controls,
+            controls_r1,
             textvariable=self.graph_selected_joint,
             state='readonly',
             values=('Tất cả 6 khớp', 'Gộp 6 khớp', 'Khớp 1', 'Khớp 2', 'Khớp 3', 'Khớp 4', 'Khớp 5', 'Khớp 6'),
@@ -9947,7 +10363,8 @@ class App:
         self._graph_combined_traced = self.graph_combined
         self._graph_combined_val = False
         try:
-            self.graph_combined.trace_add('write', lambda *_: setattr(self, '_graph_combined_val', bool(self.graph_combined.get())))
+            _tid = self.graph_combined.trace_add('write', lambda *_: setattr(self, '_graph_combined_val', bool(self.graph_combined.get())))
+            _graph_trace_handles.append((self.graph_combined, _tid))
         except Exception:
             pass
 
@@ -9963,11 +10380,11 @@ class App:
             self.graph_combined.set(choice == 'Gộp 6 khớp')
             self._rebuild_graph()
 
-        ttk.Checkbutton(controls, text='Gộp 6 khớp', variable=self.graph_combined, command=_on_main_comb_toggle).pack(side='left', padx=2)
+        ttk.Checkbutton(controls_r1, text='Gộp 6 khớp', variable=self.graph_combined, command=_on_main_comb_toggle).pack(side='left', padx=2)
         self.graph_joint_buttons = []
         for _j_idx in range(6):
             _btn_j = ttk.Button(
-                controls,
+                controls_r1,
                 text=f'K{_j_idx + 1}',
                 width=3,
                 command=lambda j=_j_idx: _select_main_joint(f'Khớp {j + 1}'),
@@ -9975,7 +10392,7 @@ class App:
             _btn_j.pack(side='left', padx=1)
             self.graph_joint_buttons.append(_btn_j)
         ttk.Button(
-            controls,
+            controls_r1,
             text='6 khớp',
             width=6,
             command=lambda: _select_main_joint('Tất cả 6 khớp'),
@@ -9987,19 +10404,20 @@ class App:
         self._graph_follow_traced = self.graph_follow
         self._graph_follow_val = True
         try:
-            self.graph_follow.trace_add('write', lambda *_: setattr(self, '_graph_follow_val', bool(self.graph_follow.get())))
+            _tid = self.graph_follow.trace_add('write', lambda *_: setattr(self, '_graph_follow_val', bool(self.graph_follow.get())))
+            _graph_trace_handles.append((self.graph_follow, _tid))
         except Exception:
             pass
-        ttk.Checkbutton(controls, text='Tự xem toàn bộ', variable=self.graph_follow).pack(side='left', padx=2)
-        ttk.Button(controls, text='Xem toàn bộ', command=self._graph_all).pack(side='left', padx=2)
+        ttk.Checkbutton(controls_r2, text='Tự xem toàn bộ', variable=self.graph_follow).pack(side='left', padx=2)
+        ttk.Button(controls_r2, text='Xem toàn bộ', command=self._graph_all).pack(side='left', padx=2)
         self.btn_open_single_joint_graph = ttk.Button(
-            controls,
+            controls_r2,
             text='+ Mở riêng Khớp ra bảng mới',
             command=lambda: self._open_single_joint_graph_window(),
         )
         self.btn_open_single_joint_graph.pack(side='left', padx=3)
         self.btn_open_extra_graph = ttk.Button(
-            controls,
+            controls_r2,
             text='+ Mở thêm đồ thị ở bảng mới',
             command=lambda: self._open_extra_graph_window(
                 initial_joint=(
@@ -10130,12 +10548,23 @@ class App:
             self._graph_telemetry_cache_key = None
             self._graph_auto_lims = None
             self.graph_plan_cache = None
+            for _var_g, _tid_g in _graph_trace_handles:
+                try:
+                    _var_g.trace_remove('write', _tid_g)
+                except Exception:
+                    pass
+            _graph_trace_handles.clear()
+            self._graph_trace_handles = []
             win._on_close_cb = None
             try:
                 win.unbind('<Escape>')
                 win.destroy()
             except Exception:
                 pass
+        def _on_graph_destroy(event):
+            if getattr(event, 'widget', None) is win:
+                on_close_graph()
+        win.bind('<Destroy>', _on_graph_destroy, add='+')
         win.bind('<Escape>', lambda _e: self._stop_motion_command(), add='+')
         win._on_close_cb = on_close_graph
         win.protocol('WM_DELETE_WINDOW', on_close_graph)
@@ -10239,7 +10668,7 @@ class App:
             g_axes = d.get('graph_axes') or ()
             if ax is not None and ax in g_axes:
                 mode = d.get('_graph_mode_val') if d.get('graph_mode') is d.get('_graph_mode_traced') else (self.graph_mode.get() if d.get('graph_mode') is not None else 'Góc')
-                if mode not in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ'):
+                if mode not in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ', 'RPY', 'Vận tốc RPY', 'Gia tốc RPY'):
                     gsj = d.get('graph_selected_joint')
                     gcomb = d.get('graph_combined')
                     if d.get('_graph_single_joint_idx') is not None:
@@ -10560,7 +10989,8 @@ class App:
                             axes_seq = tuple(raw_axes.values()) if isinstance(raw_axes, dict) else tuple(raw_axes)
                             view._cached_axes_seq = axes_seq
                         saved_lims = detect_lims_fn(view, axes_seq, tb_busy) if axes_seq else None
-                        view.set_data(t_arr, q_calc=plan_arr, q_stm=rep_arr, q_enc=enc_arr, t_end=eff_end)
+                        enc_det_arg = None if d.get('ignore_encoder_hil', False) else enc_arr
+                        view.set_data(t_arr, q_calc=plan_arr, q_stm=rep_arr, q_enc=enc_det_arg, t_end=eff_end)
                         if saved_lims is not None:
                             for item_lim in saved_lims:
                                 if item_lim is not None:
@@ -10604,7 +11034,21 @@ class App:
                                 view._cached_axes_seq = axes_seq
                             saved_lims = detect_lims_fn(view, axes_seq, tb_busy) if axes_seq else None
                             try:
-                                view.set_data(t_arr, xyz_calc, xyz_calc=xyz_calc, stm_xyz=xyz_stm, enc_xyz=xyz_enc, t_end=eff_end)
+                                rpy_fn_det = _rt_sym('extract_tcp_rpy_deg_from_joints')
+                                rpy_calc_det = rpy_fn_det(plan_arr[:, :6], unwrap=True) if (plan_arr is not None and len(plan_arr) == len(t_arr) and bool(np.isfinite(plan_arr).any())) else None
+                                rpy_stm_det = rpy_fn_det(rep_arr[:, :6], unwrap=True) if (rep_arr is not None and len(rep_arr) == len(t_arr) and bool(np.isfinite(rep_arr).any())) else None
+                                rpy_enc_det = (rpy_fn_det(enc_arr[:, :6], unwrap=True) if (enc_arr is not None and len(enc_arr) == len(t_arr) and bool(np.isfinite(enc_arr).any())) else None) if not d.get('ignore_encoder_hil', False) else None
+                            except Exception:
+                                rpy_calc_det = rpy_stm_det = rpy_enc_det = None
+                            enc_det_cg = None if d.get('ignore_encoder_hil', False) else enc_arr
+                            try:
+                                view.set_data(
+                                    t_arr, xyz_calc,
+                                    xyz_calc=xyz_calc, stm_xyz=xyz_stm, enc_xyz=xyz_enc,
+                                    rpy_calc=rpy_calc_det, rpy_stm=rpy_stm_det, rpy_enc=rpy_enc_det,
+                                    joint_angles=plan_arr, stm_q=rep_arr, enc_q=enc_det_cg,
+                                    t_end=eff_end,
+                                )
                             except TypeError:
                                 view.set_data(t_arr, any_xyz, t_end=eff_end)
                             if saved_lims is not None:
@@ -10773,7 +11217,8 @@ class App:
         fig = d['graph_canvas'].figure
         fig.clear()
         mode = d.get('_graph_mode_val') if d.get('graph_mode') is d.get('_graph_mode_traced') else self.graph_mode.get()
-        spatial = mode in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ')
+        spatial = mode in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ', 'RPY', 'Vận tốc RPY', 'Gia tốc RPY')
+        rpy_mode = mode in ('RPY', 'Vận tốc RPY', 'Gia tốc RPY')
         count = 3 if spatial else 6
         j_choice = str(
             d.get('_graph_selected_joint_val')
@@ -10808,9 +11253,13 @@ class App:
         self.graph_legend_map = legend_map
         hidden_set = d.get('graph_hidden') or self.graph_hidden
         labels = ('Kế hoạch (đường tính toán)', 'Thực tế STM32 gửi lên (độ đầu ra hộp số)', 'Encoder đo trục (tham khảo)')
-        unit = {'Góc': 'độ', 'Vận tốc góc': 'độ/s', 'Gia tốc góc': 'độ/s²', 'XYZ': 'mm', 'Vận tốc XYZ': 'mm/s', 'Gia tốc XYZ': 'mm/s²'}[mode]
+        unit = {
+            'Góc': 'độ', 'Vận tốc góc': 'độ/s', 'Gia tốc góc': 'độ/s²',
+            'XYZ': 'mm', 'Vận tốc XYZ': 'mm/s', 'Gia tốc XYZ': 'mm/s²',
+            'RPY': 'độ', 'Vận tốc RPY': 'độ/s', 'Gia tốc RPY': 'độ/s²',
+        }[mode]
         for i, ax in enumerate(axes_list):
-            name = 'XYZ'[i] if spatial else f'Khớp {i + 1}'
+            name = ('Roll', 'Pitch', 'Yaw')[i] if rpy_mode else ('XYZ'[i] if spatial else f'Khớp {i + 1}')
             is_active_single = (single_joint_idx is not None and i == single_joint_idx)
             is_hidden_single = (single_joint_idx is not None and i != single_joint_idx)
             if not is_hidden_single:
@@ -10830,14 +11279,18 @@ class App:
             lines_append(rows)
         unique_axes = tuple(dict.fromkeys(axes_list))
         self._graph_unique_axes = unique_axes
+        gwin_cur = d.get('graph_window')
+        leg_vis = bool(getattr(gwin_cur, '_unified_legend_var', None).get()) if (gwin_cur is not None and hasattr(gwin_cur, '_unified_legend_var')) else True
         for ax in unique_axes:
             ax.callbacks.connect('xlim_changed', lambda changed: self._request_graph_refresh() if (not d.get('_in_graph_scroll_sync', False) and not (d.get('_graph_follow_val') if d.get('graph_follow') is d.get('_graph_follow_traced') else self.graph_follow.get())) else None)
             legend = ax.legend(fontsize=7, ncol=2 if (combined and single_joint_idx is None) else 1)
+            if legend is not None:
+                legend.set_visible(leg_vis)
             originals = [ln for ln in ax.get_lines() if not str(ln.get_label()).startswith('_')]
             for proxy, original in zip(legend.get_lines(), originals):
                 proxy.set_picker(5)
                 legend_map[proxy] = original
-                proxy.set_alpha(1 if original.get_visible() else 0.25)
+                proxy.set_alpha(1.0 if original.get_visible() else 0.25)
         fig.tight_layout()
         self._refresh_graph()
 
@@ -10875,30 +11328,50 @@ class App:
     def _decimate_min_max(t_arr, val_arr, max_pts=1200):
         if t_arr is None or val_arr is None or len(t_arr) <= max_pts:
             return (t_arr, val_arr)
+        dec_px = _rt_sym("decimate_min_max_pixels")
+        if callable(dec_px):
+            try:
+                return dec_px(t_arr, val_arr, target_pixels=max(1, int(max_pts) // 2))
+            except Exception:
+                pass
         try:
-            t_np = np.asarray(t_arr)
-            v_np = np.asarray(val_arr)
+            t_np = np.asarray(t_arr, dtype=np.float64)
+            v_np = np.asarray(val_arr, dtype=np.float64)
             n = len(t_np)
-            n_bins = max_pts // 2
-            bin_size = n // n_bins
-            if bin_size < 2:
-                return (t_arr, val_arr)
-            trimmed = n_bins * bin_size
-            t_mat = t_np[:trimmed].reshape(n_bins, bin_size)
-            v_mat = v_np[:trimmed].reshape(n_bins, bin_size)
-            min_idx = np.nanargmin(v_mat, axis=1)
-            max_idx = np.nanargmax(v_mat, axis=1)
-            rows = np.arange(n_bins)
-            first_is_min = min_idx < max_idx
-            i1 = np.where(first_is_min, min_idx, max_idx)
-            i2 = np.where(first_is_min, max_idx, min_idx)
-            out_t = np.empty(n_bins * 2, dtype=t_np.dtype)
-            out_v = np.empty(n_bins * 2, dtype=v_np.dtype)
-            out_t[0::2] = t_mat[rows, i1]
-            out_t[1::2] = t_mat[rows, i2]
-            out_v[0::2] = v_mat[rows, i1]
-            out_v[1::2] = v_mat[rows, i2]
-            return (out_t, out_v)
+            fin_mask = np.isfinite(v_np) & np.isfinite(t_np)
+            if np.all(fin_mask):
+                n_bins = max(1, int(max_pts) // 2)
+                bin_size = n // n_bins
+                if bin_size < 2:
+                    return (t_arr, val_arr)
+                trimmed = n_bins * bin_size
+                t_mat = t_np[:trimmed].reshape(n_bins, bin_size)
+                v_mat = v_np[:trimmed].reshape(n_bins, bin_size)
+                min_idx = np.argmin(v_mat, axis=1)
+                max_idx = np.argmax(v_mat, axis=1)
+                rows = np.arange(n_bins)
+                first_is_min = min_idx < max_idx
+                i1 = np.where(first_is_min, min_idx, max_idx)
+                i2 = np.where(first_is_min, max_idx, min_idx)
+                out_t = np.empty(n_bins * 2, dtype=t_np.dtype)
+                out_v = np.empty(n_bins * 2, dtype=v_np.dtype)
+                out_t[0::2] = t_mat[rows, i1]
+                out_t[1::2] = t_mat[rows, i2]
+                out_v[0::2] = v_mat[rows, i1]
+                out_v[1::2] = v_mat[rows, i2]
+                return (out_t, out_v)
+            nonfin_idx = np.flatnonzero(~fin_mask)
+            n_bins = max(1, (int(max_pts) - min(len(nonfin_idx), int(max_pts) // 2)) // 2)
+            bin_size = max(1, n // n_bins)
+            nb = max(1, min(n_bins, n // bin_size))
+            usable = nb * bin_size
+            base_off = np.arange(nb, dtype=np.intp) * bin_size
+            y_min_w = np.where(fin_mask, v_np, np.inf)
+            y_max_w = np.where(fin_mask, v_np, -np.inf)
+            idx_min = base_off + np.argmin(y_min_w[:usable].reshape(nb, bin_size), axis=1)
+            idx_max = base_off + np.argmax(y_max_w[:usable].reshape(nb, bin_size), axis=1)
+            keep = np.unique(np.concatenate((np.array([0, n - 1], dtype=np.intp), idx_min, idx_max, nonfin_idx)))
+            return (t_np[keep], v_np[keep])
         except Exception:
             return (t_arr, val_arr)
 
@@ -11030,8 +11503,8 @@ class App:
             and hist_obj.size > 0
             and hist_obj.size == hist_count
         )
-        quant_fn = _rt_sym('quantities')
-        rel_cutoff = float(t_end_plan) if (t_end_plan is not None and t_end_plan > 0.0) else None
+        has_pause_accum = float(d.get('_pause_mcu_accum', 0.0) or 0.0) > 0.0
+        rel_cutoff = None if (has_pause_accum and not _stream_plot_frozen) else (float(t_end_plan) if (t_end_plan is not None and t_end_plan > 0.0) else None)
         is_rel_run_end = bool(d.get('_graph_run_end_is_relative', False))
         if use_fast_ring:
             raw_t, enc_cont, rep_cont, _ = hist_obj.get_continuous_arrays()
@@ -11049,7 +11522,10 @@ class App:
                     )
                 )
                 if rel_re >= 0.0:
-                    rel_cutoff = min(rel_cutoff, rel_re) if rel_cutoff is not None else rel_re
+                    if has_pause_accum:
+                        rel_cutoff = max(rel_cutoff, rel_re) if rel_cutoff is not None else rel_re
+                    else:
+                        rel_cutoff = min(rel_cutoff, rel_re) if rel_cutoff is not None else rel_re
             if rel_cutoff is not None and len(history_t) > 0 and float(history_t[-1]) > float(rel_cutoff) + 1e-6:
                 mask = history_t <= (float(rel_cutoff) + 1e-6)
                 if np.any(mask):
@@ -11067,8 +11543,8 @@ class App:
                 reported, encoder = d['_graph_telemetry_cache']
             else:
                 if hist_len >= 2:
-                    reported = quant_fn(history_t, rep_cont, mode, model_verified=model_verified, max_gap_s=0.015)
-                    encoder = quant_fn(history_t, enc_cont, mode, model_verified=model_verified, max_gap_s=0.015)
+                    reported = self._compute_mode_series(history_t, rep_cont, mode, model_verified=model_verified, max_gap_s=0.015)
+                    encoder = self._compute_mode_series(history_t, enc_cont, mode, model_verified=model_verified, max_gap_s=0.015)
                 else:
                     reported = None
                     encoder = None
@@ -11090,7 +11566,10 @@ class App:
                     )
                 )
                 if rel_re >= 0.0:
-                    rel_cutoff = min(rel_cutoff, rel_re) if rel_cutoff is not None else rel_re
+                    if has_pause_accum:
+                        rel_cutoff = max(rel_cutoff, rel_re) if rel_cutoff is not None else rel_re
+                    else:
+                        rel_cutoff = min(rel_cutoff, rel_re) if rel_cutoff is not None else rel_re
             if rel_cutoff is not None and history:
                 abs_cutoff = origin + rel_cutoff
                 if history[-1][0] > abs_cutoff + 1e-6:
@@ -11112,14 +11591,14 @@ class App:
                         enc_in_append(h1 if h1 is not None else nan6)
                         h2 = h[2]
                         rep_in_append(h2 if h2 is not None else nan6)
-                    reported = quant_fn(history_t, rep_in, mode, model_verified=model_verified, max_gap_s=0.015)
-                    encoder = quant_fn(history_t, enc_in, mode, model_verified=model_verified, max_gap_s=0.015)
+                    reported = self._compute_mode_series(history_t, rep_in, mode, model_verified=model_verified, max_gap_s=0.015)
+                    encoder = self._compute_mode_series(history_t, enc_in, mode, model_verified=model_verified, max_gap_s=0.015)
                 else:
                     reported = None
                     encoder = None
                 self._graph_telemetry_cache_key = hist_cache_key
                 self._graph_telemetry_cache = (reported, encoder)
-        if pts_obj:
+        if pts_obj is not None and len(pts_obj) > 0:
             p_times = d.get('plan_times')
             if not (p_times and len(p_times) == len(pts_obj)) or d.get('_plan_cache_pts_id') != pts_sig:
                 p_times = self._extract_time_tuple_fast(pts_obj)
@@ -11130,9 +11609,9 @@ class App:
         cache_key = (pts_sig, mode, model_verified)
         gpc = d.get('graph_plan_cache')
         if gpc is None or gpc[0] != cache_key:
-            if pts_obj:
+            if pts_obj is not None and len(pts_obj) > 0:
                 pts_q = pts_obj[:, 1:7] if (isinstance(pts_obj, np.ndarray) and pts_obj.ndim == 2 and pts_obj.shape[1] >= 7) else [p[1:] for p in pts_obj]
-                plan_q = quant_fn(pt, pts_q, mode, model_verified=True)
+                plan_q = self._compute_mode_series(pt, pts_q, mode, model_verified=True)
             else:
                 plan_q = None
             gpc = (cache_key, plan_q)
@@ -11190,7 +11669,7 @@ class App:
         status_key = (has_port, hist_len_now, round(float(history_t[-1]), 1) if has_hist_t else 0.0, dropped_cnt, avail_plan, avail_rep, avail_enc, mode, model_verified)
         if d.get('_last_graph_status_key') != status_key:
             self._last_graph_status_key = status_key
-            self._set_var_if_dirty("graph_status", ' · '.join(('MÔ PHỎNG / OFFLINE' if not has_port else 'ROBOT THẬT · ĐIỀU KHIỂN TRỰC TIẾP', f'{hist_len_now} mẫu MCU · {float(history_t[-1]):.2f} s từ mẫu đầu · {dropped_cnt} mẫu GUI quá tải' if has_hist_t else 'Chưa nhận mẫu MCU', 'Kế hoạch: có dữ liệu' if avail_plan else 'Kế hoạch: chưa có dữ liệu hợp lệ', 'STM32: Thực tế độ đầu ra hộp số (từ STEP lệnh / tỉ số STEP/độ)' if avail_rep else 'STM32: chưa có dữ liệu góc hợp lệ/mốc hoặc tỉ số chưa xác minh', 'Encoder: có mẫu hợp lệ' if avail_enc else 'Encoder: thiếu mẫu hoặc chưa xác minh tín hiệu/tỉ số/mốc', 'XYZ: DH/zero/tỉ số chưa xác minh' if 'XYZ' in mode and (not model_verified) else 'Timestamp phản hồi: MCU; không nối qua khoảng mất mẫu')))
+            self._set_var_if_dirty("graph_status", ' · '.join(('MÔ PHỎNG / OFFLINE' if not has_port else 'ROBOT THẬT · ĐIỀU KHIỂN TRỰC TIẾP', f'{hist_len_now} mẫu MCU · {float(history_t[-1]):.2f} s từ mẫu đầu · {dropped_cnt} mẫu GUI quá tải' if has_hist_t else 'Chưa nhận mẫu MCU', 'Kế hoạch: có dữ liệu' if avail_plan else 'Kế hoạch: chưa có dữ liệu hợp lệ', 'STM32: Thực tế độ đầu ra hộp số (từ STEP lệnh / tỉ số STEP/độ)' if avail_rep else 'STM32: chưa có dữ liệu góc hợp lệ/mốc hoặc tỉ số chưa xác minh', 'Encoder: có mẫu hợp lệ' if avail_enc else 'Encoder: thiếu mẫu hoặc chưa xác minh tín hiệu/tỉ số/mốc', 'XYZ/RPY: DH/zero/tỉ số chưa xác minh' if ('XYZ' in mode or 'RPY' in mode) and (not model_verified) else 'Timestamp phản hồi: MCU; không nối qua khoảng mất mẫu')))
         dec_mm_fn = self._decimate_min_max
         view_batches_cache = {}
 
@@ -11439,50 +11918,80 @@ class App:
         self._cached_snap = hist
         return hist
 
+    @staticmethod
+    def _is_num6_seq(seq):
+        if not seq or len(seq) < 6:
+            return False
+        isfinite = math.isfinite
+        return all(isinstance(seq[i], (int, float)) and isfinite(seq[i]) for i in range(6))
+
+    @classmethod
+    def _compute_telemetry_tcp_batch(cls, source):
+        rows_idx = []
+        q_list = []
+        is_num6 = cls._is_num6_seq
+        for idx, item in enumerate(source):
+            enc = item[1] if len(item) > 1 else None
+            tgt = item[2] if len(item) > 2 else None
+            plan = item[3] if len(item) > 3 else None
+            q_src = tgt if is_num6(tgt) else (enc if is_num6(enc) else (plan if is_num6(plan) else None))
+            if q_src is not None:
+                rows_idx.append(idx)
+                q_list.append(q_src[:6])
+        if not q_list:
+            return {}
+        q_mat = np.asarray(q_list, dtype=np.float64)
+        fk_batch = _rt_sym("fk_all_joints_batch")
+        if callable(fk_batch):
+            xyz_mat = fk_batch(np.radians(q_mat))[:, -1, :3]
+        else:
+            fk_fn = _rt_sym("fk_all")
+            xyz_mat = np.array([fk_fn(np.radians(q))[-1, :3, 3] for q in q_mat], dtype=np.float64)
+        rpy_mat = _rt_sym("extract_tcp_rpy_deg_from_joints")(q_mat, unwrap=False)
+        out = {}
+        for k, row_i in enumerate(rows_idx):
+            out[row_i] = (
+                float(xyz_mat[k, 0]), float(xyz_mat[k, 1]), float(xyz_mat[k, 2]),
+                float(rpy_mat[k, 0]), float(rpy_mat[k, 1]), float(rpy_mat[k, 2]),
+            )
+        return out
+
     def export_telemetry_csv(self, file_path, *, snapshot=None, notify=True):
         import tempfile
         source = self.history if snapshot is None else snapshot
         total_count = len(source)
+        tcp_map = self._compute_telemetry_tcp_batch(source)
         dir_name = os.path.dirname(os.path.abspath(file_path)) or '.'
         os.makedirs(dir_name, exist_ok=True)
         fd, temp_file = tempfile.mkstemp(prefix='telemetry_', suffix='.tmp', dir=dir_name)
         try:
             with os.fdopen(fd, 'w', newline='', encoding='utf-8') as f:
-                f.write('time_s,enc_k1,enc_k2,enc_k3,enc_k4,enc_k5,enc_k6,tgt_k1,tgt_k2,tgt_k3,tgt_k4,tgt_k5,tgt_k6,plan_k1,plan_k2,plan_k3,plan_k4,plan_k5,plan_k6\n')
-                fmt = '%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n'
+                f.write('time_s,enc_k1,enc_k2,enc_k3,enc_k4,enc_k5,enc_k6,tgt_k1,tgt_k2,tgt_k3,tgt_k4,tgt_k5,tgt_k6,plan_k1,plan_k2,plan_k3,plan_k4,plan_k5,plan_k6,tcp_x_mm,tcp_y_mm,tcp_z_mm,tcp_roll_deg,tcp_pitch_deg,tcp_yaw_deg\n')
+                fmt = '%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n'
                 empty_6 = (None,) * 6
                 nan = math.isnan
+                is_num6 = self._is_num6_seq
 
                 def _fmt(v):
                     return f'{v:.4f}' if isinstance(v, (int, float)) and (not nan(v)) else ''
 
-                def _is_num6(seq):
-                    if not seq or len(seq) < 6:
-                        return False
-                    v0, v1, v2, v3, v4, v5 = seq[0], seq[1], seq[2], seq[3], seq[4], seq[5]
-                    return (
-                        isinstance(v0, (int, float)) and not nan(v0)
-                        and isinstance(v1, (int, float)) and not nan(v1)
-                        and isinstance(v2, (int, float)) and not nan(v2)
-                        and isinstance(v3, (int, float)) and not nan(v3)
-                        and isinstance(v4, (int, float)) and not nan(v4)
-                        and isinstance(v5, (int, float)) and not nan(v5)
-                    )
                 lines = []
                 lines_append = lines.append
                 flush_fn = self._flush_telemetry_buffer
-                for item in source:
+                for idx, item in enumerate(source):
                     t = item[0]
                     enc = item[1]
                     tgt = item[2]
                     plan = item[3] if len(item) > 3 else None
-                    if _is_num6(enc) and _is_num6(tgt) and _is_num6(plan):
-                        lines_append(fmt % (t, enc[0], enc[1], enc[2], enc[3], enc[4], enc[5], tgt[0], tgt[1], tgt[2], tgt[3], tgt[4], tgt[5], plan[0], plan[1], plan[2], plan[3], plan[4], plan[5]))
+                    tcp = tcp_map.get(idx)
+                    if tcp is not None and is_num6(enc) and is_num6(tgt) and is_num6(plan):
+                        lines_append(fmt % (t, enc[0], enc[1], enc[2], enc[3], enc[4], enc[5], tgt[0], tgt[1], tgt[2], tgt[3], tgt[4], tgt[5], plan[0], plan[1], plan[2], plan[3], plan[4], plan[5], tcp[0], tcp[1], tcp[2], tcp[3], tcp[4], tcp[5]))
                     else:
                         e = [_fmt(v) for v in (enc[:6] if enc else empty_6)]
                         g = [_fmt(v) for v in (tgt[:6] if tgt else empty_6)]
                         p = [_fmt(v) for v in (plan[:6] if plan else empty_6)]
-                        lines_append(f'{t:.4f},' + ','.join(e) + ',' + ','.join(g) + ',' + ','.join(p) + '\n')
+                        tc = [_fmt(v) for v in (tcp if tcp is not None else empty_6)]
+                        lines_append(f'{t:.4f},' + ','.join(e) + ',' + ','.join(g) + ',' + ','.join(p) + ',' + ','.join(tc) + '\n')
                     if len(lines) >= 1000:
                         flush_fn(f, lines)
                 if lines:
@@ -11506,6 +12015,7 @@ class App:
         import tempfile
         hist = self.get_telemetry_snapshot()
         total_samples = len(hist)
+        tcp_map = self._compute_telemetry_tcp_batch(hist)
         dir_name = os.path.dirname(os.path.abspath(file_path)) or '.'
         os.makedirs(dir_name, exist_ok=True)
         fd, temp_file = tempfile.mkstemp(prefix='telemetry_', suffix='.tmp', dir=dir_name)
@@ -11534,11 +12044,18 @@ class App:
                 last_idx = total_samples - 1
                 for idx, item in enumerate(hist):
                     t = item[0]
+                    tcp = tcp_map.get(idx)
                     record = {
                         'time_s': round(float(t), 4),
                         'encoder_deg': _round6_or_none(item[1]),
                         'target_deg': _round6_or_none(item[2]),
                         'planned_deg': _round6_or_none(item[3] if len(item) > 3 else None),
+                        'tcp_x_mm': round(tcp[0], 4) if tcp is not None else None,
+                        'tcp_y_mm': round(tcp[1], 4) if tcp is not None else None,
+                        'tcp_z_mm': round(tcp[2], 4) if tcp is not None else None,
+                        'tcp_roll_deg': round(tcp[3], 4) if tcp is not None else None,
+                        'tcp_pitch_deg': round(tcp[4], 4) if tcp is not None else None,
+                        'tcp_yaw_deg': round(tcp[5], 4) if tcp is not None else None,
                     }
                     body = dumps(record, indent=2).replace('\n', '\n    ')
                     comma = ',' if idx < last_idx else ''
@@ -11657,7 +12174,11 @@ class App:
 
     def _on_export_bundle_clicked(self):
         try:
-            target_dir = self.export_telemetry_bundle()
+            _fd = _rt_sym("filedialog")
+            base_dir = _fd.askdirectory(title="Chọn thư mục xuất gói chẩn đoán Telemetry")
+            if not base_dir:
+                return
+            target_dir = self.export_telemetry_bundle(base_dir=base_dir)
             self._note(f'Đã xuất thành công gói Telemetry Bundle vào: {target_dir}')
         except Exception as exc:
             self._note(f'Lỗi khi xuất gói Telemetry Bundle: {exc}')

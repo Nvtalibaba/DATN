@@ -47,7 +47,8 @@ MEMORY
   DTCMRAM (xrw)    : ORIGIN = 0x20000000,   LENGTH = 128K
   FLASH    (rx)    : ORIGIN = 0x08000000,   LENGTH = 1024K
   RAM_D1  (xrw)    : ORIGIN = 0x24000000,   LENGTH = 320K
-  RAM_D2  (xrw)    : ORIGIN = 0x30000000,   LENGTH = 32K
+  SRAM1_D2 (xrw)   : ORIGIN = 0x30000000,   LENGTH = 16K
+  SRAM2_D2 (xrw)   : ORIGIN = 0x30004000,   LENGTH = 16K
   RAM_D3  (xrw)    : ORIGIN = 0x38000000,   LENGTH = 16K
 }
 
@@ -165,6 +166,31 @@ SECTIONS
     . = . + _Min_Stack_Size;
     . = ALIGN(8);
   } >RAM_D1
+
+  /* Dedicated Non-Cacheable DMA SRAM in D2 domain + ultra-fast DTCM */
+  .d2_sram1 (NOLOAD) :
+  {
+    . = ALIGN(32);
+    *(.d2_sram1)
+    *(.d2_sram1*)
+    . = ALIGN(32);
+  } >SRAM1_D2
+
+  .d2_sram2 (NOLOAD) :
+  {
+    . = ALIGN(32);
+    *(.d2_sram2)
+    *(.d2_sram2*)
+    . = ALIGN(32);
+  } >SRAM2_D2
+
+  .dtcm (NOLOAD) :
+  {
+    . = ALIGN(8);
+    *(.dtcm)
+    *(.dtcm*)
+    . = ALIGN(8);
+  } >DTCMRAM
 
   /* Remove information from the standard libraries */
   /DISCARD/ :

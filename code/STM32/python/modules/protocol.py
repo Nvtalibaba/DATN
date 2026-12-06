@@ -17,11 +17,36 @@ DMA_TEST, DIAGNOSTIC, ENABLE, APP_VERSION_QUERY, APP_VERSION_REPLY, BENCH = 9, 1
 PAUSE, RESUME, CLEAR_HELD, BRAKE, BYPASS = 15, 16, 17, 18, 19
 CMD_PING, CMD_ARM, CMD_HOME, CMD_MOVE, CMD_STOP, CMD_STATUS, CMD_ACK, CMD_NACK = 1, 2, 3, 4, 5, 6, 7, 8
 CMD_PAUSE, CMD_RESUME, CMD_CLEAR_HELD, CMD_BRAKE, CMD_BYPASS = 15, 16, 17, 18, 19
-MIN_PAUSE_APP_VERSION, SUPERVISOR_TIMEOUT_MS, QUEUE_CAP, FIRMWARE_VERSION = 29, 500.0, 16, 10
+PVT = CMD_PVT = ROBOT_PVT = 0x26
+PVT_VEL_SCALE, PVT_SLOT_US = 0.16, 2.5
+MIN_PAUSE_APP_VERSION, SUPERVISOR_TIMEOUT_MS, QUEUE_CAP, FIRMWARE_VERSION = 29, 200.0, 16, 10
+FAULT_ESTOP_BIT = 0x40
 PFR1_MAGIC, PFR2_MAGIC = 0x31524650, 0x32524650
 HEADER, _CRC_STRUCT = _S("<BBH"), _S("<H")
+_VALID_FRAME_LENS = (
+    None,
+    (0,),
+    (1,),
+    (0, 24),
+    (16, 28),
+    (0,),
+    (56, 57),
+    (0,),
+    (0, 1),
+    (0,),
+    (120,),
+    (1,),
+    (0,),
+    (2,),
+    (1,),
+    (0, 24),
+    (0,),
+    (0,),
+    (1,),
+    (1,),
+)
 _HEADER_STRUCT = HEADER
-_FMTS = {"PAUSE_CAPS_STRUCT": "<6I", "_BYTE_STRUCT": "<B", "MOVE_STRUCT": "<I6i", "APP_VERSION_STRUCT": "<H", "STATUS_STRUCT": "<IBB6i6iHB", "LEGACY_STATUS_STRUCT": "<IBB6i6iH", "RX_DIAG_STRUCT": "<10I16s16I"}
+_FMTS = {"PAUSE_CAPS_STRUCT": "<6I", "_BYTE_STRUCT": "<B", "MOVE_STRUCT": "<I6i", "PVT_STRUCT": "<I6i6h6h", "APP_VERSION_STRUCT": "<H", "STATUS_STRUCT": "<IBB6i6iHB", "LEGACY_STATUS_STRUCT": "<IBB6i6iH", "RX_DIAG_STRUCT": "<10I16s16I"}
 def crc16(d): return _ch(d, 0xFFFF)
 def pack_frame_into(buf, off, kind, seq, payload=b""):
     p = len(payload)
@@ -40,7 +65,9 @@ pack = pack_frame = frame
 class Decoder:
     def __init__(self, max_buffer_bytes=262144, initial_capacity=0, compaction_threshold=4096):
         self.initial_capacity = max(0, int(initial_capacity or 0))
-        self.data = bytearray()
+        self.data = bytearray(self.initial_capacity) if self.initial_capacity > 0 else bytearray()
+        if self.initial_capacity > 0:
+            self.data.clear()
         self.max_buffer_bytes = max(int(max_buffer_bytes), 272)
         self._compaction_threshold = max(64, int(compaction_threshold or 4096))
         self._read_pos = self.bad = self.crc_errors = self.bad_length = self.resync_count = self.reconnect_count = 0
@@ -68,8 +95,10 @@ class Decoder:
                     if pos < 0: k = 1 if data[n - 1] == 0xA5 else 0; self.bad += n - off - k; off = n - k; break
                     self.bad += pos - off; self.resync_count += 1; off = pos
                     if n - off < 8: break
+                kind = data[off + 2]
                 sz = data[off + 4] | (data[off + 5] << 8)
-                if sz > 128:
+                v_lens = _VALID_FRAME_LENS[kind] if kind < 20 else ((52,) if kind == 0x26 else None)
+                if sz > 128 or v_lens is None or sz not in v_lens:
                     self.bad_length += 1; self.resync_count += 1; nxt = dfind(SOF, off + 1)
                     if nxt >= 0: self.bad, off = self.bad + nxt - off, nxt
                     else: k = 1 if data[n - 1] == 0xA5 else 0; self.bad, off = self.bad + n - off - k, n - k; break
@@ -141,19 +170,25 @@ def _ns(segs, dt_us=None):
 def segments_array_to_move_payloads(segs, dt_us=None, *, compact_16b=False, as_list=False):
     np = _gnp(); mat, _ = _ns(segs, dt_us); m = len(mat)
     if not m: return [] if as_list else b""
+    if np.any((mat[:, 0] < 2000) | (mat[:, 0] > 60000) | ((mat[:, 0] % 10) != 0)): raise ValueError("move dt_us must be in [2000, 60000] step 10")
     if compact_16b:
         if np.any((mat[:, 1:7] < -32768) | (mat[:, 1:7] > 32767)): raise ValueError("step delta exceeds int16 range [-32768, 32767] for compact_16b=True")
         a = np.empty(m, dtype=np.dtype([("s", "<i2", (6,)), ("u", "<u4")], align=False)); a["s"], a["u"] = mat[:, 1:7].astype("<i2"), mat[:, 0].astype("<u4"); raw, sz = a.tobytes(), 16
-    else: raw, sz = np.ascontiguousarray(mat, dtype="<i4").tobytes(), 28
+    else:
+        if np.any((mat[:, 1:7] < -2147483648) | (mat[:, 1:7] > 2147483647)): raise ValueError("step target exceeds int32 range")
+        raw, sz = np.ascontiguousarray(mat, dtype="<i4").tobytes(), 28
     return [raw[i * sz : (i + 1) * sz] for i in range(m)] if as_list else raw
 def pack_move_frames_batch(segs, dt_us=None, *, start_seq=0, compact_16b=False, sof=None, cmd_id=4, as_bytes=False, out_buffer=None, offset=0):
     np = _gnp(); mat, sq = _ns(segs, dt_us); m = len(mat)
     if not m: return b"" if as_bytes else []
+    if np.any((mat[:, 0] < 2000) | (mat[:, 0] > 60000) | ((mat[:, 0] % 10) != 0)): raise ValueError("move dt_us must be in [2000, 60000] step 10")
     sb = SOF if sof is None else bytes(sof)
     if compact_16b:
         if np.any((mat[:, 1:7] < -32768) | (mat[:, 1:7] > 32767)): raise ValueError("step delta exceeds int16 range [-32768, 32767] for compact_16b=True")
         plen, pa = 16, np.empty(m, dtype=np.dtype([("s", "<i2", (6,)), ("u", "<u4")], align=False)); pa["s"], pa["u"] = mat[:, 1:7].astype("<i2"), mat[:, 0].astype("<u4"); pu8 = pa.view(np.uint8).reshape(m, 16)
-    else: plen, pu8 = 28, np.ascontiguousarray(mat, dtype="<i4").view(np.uint8).reshape(m, 28)
+    else:
+        if np.any((mat[:, 1:7] < -2147483648) | (mat[:, 1:7] > 2147483647)): raise ValueError("step target exceeds int32 range")
+        plen, pu8 = 28, np.ascontiguousarray(mat, dtype="<i4").view(np.uint8).reshape(m, 28)
     fl = 8 + plen
     buf = np.frombuffer(out_buffer, dtype=np.uint8, count=m * fl, offset=offset).reshape(m, fl) if out_buffer is not None else np.empty((m, fl), dtype=np.uint8)
     buf[:, :3] = (sb[0], sb[1], int(cmd_id) & 0xFF)
@@ -173,10 +208,72 @@ def parse_app_version(p):
     return v
 def move_payload(iv, targets, *, out=None):
     iv = int(iv)
-    if not 2000 <= iv <= 60000 or len(targets) != 6: raise ValueError("move")
+    if not 2000 <= iv <= 60000 or (iv % 10) != 0 or len(targets) != 6: raise ValueError("move")
+    ti = [int(t) for t in targets]
+    if any(t < -2147483648 or t > 2147483647 for t in ti): raise ValueError("move")
     s = _st("<I6i")
-    if out is not None: s.pack_into(out, 0, iv, *(int(t) for t in targets)); return out
-    return s.pack(iv, *(int(t) for t in targets))
+    if out is not None: s.pack_into(out, 0, iv, *ti); return out
+    return s.pack(iv, *ti)
+def _clip_vel_q(v):
+    iv = int(round(float(v) * PVT_VEL_SCALE))
+    return -32768 if iv < -32768 else (32767 if iv > 32767 else iv)
+def pvt_payload(dt_slots, dp, v0_step_s, v1_step_s, *, out=None):
+    ds = int(round(float(dt_slots)))
+    if not 800 <= ds <= 24000 or len(dp) != 6 or len(v0_step_s) != 6 or len(v1_step_s) != 6: raise ValueError("pvt")
+    dpi = [int(round(float(x))) for x in dp]
+    if any(x < -2147483648 or x > 2147483647 for x in dpi): raise ValueError("pvt")
+    v0q = [_clip_vel_q(x) for x in v0_step_s]; v1q = [_clip_vel_q(x) for x in v1_step_s]
+    s = _st("<I6i6h6h")
+    if out is not None: s.pack_into(out, 0, ds, *dpi, *v0q, *v1q); return out
+    return s.pack(ds, *dpi, *v0q, *v1q)
+def pack_pvt_frames_batch(pvt_segs, *, start_seq=0, cmd_id=0x26, as_bytes=False, out_buffer=None, offset=0):
+    if pvt_segs is None: return b"" if as_bytes else []
+    np = _gnp(); sq = None
+    if isinstance(pvt_segs, np.ndarray) and pvt_segs.ndim == 2:
+        m, nc = pvt_segs.shape
+        if not m: return b"" if as_bytes else []
+        if nc < 19: raise ValueError("pvt")
+        dt_arr = np.rint(pvt_segs[:, 0]).astype(np.int64)
+        dp_arr = np.rint(pvt_segs[:, 1:7]).astype(np.int64)
+        v0_arr = np.clip(np.rint(pvt_segs[:, 7:13] * PVT_VEL_SCALE), -32768, 32767).astype("<i2")
+        v1_arr = np.clip(np.rint(pvt_segs[:, 13:19] * PVT_VEL_SCALE), -32768, 32767).astype("<i2")
+    else:
+        sl = list(pvt_segs); m = len(sl)
+        if not m: return b"" if as_bytes else []
+        dt_arr = np.empty(m, dtype=np.int64); dp_arr = np.empty((m, 6), dtype=np.int64)
+        v0f = np.empty((m, 6), dtype=np.float64); v1f = np.empty((m, 6), dtype=np.float64)
+        for i, it in enumerate(sl):
+            if isinstance(it, dict):
+                dt_v = it.get("dt_slots", it.get("slots"))
+                if dt_v is None and "dt_us" in it: dt_v = float(it["dt_us"]) / PVT_SLOT_US
+                dt_arr[i] = int(round(float(dt_v)))
+                dp_arr[i] = [int(round(float(x))) for x in it["dp"]]
+                v0f[i] = it.get("v0", it.get("v0_step_s", (0.0,) * 6))
+                v1f[i] = it.get("v1", it.get("v1_step_s", (0.0,) * 6))
+                if it.get("seq") is not None: sq = sq or [None] * m; sq[i] = int(it["seq"]) & 0xFF
+            elif len(it) >= 4:
+                dt_arr[i] = int(round(float(it[0]))); dp_arr[i] = [int(round(float(x))) for x in it[1]]
+                v0f[i] = it[2]; v1f[i] = it[3]
+                if len(it) >= 5 and it[4] is not None: sq = sq or [None] * m; sq[i] = int(it[4]) & 0xFF
+            else: raise ValueError("pvt")
+        v0_arr = np.clip(np.rint(v0f * PVT_VEL_SCALE), -32768, 32767).astype("<i2")
+        v1_arr = np.clip(np.rint(v1f * PVT_VEL_SCALE), -32768, 32767).astype("<i2")
+    if np.any((dt_arr < 800) | (dt_arr > 24000)): raise ValueError("pvt dt_slots must be in [800, 24000]")
+    if np.any((dp_arr < -2147483648) | (dp_arr > 2147483647)): raise ValueError("pvt dp exceeds int32 range")
+    pa = np.empty(m, dtype=np.dtype([("dt", "<u4"), ("dp", "<i4", (6,)), ("v0", "<i2", (6,)), ("v1", "<i2", (6,))], align=False))
+    pa["dt"], pa["dp"], pa["v0"], pa["v1"] = dt_arr.astype("<u4"), dp_arr.astype("<i4"), v0_arr, v1_arr
+    pu8 = pa.view(np.uint8).reshape(m, 52); fl = 60
+    buf = np.frombuffer(out_buffer, dtype=np.uint8, count=m * fl, offset=offset).reshape(m, fl) if out_buffer is not None else np.empty((m, fl), dtype=np.uint8)
+    buf[:, :3] = (SOF[0], SOF[1], int(cmd_id) & 0xFF)
+    if sq and any(s is not None for s in sq):
+        cs = int(start_seq) & 0xFF
+        for i, s in enumerate(sq): cs = (int(s) & 0xFF) if s is not None else cs; buf[i, 3], cs = cs, (cs + 1) & 0xFF
+    else: buf[:, 3] = ((np.arange(m, dtype=np.uint32) + (int(start_seq) & 0xFF)) & 0xFF).astype(np.uint8)
+    buf[:, 4], buf[:, 5], buf[:, 6:58] = 52, 0, pu8
+    mv = memoryview(buf).cast("B")
+    for i in range(m): b = i * fl; c = _ch(mv[b + 2 : b + 58], 0xFFFF); mv[b + 58], mv[b + 59] = c & 0xFF, (c >> 8) & 0xFF
+    mv.release(); raw = buf.tobytes()
+    return raw if as_bytes else [raw[i * fl : (i + 1) * fl] for i in range(m)]
 def unpack_status_from(buf, off=0, record_size=None):
     bl = len(buf) - off
     if record_size == 56 or (record_size is None and bl == 56): r, ver = _st("<IBB6i6iH").unpack_from(buf, off), 0
@@ -184,10 +281,16 @@ def unpack_status_from(buf, off=0, record_size=None):
     elif bl >= 56: r, ver = _st("<IBB6i6iH").unpack_from(buf, off), 0
     else: raise ValueError("status")
     aux = (r[15] >> 8) & 0xFF
-    q, drv, bm, flg, flt = r[15] & 0xFF, ((aux & 0x3B) if ver else 0), ((aux & 0x03) if ver else 0), r[1], r[2]; on = bool(flg & 1)
+    flg, flt = r[1], r[2]; on = bool(flg & 1)
+    if ver >= 10:
+        q, drv, bm = r[15] & 0x1F, (((r[15] >> 5) & 0x07) | (aux & 0x38)), (aux & 0x03)
+    else:
+        q, drv, bm = r[15] & 0xFF, ((aux & 0x3B) if ver else 0), ((aux & 0x03) if ver else 0)
     rx_ovf = bool((aux & 0x04) or (ver == 0 and (aux & 0x02) and flg == 0 and flt == 0 and r[0] == 0))
     brk = bool(r[15] & 0x8000) if ver >= 9 else (on if ver >= 1 else (bool(r[15] & 0x8000) or on))
-    return dict(uptime_ms=r[0], flags=flg, faults=flt, alarm_mask=flt & 0x3F, driver_mask=drv, on_enabled=on, armed=on, encoder=r[3:9], commanded=r[9:15], queued=q, queue=q, bench_output_mode=bm, alarm_bypassed=bool(r[15] & 0x4000) if ver >= 10 else None, brake_released=brk, rx_overflow=rx_ovf, firmware_version=ver)
+    byp = bool(r[15] & 0x4000) if ver >= 10 else None
+    mp = bool(on and brk and (((flg & 0x20) != 0) or (((flg & 0x14) == 0) and ((flt & 0xC0) == 0))))
+    return dict(uptime_ms=r[0], flags=flg, faults=flt, alarm_mask=flt & 0x3F, estop_tripped=bool(flt & FAULT_ESTOP_BIT), driver_mask=drv, on_enabled=on, armed=on, encoder=r[3:9], commanded=r[9:15], queued=q, queue=q, bench_output_mode=bm, alarm_bypassed=byp, brake_released=brk, rx_overflow=rx_ovf, motion_permitted=mp, firmware_version=ver)
 def unpack_status_payload(p): return parse_status(p)
 def parse_status(p):
     if len(p) not in (56, 57): raise ValueError("status")
@@ -236,9 +339,11 @@ def parse_status_batch(buf, offset=0, count=None, as_arrays=False, out=None, rec
         else:
             ver_arr = np.zeros(n, dtype=np.uint8)
             brk = ((rq & 0x8000) != 0) | ((fg & 1) != 0)
-        qv, byp = (rq & 0xFF).astype(np.uint8), (rq & 0x4000) != 0
+        qv = np.where(ver_arr >= 10, rq & 0x1F, rq & 0xFF).astype(np.uint8)
+        byp = (rq & 0x4000) != 0
+        drv = np.where(ver_arr >= 10, ((rq >> 5) & 0x07) | ((rq >> 8) & 0x38), np.where(ver_arr >= 1, (rq >> 8) & 0x3B, 0)).astype(np.uint8)
         rx_ovf = ((rq & 0x0400) != 0) | ((ver_arr == 0) & ((rq & 0x0200) != 0) & (fg == 0) & (flt == 0) & (rec["u"] == 0))
-        return {"uptime_ms": rec["u"], "flags": fg, "faults": flt, "encoder": rec["e"], "commanded": rec["c"], "queued": qv, "queue": qv, "driver_mask": ((rq >> 8) & 0x3B).astype(np.uint8) if full else np.zeros(n, dtype=np.uint8), "bench_output_mode": ((rq >> 8) & 0x03).astype(np.uint8) if full else np.zeros(n, dtype=np.uint8), "alarm_bypassed": byp if full else np.zeros(n, dtype=bool), "brake_released": brk, "rx_overflow": rx_ovf, "axis_alarm": (flt[:, None] & _AM) != 0, "motion_permitted": brk & ((flt & 0xC0) == 0) & (((flt & 0x3F) == 0) | byp), "firmware_version": ver_arr, "count": n}
+        return {"uptime_ms": rec["u"], "flags": fg, "faults": flt, "estop_tripped": (flt & FAULT_ESTOP_BIT) != 0, "encoder": rec["e"], "commanded": rec["c"], "queued": qv, "queue": qv, "driver_mask": drv, "bench_output_mode": ((rq >> 8) & 0x03).astype(np.uint8) if full else np.zeros(n, dtype=np.uint8), "alarm_bypassed": byp if full else np.zeros(n, dtype=bool), "brake_released": brk, "rx_overflow": rx_ovf, "axis_alarm": (flt[:, None] & _AM) != 0, "motion_permitted": ((fg & 1) != 0) & brk & (((fg & 0x20) != 0) | (((fg & 0x14) == 0) & ((flt & 0xC0) == 0))), "firmware_version": ver_arr, "count": n}
     class _StatusBatchList(list):
         def __getitem__(self, k):
             if isinstance(k, str): return [d.get(k) for d in self]

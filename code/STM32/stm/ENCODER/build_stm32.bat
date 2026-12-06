@@ -12,7 +12,11 @@ if "%PROJ_DIR:~-1%"=="\" set "PROJ_DIR=%PROJ_DIR:~0,-1%"
 set "DEBUG_DIR=%PROJ_DIR%\Debug"
 
 set "GCC_DIR=C:\ST\STM32CubeIDE_1.19.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.13.3.rel1.win32_1.0.0.202411081344\tools\bin"
+if not exist "%GCC_DIR%\arm-none-eabi-gcc.exe" (
+    for /f "delims=" %%G in ('where arm-none-eabi-gcc.exe 2^>nul') do if not defined _FOUND_GCC set "GCC_DIR=%%~dpG" & set "_FOUND_GCC=1"
+)
 set "MAKE_DIR=C:\ST\STM32CubeIDE_1.19.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.make.win32_2.2.0.202409170845\tools\bin"
+if not exist "%MAKE_DIR%\make.exe" set "MAKE_DIR="
 set "PROG_CLI=C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe"
 if not exist "%PROG_CLI%" (
     set "PROG_CLI=C:\ST\STM32CubeIDE_1.19.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.cubeprogrammer.win32_2.2.200.202503041107\tools\bin\STM32_Programmer_CLI.exe"

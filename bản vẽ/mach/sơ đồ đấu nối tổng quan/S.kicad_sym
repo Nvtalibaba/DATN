@@ -1,2040 +1,2021 @@
 (kicad_symbol_lib
-	(version 20231120)
+	(version 20241209)
 	(generator "kicad_symbol_editor")
-	(generator_version "8.0")
-		(symbol "BLOCK_PWR_DC"
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(property "Reference" "U_PWR"
-				(at 0 12.7 0)
-				(effects
-					(font
-						(size 2.0 2.0)
-					)
-					(hide yes)
+	(generator_version "10.0")
+(symbol "BLOCK_BRAKE_24V"
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(in_pos_files no)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "BRK"
+			(at 0 12.7 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 2 2)
 				)
 			)
-			(property "Value" "NGUỒN DC CẤP VÀO (54V / 24V / 5V)"
-				(at 0 7.62 0)
-				(effects
-					(font
-						(size 2.6 2.6)
-						(thickness 0.45)
-						(bold yes)
-					)
+		)
+		(property "Value" "PHANH TỪ 24V"
+			(at 0 7.62 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font (face "Segoe UI") (size 2.6 2.6)
+					(thickness 0.45)
+					(bold yes)
 				)
 			)
-			(property "Footprint" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(property "Datasheet" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(symbol "BLOCK_PWR_DC_0_1"
-				(rectangle
-					(start -50.80 0)
-					(end 50.80 -81.28)
-					(stroke
-						(width 0.4)
-						(type default)
-					)
-					(fill
-						(type background)
-					)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(symbol "BLOCK_PWR_DC_1_1"
+		)
+		(symbol "BLOCK_BRAKE_24V_0_1"
+			(rectangle
+				(start -38.1 0)
+				(end 38.1 -35.56)
+				(stroke
+					(width 0.4)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "BLOCK_BRAKE_24V_1_1"
 			(pin passive line
-				(at 55.88 -10.16 180)
+				(at -43.18 -12.7 0)
 				(length 5.08)
-				(name "+54V_DC (CẤP DRIVER)"
+				(name "CỰC_DƯƠNG_PHANH_(+24V)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "1"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 55.88 -22.86 180)
+				(at -43.18 -25.4 0)
 				(length 5.08)
-				(name "0V_54V (MASS ĐỘNG LỰC)"
+				(name "CỰC_ÂM_PHANH_(0V_24V)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "2"
 					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at 55.88 -35.56 180)
-				(length 5.08)
-				(name "+24V_DC (NGUỒN PHANH)"
-					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
 					)
 				)
-				(number "3"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at 55.88 -48.26 180)
-				(length 5.08)
-				(name "0V_24V (MASS PHANH 24V)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "4"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at 55.88 -60.96 180)
-				(length 5.08)
-				(name "+5V_DC (NUÔI MẠCH ĐK)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "5"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at 55.88 -73.66 180)
-				(length 5.08)
-				(name "GND_5V (MASS LOGIC 5V)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "6"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
 			)
 		)
-		(symbol "BLOCK_ESTOP"
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(property "Reference" "SW_ESTOP"
-				(at 0 12.7 0)
-				(effects
-					(font
-						(size 2.0 2.0)
-					)
-					(hide yes)
+		(embedded_fonts no)
+	)
+(symbol "BLOCK_CTRL_6DOF"
+		(pin_numbers (hide yes))
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(in_pos_files no)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "U_CTRL"
+			(at 0 12.7 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 2 2)
 				)
-			)
-			(property "Value" "CÔNG TẮC DỪNG KHẨN CẤP (E-STOP)"
-				(at 0 7.62 0)
-				(effects
-					(font
-						(size 2.6 2.6)
-						(thickness 0.45)
-						(bold yes)
-					)
-				)
-			)
-			(property "Footprint" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
-				)
-			)
-			(property "Datasheet" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
-				)
-			)
-			(symbol "BLOCK_ESTOP_0_1"
-				(rectangle
-					(start -50.80 0)
-					(end 50.80 -66.04)
-					(stroke
-						(width 0.4)
-						(type default)
-					)
-					(fill
-						(type background)
-					)
-				)
-			)
-			(symbol "BLOCK_ESTOP_1_1"
-			(pin passive line
-				(at -55.88 -15.24 0)
-				(length 5.08)
-				(name "NC1_VÀO (+24V)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "1"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at 55.88 -25.40 180)
-				(length 5.08)
-				(name "NC1_RA (+24V_QUA_ESTOP)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "2"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at -55.88 -45.72 0)
-				(length 5.08)
-				(name "TIẾP ĐIỂM 2 (+5V_OUT)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "3"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at 55.88 -55.88 180)
-				(length 5.08)
-				(name "BÁO DỪNG (ESTOP_IN)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "4"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
 			)
 		)
-		(symbol "BLOCK_RELAY_24V"
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(property "Reference" "K_BRK"
-				(at 0 12.7 0)
-				(effects
-					(font
-						(size 2.0 2.0)
-					)
-					(hide yes)
+		(property "Value" "MẠCH ĐIỀU KHIỂN ROBOT 6-DOF (J_AXIS1..6, J_BRK1, J_ESTOP1, J_UART1, DC-005)"
+			(at 0 7.62 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font (face "Segoe UI") (size 2.6 2.6)
+					(thickness 0.45)
+					(bold yes)
 				)
-			)
-			(property "Value" "MODULE RƠ-LE 24V (ĐÓNG CẮT PHANH)"
-				(at 0 7.62 0)
-				(effects
-					(font
-						(size 2.6 2.6)
-						(thickness 0.45)
-						(bold yes)
-					)
-				)
-			)
-			(property "Footprint" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
-				)
-			)
-			(property "Datasheet" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
-				)
-			)
-			(symbol "BLOCK_RELAY_24V_0_1"
-				(rectangle
-					(start -50.80 0)
-					(end 50.80 -86.36)
-					(stroke
-						(width 0.4)
-						(type default)
-					)
-					(fill
-						(type background)
-					)
-				)
-				(rectangle
-					(start -12.7 -27.94)
-					(end -2.54 -58.42)
-					(stroke (width 0.35) (type default))
-					(fill (type none))
-				)
-				(polyline
-					(pts (xy -12.7 -58.42) (xy -2.54 -27.94))
-					(stroke (width 0.25) (type default))
-					(fill (type none))
-				)
-				(polyline
-					(pts (xy -2.54 -43.18) (xy 10.16 -43.18))
-					(stroke (width 0.3) (type dash))
-					(fill (type none))
-				)
-				(polyline
-					(pts (xy 7.62 -20.32) (xy 13.97 -43.18))
-					(stroke (width 0.4) (type default))
-					(fill (type none))
-				)
-			)
-			(symbol "BLOCK_RELAY_24V_1_1"
-			(pin passive line
-				(at -55.88 -25.40 0)
-				(length 5.08)
-				(name "CUỘN HÚT +24V (DC+)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "1"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at -55.88 -60.96 0)
-				(length 5.08)
-				(name "KÍCH MỞ TỪ MẠCH (DC-)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "2"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at 55.88 -17.78 180)
-				(length 5.08)
-				(name "NGUỒN CHUNG +24V (COM)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "3"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at 55.88 -43.18 180)
-				(length 5.08)
-				(name "RA PHANH KHÂU 2 (NO1)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "4"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at 55.88 -68.58 180)
-				(length 5.08)
-				(name "RA PHANH KHÂU 3 (NO2)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "5"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
 			)
 		)
-		(symbol "BLOCK_BRAKE_24V"
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(property "Reference" "BRK"
-				(at 0 12.7 0)
-				(effects
-					(font
-						(size 2.0 2.0)
-					)
-					(hide yes)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
-			)
-			(property "Value" "PHANH TỪ 24V"
-				(at 0 7.62 0)
-				(effects
-					(font
-						(size 2.6 2.6)
-						(thickness 0.45)
-						(bold yes)
-					)
-				)
-			)
-			(property "Footprint" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
-				)
-			)
-			(property "Datasheet" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
-				)
-			)
-			(symbol "BLOCK_BRAKE_24V_0_1"
-				(rectangle
-					(start -38.10 0)
-					(end 38.10 -35.56)
-					(stroke
-						(width 0.4)
-						(type default)
-					)
-					(fill
-						(type background)
-					)
-				)
-			)
-			(symbol "BLOCK_BRAKE_24V_1_1"
-			(pin passive line
-				(at -43.18 -12.70 0)
-				(length 5.08)
-				(name "CỰC DƯƠNG PHANH (+24V)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "1"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
-			(pin passive line
-				(at -43.18 -25.40 0)
-				(length 5.08)
-				(name "CỰC ÂM PHANH (0V_24V)"
-					(effects
-						(font
-							(size 1.8 1.8)
-						)
-					)
-				)
-				(number "2"
-					(effects
-						(font
-							(size 1.27 1.27)
-						)
-						(hide yes)
-					)
-				)
-			)
 			)
 		)
-		(symbol "BLOCK_CTRL_6DOF"
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(property "Reference" "U_CTRL"
-				(at 0 12.7 0)
-				(effects
-					(font
-						(size 2.0 2.0)
-					)
-					(hide yes)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(property "Value" "MẠCH ĐIỀU KHIỂN ROBOT 6-DOF (DOMINO)"
-				(at 0 7.62 0)
-				(effects
-					(font
-						(size 2.6 2.6)
-						(thickness 0.45)
-						(bold yes)
-					)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(property "Footprint" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
+		)
+		(symbol "BLOCK_CTRL_6DOF_0_1"
+			(rectangle
+				(start -55.88 0)
+				(end 55.88 -665.48)
+				(stroke
+					(width 0.4)
+					(type default)
+				)
+				(fill
+					(type background)
 				)
 			)
-			(property "Datasheet" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
-				)
-			)
-			(symbol "BLOCK_CTRL_6DOF_0_1"
-				(rectangle
-					(start -55.88 0)
-					(end 55.88 -665.48)
-					(stroke
-						(width 0.4)
-						(type default)
-					)
-					(fill
-						(type background)
-					)
-				)
-			)
-			(symbol "BLOCK_CTRL_6DOF_1_1"
+		)
+		(symbol "BLOCK_CTRL_6DOF_1_1"
 			(pin passive line
 				(at -60.96 -71.12 0)
 				(length 5.08)
-				(name "+5VIN (J_PWR.1)"
+				(name "+5VIN_(J_PWR1_DC-005.1)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "1"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at -60.96 -83.82 0)
 				(length 5.08)
-				(name "GND (J_PWR.6)"
+				(name "GND_5V_(J_PWR1_/_J_GND_OUT1_1x2P)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "2"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at -60.96 -177.80 0)
+				(at -60.96 -177.8 0)
 				(length 5.08)
-				(name "+5V_OUT (J_PWR.5)"
+				(name "+5V_OUT_(J_ESTOP1.2_/_J_5V_OUT1_1x2P)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "3"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at -60.96 -187.96 0)
 				(length 5.08)
-				(name "ESTOP_IN (J_EXP5.1)"
+				(name "ESTOP_IN_(J_ESTOP1.1_/PC0)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "4"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at -60.96 -350.52 0)
 				(length 5.08)
-				(name "BRAKE_OUT (J_SYS.1)"
+				(name "BRK_+5V_(J_BRK1.1)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "5"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
+					)
+				)
+			)
+			(pin passive line
+				(at -60.96 -365.76 0)
+				(length 5.08)
+				(name "BRK_OUT_N_(J_BRK1.2_-_Q_BRK1)"
+					(effects
+						(font (face "Segoe UI") (size 1.524 1.524)
+						)
+					)
+				)
+				(number "42"
+					(effects
+						(font (face "Segoe UI") (size 1.524 1.524)
+						)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -15.24 180)
 				(length 5.08)
-				(name "STEP1 (J_STEP.1)"
+				(name "STEP1_(J_AXIS1.4)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "6"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -22.86 180)
 				(length 5.08)
-				(name "DIR1 (J_DIR.1)"
+				(name "DIR1_(J_AXIS1.3)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "7"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -30.48 180)
 				(length 5.08)
-				(name "ENA1 (J_ENA.1)"
+				(name "EN1_(J_AXIS1.1)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "8"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 60.96 -38.10 180)
+				(at 60.96 -38.1 180)
 				(length 5.08)
-				(name "ALM1 (J_ALM.1)"
+				(name "ALM1_(J_AXIS1.2)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "9"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -60.96 180)
 				(length 5.08)
-				(name "ENC1_A (J_ENC_L.1)"
+				(name "ENC1_A+_(J_AXIS1.5)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "10"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -68.58 180)
 				(length 5.08)
-				(name "ENC1_B (J_ENC_L.2)"
+				(name "ENC1_B+_(J_AXIS1.6)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "11"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -121.92 180)
 				(length 5.08)
-				(name "STEP2 (J_STEP.2)"
+				(name "STEP2_(J_AXIS2.4)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "12"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -129.54 180)
 				(length 5.08)
-				(name "DIR2 (J_DIR.2)"
+				(name "DIR2_(J_AXIS2.3)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "13"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -137.16 180)
 				(length 5.08)
-				(name "ENA2 (J_ENA.2)"
+				(name "EN2_(J_AXIS2.1)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "14"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -144.78 180)
 				(length 5.08)
-				(name "ALM2 (J_ALM.2)"
+				(name "ALM2_(J_AXIS2.2)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "15"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -167.64 180)
 				(length 5.08)
-				(name "ENC2_A (J_ENC_L.3)"
+				(name "ENC2_A+_(J_AXIS2.5)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "16"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -175.26 180)
 				(length 5.08)
-				(name "ENC2_B (J_ENC_L.4)"
+				(name "ENC2_B+_(J_AXIS2.6)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "17"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 60.96 -228.60 180)
+				(at 60.96 -228.6 180)
 				(length 5.08)
-				(name "STEP3 (J_STEP.3)"
+				(name "STEP3_(J_AXIS3.4)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "18"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -236.22 180)
 				(length 5.08)
-				(name "DIR3 (J_DIR.3)"
+				(name "DIR3_(J_AXIS3.3)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "19"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -243.84 180)
 				(length 5.08)
-				(name "ENA3 (J_ENA.3)"
+				(name "EN3_(J_AXIS3.1)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "20"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -251.46 180)
 				(length 5.08)
-				(name "ALM3 (J_ALM.3)"
+				(name "ALM3_(J_AXIS3.2)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "21"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -274.32 180)
 				(length 5.08)
-				(name "ENC3_A (J_ENC_L.5)"
+				(name "ENC3_A+_(J_AXIS3.5)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "22"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -281.94 180)
 				(length 5.08)
-				(name "ENC3_B (J_ENC_L.6)"
+				(name "ENC3_B+_(J_AXIS3.6)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "23"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -335.28 180)
 				(length 5.08)
-				(name "STEP4 (J_STEP.4)"
+				(name "STEP4_(J_AXIS4.4)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "24"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 60.96 -342.90 180)
+				(at 60.96 -342.9 180)
 				(length 5.08)
-				(name "DIR4 (J_DIR.4)"
+				(name "DIR4_(J_AXIS4.3)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "25"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -350.52 180)
 				(length 5.08)
-				(name "ENA4 (J_ENA.4)"
+				(name "EN4_(J_AXIS4.1)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "26"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -358.14 180)
 				(length 5.08)
-				(name "ALM4 (J_ALM.4)"
+				(name "ALM4_(J_AXIS4.2)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "27"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 60.96 -381.00 180)
+				(at 60.96 -381 180)
 				(length 5.08)
-				(name "ENC4_A (J_ENC_H.1)"
+				(name "ENC4_A+_(J_AXIS4.5)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "28"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -388.62 180)
 				(length 5.08)
-				(name "ENC4_B (J_ENC_H.2)"
+				(name "ENC4_B+_(J_AXIS4.6)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "29"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -441.96 180)
 				(length 5.08)
-				(name "STEP5 (J_STEP.5)"
+				(name "STEP5_(J_AXIS5.4)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "30"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -449.58 180)
 				(length 5.08)
-				(name "DIR5 (J_DIR.5)"
+				(name "DIR5_(J_AXIS5.3)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "31"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 60.96 -457.20 180)
+				(at 60.96 -457.2 180)
 				(length 5.08)
-				(name "ENA5 (J_ENA.5)"
+				(name "EN5_(J_AXIS5.1)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "32"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -464.82 180)
 				(length 5.08)
-				(name "ALM5 (J_ALM.5)"
+				(name "ALM5_(J_AXIS5.2)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "33"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -487.68 180)
 				(length 5.08)
-				(name "ENC5_A (J_ENC_H.3)"
+				(name "ENC5_A+_(J_AXIS5.5)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "34"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 60.96 -495.30 180)
+				(at 60.96 -495.3 180)
 				(length 5.08)
-				(name "ENC5_B (J_ENC_H.4)"
+				(name "ENC5_B+_(J_AXIS5.6)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "35"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -548.64 180)
 				(length 5.08)
-				(name "STEP6 (J_STEP.6)"
+				(name "STEP6_(J_AXIS6.4)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "36"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -556.26 180)
 				(length 5.08)
-				(name "DIR6 (J_DIR.6)"
+				(name "DIR6_(J_AXIS6.3)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "37"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -563.88 180)
 				(length 5.08)
-				(name "ENA6 (J_ENA.6)"
+				(name "EN6_(J_AXIS6.1)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "38"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 60.96 -571.50 180)
+				(at 60.96 -571.5 180)
 				(length 5.08)
-				(name "ALM6 (J_ALM.6)"
+				(name "ALM6_(J_AXIS6.2)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "39"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -594.36 180)
 				(length 5.08)
-				(name "ENC6_A (J_ENC_H.5)"
+				(name "ENC6_A+_(J_AXIS6.5)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "40"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at 60.96 -601.98 180)
 				(length 5.08)
-				(name "ENC6_B (J_ENC_H.6)"
+				(name "ENC6_B+_(J_AXIS6.6)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "41"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
+
+			(pin passive line
+				(at -60.96 -622.30 0)
+				(length 5.08)
+				(name "UART1_GND_(J_UART1.1_GND_5V)"
+					(effects (font (face "Segoe UI") (size 1.8 1.8)))
+				)
+				(number "43"
+					(effects (font (face "Segoe UI") (size 1.27 1.27)))
+				)
+			)
+			(pin passive line
+				(at -60.96 -635.00 0)
+				(length 5.08)
+				(name "UART1_TX_(J_UART1.2_/PA9_->_RX_TTL)"
+					(effects (font (face "Segoe UI") (size 1.8 1.8)))
+				)
+				(number "44"
+					(effects (font (face "Segoe UI") (size 1.27 1.27)))
+				)
+			)
+			(pin passive line
+				(at -60.96 -647.70 0)
+				(length 5.08)
+				(name "UART1_RX_(J_UART1.3_/PA10_<-_TX_TTL)"
+					(effects (font (face "Segoe UI") (size 1.8 1.8)))
+				)
+				(number "45"
+					(effects (font (face "Segoe UI") (size 1.27 1.27)))
+				)
 			)
 		)
-		(symbol "BLOCK_DRIVER_HBS57"
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(property "Reference" "DRV"
-				(at 0 12.7 0)
-				(effects
-					(font
-						(size 2.0 2.0)
-					)
-					(hide yes)
+		(embedded_fonts no)
+	)
+(symbol "BLOCK_DRIVER_HBS57"
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(in_pos_files no)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "DRV"
+			(at 0 12.7 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 2 2)
 				)
 			)
-			(property "Value" "DRIVER HBS57"
-				(at 0 7.62 0)
-				(effects
-					(font
-						(size 2.6 2.6)
-						(thickness 0.45)
-						(bold yes)
-					)
+		)
+		(property "Value" "DRIVER HBS57"
+			(at 0 7.62 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font (face "Segoe UI") (size 2.6 2.6)
+					(thickness 0.45)
+					(bold yes)
 				)
 			)
-			(property "Footprint" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(property "Datasheet" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(symbol "BLOCK_DRIVER_HBS57_0_1"
-				(rectangle
-					(start -45.72 0)
-					(end 45.72 -91.44)
-					(stroke
-						(width 0.4)
-						(type default)
-					)
-					(fill
-						(type background)
-					)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(symbol "BLOCK_DRIVER_HBS57_1_1"
+		)
+		(symbol "BLOCK_DRIVER_HBS57_0_1"
+			(rectangle
+				(start -45.72 0)
+				(end 45.72 -91.44)
+				(stroke
+					(width 0.4)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "BLOCK_DRIVER_HBS57_1_1"
 			(pin passive line
-				(at -50.80 -15.24 0)
+				(at -50.8 -15.24 0)
 				(length 5.08)
-				(name "PUL+ (NHẬN STEP)"
+				(name "PUL+_(NHẬN_STEP)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "1"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at -50.80 -22.86 0)
+				(at -50.8 -22.86 0)
 				(length 5.08)
-				(name "DIR+ (NHẬN DIR)"
+				(name "DIR+_(NHẬN_DIR)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "2"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at -50.80 -30.48 0)
+				(at -50.8 -30.48 0)
 				(length 5.08)
-				(name "ENA+ (NHẬN ENA)"
+				(name "ENA+_(NHẬN_ENA)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "3"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at -50.80 -38.10 0)
+				(at -50.8 -38.1 0)
 				(length 5.08)
-				(name "ALM+ (BÁO LỖI)"
+				(name "ALM+_(BÁO_LỖI)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "4"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at -50.80 -48.26 0)
+				(at -50.8 -48.26 0)
 				(length 5.08)
-				(name "ÂM CHUNG (GND)"
+				(name "ÂM_CHUNG_OPTO_(PUL-/DIR-/ENA-/ALM-)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "5"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at -50.80 -76.20 0)
+				(at -50.8 -76.2 0)
 				(length 5.08)
-				(name "+Vdc (+54V)"
+				(name "+Vdc_(+54V)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "6"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at -50.80 -83.82 0)
+				(at -50.8 -83.82 0)
 				(length 5.08)
-				(name "GND_PWR (0V_54V)"
+				(name "GND_PWR_(0V_54V)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "7"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -15.24 180)
+				(at 50.8 -15.24 180)
 				(length 5.08)
-				(name "CUỘN A+"
+				(name "CUỘN_A+"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "8"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -22.86 180)
+				(at 50.8 -22.86 180)
 				(length 5.08)
-				(name "CUỘN A-"
+				(name "CUỘN_A-"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "9"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -30.48 180)
+				(at 50.8 -30.48 180)
 				(length 5.08)
-				(name "CUỘN B+"
+				(name "CUỘN_B+"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "10"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -38.10 180)
+				(at 50.8 -38.1 180)
 				(length 5.08)
-				(name "CUỘN B-"
+				(name "CUỘN_B-"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "11"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -45.72 180)
+				(at 50.8 -45.72 180)
 				(length 5.08)
 				(name "+5V_ENC"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "12"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -53.34 180)
+				(at 50.8 -53.34 180)
 				(length 5.08)
-				(name "EGND"
+				(name "EGND_(MASS_ENC_NỐI_GND_5V)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "13"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -60.96 180)
+				(at 50.8 -60.96 180)
 				(length 5.08)
 				(name "ENC_EA+"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "14"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -68.58 180)
+				(at 50.8 -68.58 180)
 				(length 5.08)
 				(name "ENC_EB+"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "15"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -76.20 180)
+				(at 50.8 -76.2 180)
 				(length 5.08)
 				(name "ENC_EA-"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "16"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at 50.80 -83.82 180)
+				(at 50.8 -83.82 180)
 				(length 5.08)
 				(name "ENC_EB-"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "17"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
-			)
 			)
 		)
-		(symbol "BLOCK_MOTOR_ENC"
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(property "Reference" "MOT"
-				(at 0 12.7 0)
-				(effects
-					(font
-						(size 2.0 2.0)
-					)
-					(hide yes)
+		(embedded_fonts no)
+	)
+(symbol "BLOCK_ESTOP"
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(in_pos_files no)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "SW_ESTOP"
+			(at 0 12.7 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 2 2)
 				)
 			)
-			(property "Value" "ĐỘNG CƠ + ENCODER"
-				(at 0 7.62 0)
-				(effects
-					(font
-						(size 2.6 2.6)
-						(thickness 0.45)
-						(bold yes)
-					)
+		)
+		(property "Value" "CÔNG TẮC DỪNG KHẨN CẤP (E-STOP)"
+			(at 0 7.62 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font (face "Segoe UI") (size 2.6 2.6)
+					(thickness 0.45)
+					(bold yes)
 				)
 			)
-			(property "Footprint" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(property "Datasheet" ""
-				(at 0 0 0)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(symbol "BLOCK_MOTOR_ENC_0_1"
-				(rectangle
-					(start -43.18 0)
-					(end 43.18 -91.44)
-					(stroke
-						(width 0.4)
-						(type default)
-					)
-					(fill
-						(type background)
-					)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
 				)
 			)
-			(symbol "BLOCK_MOTOR_ENC_1_1"
+		)
+		(symbol "BLOCK_ESTOP_0_1"
+			(rectangle
+				(start -50.8 0)
+				(end 50.8 -66.04)
+				(stroke
+					(width 0.4)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "BLOCK_ESTOP_1_1"
 			(pin passive line
-				(at -48.26 -15.24 0)
+				(at -55.88 -15.24 0)
 				(length 5.08)
-				(name "CUỘN PHA A+"
+				(name "NC1_VÀO_(+24V)"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "1"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
+					)
+				)
+			)
+			(pin passive line
+				(at 55.88 -25.4 180)
+				(length 5.08)
+				(name "NC1_RA_(+24V_QUA_ESTOP)"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "2"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -55.88 -45.72 0)
+				(length 5.08)
+				(name "NC2_VÀO_(J_ESTOP1.2_+5V)"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "3"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 55.88 -55.88 180)
+				(length 5.08)
+				(name "NC2_RA_(J_ESTOP1.1_/PC0)"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "4"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
+					)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+(symbol "BLOCK_MOTOR_ENC"
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(in_pos_files no)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "MOT"
+			(at 0 12.7 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 2 2)
+				)
+			)
+		)
+		(property "Value" "ĐỘNG CƠ + ENCODER"
+			(at 0 7.62 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font (face "Segoe UI") (size 2.6 2.6)
+					(thickness 0.45)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
+				)
+			)
+		)
+		(symbol "BLOCK_MOTOR_ENC_0_1"
+			(rectangle
+				(start -43.18 0)
+				(end 43.18 -91.44)
+				(stroke
+					(width 0.4)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "BLOCK_MOTOR_ENC_1_1"
+			(pin passive line
+				(at -48.26 -15.24 0)
+				(length 5.08)
+				(name "CUỘN_PHA_A+"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "1"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
 					)
 				)
 			)
 			(pin passive line
 				(at -48.26 -22.86 0)
 				(length 5.08)
-				(name "CUỘN PHA A-"
+				(name "CUỘN_PHA_A-"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "2"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at -48.26 -30.48 0)
 				(length 5.08)
-				(name "CUỘN PHA B+"
+				(name "CUỘN_PHA_B+"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "3"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at -48.26 -38.10 0)
+				(at -48.26 -38.1 0)
 				(length 5.08)
-				(name "CUỘN PHA B-"
+				(name "CUỘN_PHA_B-"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "4"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at -48.26 -45.72 0)
 				(length 5.08)
-				(name "NGUỒN +5V_ENC"
+				(name "NGUỒN_+5V_ENC"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "5"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at -48.26 -53.34 0)
 				(length 5.08)
-				(name "MASS EGND"
+				(name "MASS_EGND"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "6"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at -48.26 -60.96 0)
 				(length 5.08)
-				(name "XUNG ENC_EA+"
+				(name "XUNG_ENC_EA+"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "7"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at -48.26 -68.58 0)
 				(length 5.08)
-				(name "XUNG ENC_EB+"
+				(name "XUNG_ENC_EB+"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "8"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
-				(at -48.26 -76.20 0)
+				(at -48.26 -76.2 0)
 				(length 5.08)
-				(name "XUNG ENC_EA-"
+				(name "XUNG_ENC_EA-"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "9"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
 			(pin passive line
 				(at -48.26 -83.82 0)
 				(length 5.08)
-				(name "XUNG ENC_EB-"
+				(name "XUNG_ENC_EB-"
 					(effects
-						(font
-							(size 1.8 1.8)
+						(font (face "Segoe UI") (size 1.8 1.8)
 						)
 					)
 				)
 				(number "10"
 					(effects
-						(font
-							(size 1.27 1.27)
+						(font (face "Segoe UI") (size 1.27 1.27)
 						)
-						(hide yes)
 					)
 				)
 			)
+		)
+		(embedded_fonts no)
+	)
+(symbol "BLOCK_PWR_DC"
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(in_pos_files no)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "U_PWR"
+			(at 0 12.7 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 2 2)
+				)
 			)
 		)
+		(property "Value" "NGUỒN DC RIÊNG TỪ 220VAC (54V / 24V-3A / 5V)"
+			(at 0 7.62 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font (face "Segoe UI") (size 2.6 2.6)
+					(thickness 0.45)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
+				)
+			)
+		)
+		(symbol "BLOCK_PWR_DC_0_1"
+			(rectangle
+				(start -50.8 0)
+				(end 50.8 -81.28)
+				(stroke
+					(width 0.4)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "BLOCK_PWR_DC_1_1"
+			(pin passive line
+				(at 55.88 -10.16 180)
+				(length 5.08)
+				(name "+54V_DC_(CẤP_DRIVER)"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "1"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 55.88 -22.86 180)
+				(length 5.08)
+				(name "0V_54V_(MASS_ĐỘNG_LỰC)"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "2"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 55.88 -35.56 180)
+				(length 5.08)
+				(name "+24V_DC_(NGUỒN_RIÊNG_24V-3A:_QUẠT+PHANH)"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "3"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 55.88 -48.26 180)
+				(length 5.08)
+				(name "0V_24V_(MASS_24V_RIÊNG_-_KO_CHUNG_5V)"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "4"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 55.88 -60.96 180)
+				(length 5.08)
+				(name "+5V_DC_(ADAPTER_5V_->_GIẮC_DC-005)"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "5"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 55.88 -73.66 180)
+				(length 5.08)
+				(name "GND_5V_(MASS_LOGIC_5V)"
+					(effects
+						(font (face "Segoe UI") (size 1.8 1.8)
+						)
+					)
+				)
+				(number "6"
+					(effects
+						(font (face "Segoe UI") (size 1.27 1.27)
+						)
+					)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+(symbol "BLOCK_RELAY_24V"
+		(pin_numbers (hide yes))
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(in_pos_files no)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "K_BRK"
+			(at 0 12.7 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 2 2)
+				)
+			)
+		)
+		(property "Value" "RELAY BÁN DẪN SSR-10DD/25DD (CÁCH LY QUANG)"
+			(at 0 7.62 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font (face "Segoe UI") (size 2.6 2.6)
+					(thickness 0.45)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font (face "Segoe UI") (size 1.27 1.27)
+				)
+			)
+		)
+		(symbol "BLOCK_RELAY_24V_0_1"
+			(rectangle
+				(start -50.8 0)
+				(end 50.8 -86.36)
+				(stroke
+					(width 0.4)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+			(text "CÁCH LY QUANG DC-DC (3+,4-: 5V  |  1+ > 2-: 24V)"
+			(at 0 -77.47 0)
+			(effects (font (face "Segoe UI") (size 1.65 1.65) (bold yes) (color 150 20 20 1)))
+		)
+		(polyline
+				(pts
+					(xy 0 -5.08) (xy 0 -67.31)
+				)
+				(stroke
+					(width 0.35)
+					(type dash)
+				)
+				(fill
+					(type none)
+				)
+			)
+			
+		)
+		(symbol "BLOCK_RELAY_24V_1_1"
+		(pin passive line
+			(at -55.88 -25.40 0)
+			(length 5.08)
+			(name "3(+):_KÍCH_+5V_(J_BRK1.1)"
+				(effects (font (face "Segoe UI") (size 1.8 1.8)))
+			)
+			(number "3"
+				(effects (font (face "Segoe UI") (size 1.5 1.5)))
+			)
+		)
+		(pin passive line
+			(at -55.88 -60.96 0)
+			(length 5.08)
+			(name "4(-):_KÍCH_Q_BRK1_(J_BRK1.2)"
+				(effects (font (face "Segoe UI") (size 1.8 1.8)))
+			)
+			(number "4"
+				(effects (font (face "Segoe UI") (size 1.5 1.5)))
+			)
+		)
+		(pin passive line
+			(at 55.88 -17.78 180)
+			(length 5.08)
+			(name "1(+):_TẢI_+24V_(CẦU_CHÌ_3A)"
+				(effects (font (face "Segoe UI") (size 1.8 1.8)))
+			)
+			(number "1"
+				(effects (font (face "Segoe UI") (size 1.5 1.5)))
+			)
+		)
+		(pin passive line
+			(at 55.88 -43.18 180)
+			(length 5.08)
+			(name "2(-):_RA_PHANH_(+24V_SW)"
+				(effects (font (face "Segoe UI") (size 1.8 1.8)))
+			)
+			(number "2"
+				(effects (font (face "Segoe UI") (size 1.5 1.5)))
+			)
+		)
+	)
+		(embedded_fonts no)
+	)
+(symbol "BLOCK_FAN_24V"
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(property "Reference" "FAN_24V" (at 0 12.7 0) (effects (font (face "Segoe UI") (size 2 2)) (hide yes)))
+		(property "Value" "QUẠT TẢN NHIỆT 24V (ĐẤU TRƯỚC E-STOP & SSR)" (at 0 7.62 0) (effects (font (face "Segoe UI") (size 2.4 2.4) (thickness 0.4) (bold yes))))
+		(property "Footprint" "" (at 0 0 0) (effects (font (face "Segoe UI") (size 1.27 1.27)) (hide yes)))
+		(property "Datasheet" "" (at 0 0 0) (effects (font (face "Segoe UI") (size 1.27 1.27)) (hide yes)))
+		(symbol "BLOCK_FAN_24V_0_1"
+			(rectangle (start -38.10 0) (end 38.10 -38.10) (stroke (width 0.4) (type default)) (fill (type background)))
+		)
+		(symbol "BLOCK_FAN_24V_1_1"
+			(pin passive line
+				(at -43.18 -12.70 0)
+				(length 5.08)
+				(name "CỰC DƯƠNG QUẠT (+24V)" (effects (font (face "Segoe UI") (size 1.8 1.8))))
+				(number "1" (effects (font (face "Segoe UI") (size 1.27 1.27))))
+			)
+			(pin passive line
+				(at -43.18 -25.40 0)
+				(length 5.08)
+				(name "CỰC ÂM QUẠT (0V_24V)" (effects (font (face "Segoe UI") (size 1.8 1.8))))
+				(number "2" (effects (font (face "Segoe UI") (size 1.27 1.27))))
+			)
+		)
+	)
+(symbol "BLOCK_PC_UART"
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(in_pos_files no)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "U_PC"
+			(at 0 12.7 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects (font (face "Segoe UI") (size 2 2)))
+		)
+		(property "Value" "MÁY TÍNH HMI (PYTHON GUI) & USB-TTL / ST-LINK V2"
+			(at 0 7.62 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects (font (face "Segoe UI") (size 2.2 2.2) (bold yes)))
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects (font (face "Segoe UI") (size 1.27 1.27)))
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects (font (face "Segoe UI") (size 1.27 1.27)))
+		)
+		(property "Description" "Giao tiếp PC HMI UART1 460800bps & Nạp SWD ST-Link"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects (font (face "Segoe UI") (size 1.27 1.27)))
+		)
+		(symbol "BLOCK_PC_UART_0_1"
+			(rectangle
+				(start -101.60 0)
+				(end 101.60 -114.30)
+				(stroke (width 0.4) (type default))
+				(fill (type background))
+			)
+			(text "Cấu hình UART1: 460800 bps, 8N1 (CRC16-CCITT 0x29B1)\nNối chéo TX <-> RX qua CH340 / CP2102 / FT232RL (mức 3.3V)\nNẠP CODE ST-LINK V2 (SWD bo lõi): BẮT BUỘC RÚT JP_5V_MCU1"
+				(at 0 -86.36 0)
+				(effects (font (face "Segoe UI") (size 1.65 1.65) (color 20 60 130 1)))
+			)
+		)
+		(symbol "BLOCK_PC_UART_1_1"
+			(pin passive line
+				(at 106.68 -22.86 180)
+				(length 5.08)
+				(name "GND_USB-TTL_(J_UART1.1_GND_5V)"
+					(effects (font (face "Segoe UI") (size 1.8 1.8)))
+				)
+				(number "1"
+					(effects (font (face "Segoe UI") (size 1.27 1.27)))
+				)
+			)
+			(pin passive line
+				(at 106.68 -35.56 180)
+				(length 5.08)
+				(name "RXD_USB-TTL_(NHẬN_<-_J_UART1.2_TX)"
+					(effects (font (face "Segoe UI") (size 1.8 1.8)))
+				)
+				(number "2"
+					(effects (font (face "Segoe UI") (size 1.27 1.27)))
+				)
+			)
+			(pin passive line
+				(at 106.68 -48.26 180)
+				(length 5.08)
+				(name "TXD_USB-TTL_(TRUYỀN_->_J_UART1.3_RX)"
+					(effects (font (face "Segoe UI") (size 1.8 1.8)))
+				)
+				(number "3"
+					(effects (font (face "Segoe UI") (size 1.27 1.27)))
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
 )

@@ -4,6 +4,7 @@ Provides MATLAB-standard interactive 3D robot visualizations and joint/Cartesian
 """
 import gc
 import importlib
+import math
 import time
 import tkinter as tk
 from tkinter import ttk
@@ -38,7 +39,7 @@ class _LazyPyplot:
 plt = _LazyPyplot()
 _DH_EXPORTS = frozenset(("fk_all", "fk_all_joints_batch"))
 _PLOT_DATA_EXPORTS = frozenset((
-    "_close_mpl_figure", "_teardown_mpl_tk_widgets",
+    "_close_mpl_figure", "_teardown_mpl_tk_widgets", "format_motion_mode_badge",
     "CuaSoRobot3D", "MoPhong3D", "DoThiKhop", "DoThiDescartes",
     "open_robot_3d_window", "open_joint_plot_window", "open_cartesian_plot_window",
     "quantities", "cartesian_quantities", "planned_kinematics", "plot_samples", "decimate_peaks",
@@ -78,6 +79,8 @@ class FastBlitAxisCache:
         ax = self.ax
         try:
             bbox = ax.bbox
+            leg = ax.get_legend()
+            leg_vis = bool(leg.get_visible()) if leg is not None else False
             return (
                 ax.get_xlim(),
                 ax.get_ylim(),
@@ -86,6 +89,7 @@ class FastBlitAxisCache:
                 getattr(ax, 'azim', 0.0),
                 bbox.width,
                 bbox.height,
+                leg_vis,
             )
         except Exception:
             return None
@@ -180,14 +184,190 @@ class FastCursorScrubber:
                     self.trail_artist.set_data_3d(sub[:, 0], sub[:, 1], sub[:, 2])
                 else:
                     self.trail_artist.set_data(sub[:, 0], sub[:, 1])
-def _normalize_trajectory_points_for_3d(points, min_points=2):
-    from .dh_thuan import fk_all_joints_batch
+_L_ROT_MM_PER_RAD = 180.0 / math.pi
+
+def _rpy_deg_to_quat_batch(rpy_deg):
+    """Chuyen chuoi (N, 3) goc Roll-Pitch-Yaw (do, quy uoc ZYX R=Rz*Ry*Rx) sang quaternion don vi lien tuc ban cau."""
+    rpy_arr = np.asarray(rpy_deg, dtype=np.float64).reshape((-1, 3))
+    n = len(rpy_arr)
+    if n == 0:
+        return np.empty((0, 4), dtype=np.float64)
+    half_rad = np.radians(rpy_arr) * 0.5
+    cx, sx = np.cos(half_rad[:, 0]), np.sin(half_rad[:, 0])
+    cy, sy = np.cos(half_rad[:, 1]), np.sin(half_rad[:, 1])
+    cz, sz = np.cos(half_rad[:, 2]), np.sin(half_rad[:, 2])
+    quats = np.empty((n, 4), dtype=np.float64)
+    quats[:, 0] = cz * cy * cx + sz * sy * sx
+    quats[:, 1] = cz * cy * sx - sz * sy * cx
+    quats[:, 2] = cz * sy * cx + sz * cy * sx
+    quats[:, 3] = sz * cy * cx - cz * sy * sx
+    norms = np.maximum(np.linalg.norm(quats, axis=1), 1e-15)
+    quats /= norms[:, None]
+    for k in range(1, n):
+        if float(np.dot(quats[k - 1], quats[k])) < 0.0:
+            quats[k] = -quats[k]
+    return quats
+
+def _quat_to_R_batch(quats):
+    """Chuyen chuoi (N, 4) quaternion don vi (w, x, y, z) sang ma tran xoay SO(3) (N, 3, 3)."""
+    q = np.asarray(quats, dtype=np.float64).reshape((-1, 4))
+    n = len(q)
+    if n == 0:
+        return np.empty((0, 3, 3), dtype=np.float64)
+    q = q / np.maximum(np.linalg.norm(q, axis=1), 1e-15)[:, None]
+    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz = x * y, x * z, y * z
+    wx, wy, wz = w * x, w * y, w * z
+    R = np.empty((n, 3, 3), dtype=np.float64)
+    R[:, 0, 0] = 1.0 - 2.0 * (yy + zz)
+    R[:, 0, 1] = 2.0 * (xy - wz)
+    R[:, 0, 2] = 2.0 * (xz + wy)
+    R[:, 1, 0] = 2.0 * (xy + wz)
+    R[:, 1, 1] = 1.0 - 2.0 * (xx + zz)
+    R[:, 1, 2] = 2.0 * (yz - wx)
+    R[:, 2, 0] = 2.0 * (xz - wy)
+    R[:, 2, 1] = 2.0 * (yz + wx)
+    R[:, 2, 2] = 1.0 - 2.0 * (xx + yy)
+    return R
+
+def _quat_batch_to_rpy_deg(quats, rpy_ref_deg=None):
+    """Chuyen (N, 4) quaternion sang chuoi RPY (do) lien tuc khong nhay +-360 deg tai moc +-180 deg."""
+    R = _quat_to_R_batch(quats)
+    n = len(R)
+    if n == 0:
+        return np.empty((0, 3), dtype=np.float64), R
+    r00, r01, r10, r11 = R[:, 0, 0], R[:, 0, 1], R[:, 1, 0], R[:, 1, 1]
+    r20, r21, r22 = R[:, 2, 0], R[:, 2, 1], R[:, 2, 2]
+    sy_v = np.clip(-r20, -1.0, 1.0)
+    pitch_c = np.arcsin(sy_v)
+    sing_p = np.hypot(r00, r10) < 1e-6
+    roll_c = np.arctan2(r21, r22)
+    yaw_c = np.arctan2(r10, r00)
+    roll_a = np.arctan2(-r21, -r22)
+    pitch_a = np.where(pitch_c >= 0.0, math.pi - pitch_c, -math.pi - pitch_c)
+    yaw_a = np.arctan2(-r10, -r00)
+    delta_sing = np.arctan2(np.where(sy_v >= 0.0, r01, -r01), r11)
+    rpy_rad = np.empty((n, 3), dtype=np.float64)
+    if rpy_ref_deg is not None and len(rpy_ref_deg) > 0:
+        prev = np.radians(np.asarray(rpy_ref_deg[0], dtype=np.float64))
+    elif sing_p[0]:
+        prev = np.array([float(delta_sing[0]), float(pitch_c[0]), 0.0], dtype=np.float64)
+    else:
+        prev = np.array([float(roll_c[0]), float(pitch_c[0]), float(yaw_c[0])], dtype=np.float64)
+    two_pi = 2.0 * math.pi
+    for k in range(n):
+        if sing_p[k]:
+            p_k = prev[1] + ((float(pitch_c[k]) - prev[1] + math.pi) % two_pi - math.pi)
+            y_k = prev[2]
+            r_raw = (y_k + float(delta_sing[k])) if sy_v[k] >= 0.0 else (float(delta_sing[k]) - y_k)
+            r_k = prev[0] + ((r_raw - prev[0] + math.pi) % two_pi - math.pi)
+            cur = np.array([r_k, p_k, y_k], dtype=np.float64)
+        else:
+            c1 = np.array([
+                prev[0] + ((float(roll_c[k]) - prev[0] + math.pi) % two_pi - math.pi),
+                prev[1] + ((float(pitch_c[k]) - prev[1] + math.pi) % two_pi - math.pi),
+                prev[2] + ((float(yaw_c[k]) - prev[2] + math.pi) % two_pi - math.pi),
+            ], dtype=np.float64)
+            c2 = np.array([
+                prev[0] + ((float(roll_a[k]) - prev[0] + math.pi) % two_pi - math.pi),
+                prev[1] + ((float(pitch_a[k]) - prev[1] + math.pi) % two_pi - math.pi),
+                prev[2] + ((float(yaw_a[k]) - prev[2] + math.pi) % two_pi - math.pi),
+            ], dtype=np.float64)
+            cur = c1 if float(np.sum((c1 - prev) ** 2)) <= float(np.sum((c2 - prev) ** 2)) else c2
+        rpy_rad[k] = cur
+        prev = cur
+    rpy_deg = np.degrees(rpy_rad)
+    if rpy_ref_deg is not None and len(rpy_ref_deg) > 0:
+        rpy_deg[0] = np.asarray(rpy_ref_deg[0], dtype=np.float64)
+    return rpy_deg, R
+
+def _se3_arc_length(xyz, quats, l_rot=_L_ROT_MM_PER_RAD):
+    """Tinh do dai cung ghep doi SE(3) ds_eff = sqrt(||dP||^2 + (L_rot * dTheta_SO3)^2) ho tro ca xoay tai cho dXYZ=0."""
+    n = len(xyz)
+    s = np.zeros(n, dtype=np.float64)
+    if n < 2:
+        return s
+    dp = np.diff(xyz, axis=0)
+    dp_sq = np.einsum("ij,ij->i", dp, dp)
+    dots = np.abs(np.sum(quats[:-1] * quats[1:], axis=1))
+    dtheta = 2.0 * np.arccos(np.clip(dots, 0.0, 1.0))
+    ds = np.sqrt(dp_sq + (l_rot * dtheta) ** 2)
+    np.cumsum(ds, out=s[1:])
+    return s
+
+def _slerp_quats(u_new, u_old, q_knots):
+    """Noi suy Quaternion SLERP duong ngan nhat SO(3) theo tham so u_old tang don dieu."""
+    m = len(u_new)
+    if m == 0:
+        return np.empty((0, 4), dtype=np.float64)
+    if len(q_knots) == 1:
+        return np.tile(q_knots[0], (m, 1))
+    n_seg = max(0, len(u_old) - 2)
+    idx = np.clip(np.searchsorted(u_old, u_new, side="right") - 1, 0, n_seg)
+    du = np.maximum(u_old[idx + 1] - u_old[idx], 1e-15)
+    tau = np.clip((u_new - u_old[idx]) / du, 0.0, 1.0)
+    q0 = q_knots[idx]
+    q1 = q_knots[idx + 1].copy()
+    dots = np.sum(q0 * q1, axis=1)
+    neg = dots < 0.0
+    if np.any(neg):
+        q1[neg] = -q1[neg]
+        dots[neg] = -dots[neg]
+    omega = np.arccos(np.clip(dots, -1.0, 1.0))
+    sin_omega = np.sin(omega)
+    small = sin_omega < 1e-7
+    sin_safe = np.where(small, 1.0, sin_omega)
+    w0 = np.where(small, 1.0 - tau, np.sin((1.0 - tau) * omega) / sin_safe)
+    w1 = np.where(small, tau, np.sin(tau * omega) / sin_safe)
+    q_out = w0[:, None] * q0 + w1[:, None] * q1
+    q_out /= np.maximum(np.linalg.norm(q_out, axis=1), 1e-15)[:, None]
+    return q_out
+
+def _build_triad_segments(pts, R_mats, axis_len=30.0, max_markers=12):
+    """Tao 3 tap doan thang ngan cach NaN cho 3 truc TCP X(do)/Y(xanh la)/Z(xanh duong), gioi han mat do sach se."""
+    n = len(pts)
+    if n == 0 or R_mats is None or len(R_mats) != n:
+        empty = np.empty((0, 3), dtype=np.float64)
+        return empty, empty, empty
+    cap = max(2, int(max_markers))
+    if n > cap:
+        dp = np.diff(pts, axis=0)
+        dp_sq = np.einsum("ij,ij->i", dp, dp)
+        dR = R_mats[1:] - R_mats[:-1]
+        d_frob = np.sqrt(np.einsum("ijk,ijk->i", dR, dR))
+        dtheta = 2.0 * np.arcsin(np.clip(d_frob / (2.0 * math.sqrt(2.0)), 0.0, 1.0))
+        ds = np.sqrt(dp_sq + (_L_ROT_MM_PER_RAD * dtheta) ** 2)
+        s = np.zeros(n, dtype=np.float64)
+        np.cumsum(ds, out=s[1:])
+        if s[-1] > 1e-12:
+            targets = np.linspace(0.0, s[-1], cap)
+            idx = np.unique(np.clip(np.searchsorted(s, targets, side="left"), 0, n - 1))
+            if idx[-1] != n - 1:
+                idx = np.append(idx, n - 1)
+        else:
+            idx = np.unique(np.linspace(0, n - 1, cap).astype(int))
+    else:
+        idx = np.arange(n, dtype=int)
+    p_s = pts[idx]
+    r_s = R_mats[idx]
+    m = len(idx)
+    out = []
+    for col in range(3):
+        buf = np.full((m * 3, 3), np.nan, dtype=np.float64)
+        buf[0::3] = p_s
+        buf[1::3] = p_s + float(axis_len) * r_s[:, :, col]
+        out.append(buf)
+    return out[0], out[1], out[2]
+
+def _normalize_trajectory_poses_for_3d(points, min_points=2, need_joints=True):
+    from .dh_thuan import fk_batch
     if isinstance(points, dict):
         if "csv_points" in points and points["csv_points"] is not None:
-            return _normalize_trajectory_points_for_3d(points["csv_points"], min_points=min_points)
+            return _normalize_trajectory_poses_for_3d(points["csv_points"], min_points=min_points, need_joints=need_joints)
         if "points" in points and points["points"] is not None:
-            return _normalize_trajectory_points_for_3d(points["points"], min_points=min_points)
-        p_in = points.get("input_P") if "input_P" in points else points.get("P")
+            return _normalize_trajectory_poses_for_3d(points["points"], min_points=min_points, need_joints=need_joints)
+        p_in = points.get("input_P") if "input_P" in points else (points.get("P") if "P" in points else points.get("poses"))
         rpy_in = points.get("input_RPY") if "input_RPY" in points else points.get("RPY")
         if p_in is not None:
             p_arr = np.asarray(p_in, dtype=float)
@@ -195,27 +375,70 @@ def _normalize_trajectory_points_for_3d(points, min_points=2):
                 raise ValueError(f"Cần ít nhất {min_points} điểm quỹ đạo hữu hạn")
             xyz = p_arr[:, :3].copy()
             if rpy_in is not None:
-                rpy_arr = np.asarray(rpy_in, dtype=float)[:, :3]
+                rpy_arr = np.asarray(rpy_in, dtype=float)[:, :3].copy()
+            elif p_arr.shape[1] >= 6:
+                rpy_arr = p_arr[:, 3:6].copy()
             else:
                 rpy_arr = np.tile(np.array([180.0, 0.0, 0.0], dtype=float), (len(xyz), 1))
+            if not np.isfinite(rpy_arr).all():
+                raise ValueError("Góc định hướng Roll/Pitch/Yaw phải hữu hạn")
+            q_knots = _rpy_deg_to_quat_batch(rpy_arr)
             if len(xyz) < min_points:
-                u_old = np.linspace(0.0, 1.0, len(xyz))
+                s_old = _se3_arc_length(xyz, q_knots)
+                u_old = (s_old / s_old[-1]) if s_old[-1] > 1e-12 else np.linspace(0.0, 1.0, len(xyz))
                 u_new = np.linspace(0.0, 1.0, min_points)
                 xyz = np.column_stack([np.interp(u_new, u_old, xyz[:, c]) for c in range(3)])
-                rpy_arr = np.column_stack([np.interp(u_new, u_old, rpy_arr[:, c]) for c in range(3)])
-            try:
-                from . import dh_nghich as _ik_mod
-                from .thong_so_robot import Q_HOME_RAD as _q_home_rad
-                rs = _ik_mod.rpy_sang_R_nhieu(np.radians(rpy_arr))
-                q_rad, loi, _ = _ik_mod.ik_lien_tuc(rs, xyz, _q_home_rad)
-                if not loi and len(q_rad) == len(xyz):
-                    q_deg = np.degrees(q_rad)
-                else:
-                    q_deg = np.tile(np.degrees(_q_home_rad), (len(xyz), 1))
-            except Exception:
-                q_deg = np.tile(np.array([0.0, 90.0, 0.0, 0.0, -90.0, 0.0], dtype=float), (len(xyz), 1))
+                q_interp = _slerp_quats(u_new, u_old, q_knots)
+                rpy_arr, rs = _quat_batch_to_rpy_deg(q_interp, rpy_ref_deg=rpy_arr)
+            else:
+                rs = _quat_to_R_batch(q_knots)
+            if not need_joints:
+                q_deg = None
+                R_tcp = rs
+            else:
+                try:
+                    from . import dh_nghich as _ik_mod
+                    from .thong_so_robot import Q_HOME_RAD as _q_home_rad
+                    q_rad, loi, _ = _ik_mod.ik_lien_tuc(rs, xyz, _q_home_rad)
+                    if not loi and len(q_rad) == len(xyz):
+                        q_deg = np.degrees(q_rad)
+                        T_fk = fk_batch(q_rad, return_full=True)
+                        R_tcp = T_fk[:, :3, :3].copy()
+                    else:
+                        q_deg = np.tile(np.degrees(_q_home_rad), (len(xyz), 1))
+                        R_tcp = rs
+                except Exception:
+                    q_deg = np.tile(np.array([0.0, 90.0, 0.0, 0.0, -90.0, 0.0], dtype=float), (len(xyz), 1))
+                    R_tcp = rs
             t = np.linspace(0.0, max(0.5, 0.05 * (len(xyz) - 1)), len(xyz))
-            return t, q_deg, xyz
+            return t, q_deg, xyz, R_tcp, rpy_arr
+    if isinstance(points, (tuple, list)) and len(points) == 2:
+        try:
+            p_elem = np.asarray(points[0], dtype=float)
+            ori_elem = np.asarray(points[1], dtype=float)
+        except Exception:
+            p_elem = None
+            ori_elem = None
+        if p_elem is not None and p_elem.ndim == 2 and p_elem.shape[1] >= 3:
+            if ori_elem is not None and ori_elem.ndim == 2 and ori_elem.shape[1] >= 3 and len(ori_elem) == len(p_elem):
+                return _normalize_trajectory_poses_for_3d({"input_P": p_elem[:, :3], "input_RPY": ori_elem[:, :3]}, min_points=min_points, need_joints=need_joints)
+            if ori_elem is not None and ori_elem.ndim == 3 and ori_elem.shape[1:] == (3, 3) and len(ori_elem) == len(p_elem):
+                if len(p_elem) < 2 or not (np.isfinite(p_elem).all() and np.isfinite(ori_elem).all()):
+                    raise ValueError(f"Cần ít nhất {min_points} điểm quỹ đạo hữu hạn")
+                xyz = p_elem[:, :3].copy()
+                R_tcp = ori_elem.copy()
+                if not need_joints:
+                    q_deg = None
+                else:
+                    try:
+                        from . import dh_nghich as _ik_mod
+                        from .thong_so_robot import Q_HOME_RAD as _q_home_rad
+                        q_rad, loi, _ = _ik_mod.ik_lien_tuc(R_tcp, xyz, _q_home_rad)
+                        q_deg = np.degrees(q_rad) if (not loi and len(q_rad) == len(xyz)) else np.tile(np.degrees(_q_home_rad), (len(xyz), 1))
+                    except Exception:
+                        q_deg = np.tile(np.array([0.0, 90.0, 0.0, 0.0, -90.0, 0.0], dtype=float), (len(xyz), 1))
+                t = np.linspace(0.0, max(0.5, 0.05 * (len(xyz) - 1)), len(xyz))
+                return t, q_deg, xyz, R_tcp, None
     if hasattr(points, "data") and isinstance(points.data, np.ndarray):
         points = points.data
     data = np.asarray(points, dtype=float)
@@ -231,8 +454,10 @@ def _normalize_trajectory_points_for_3d(points, min_points=2):
             if np.any(np.diff(t) < 0):
                 raise ValueError("Quỹ đạo mô phỏng phải hữu hạn và thời gian phải tăng")
             t = np.linspace(0.0, max(0.5, 0.05 * (len(q_deg) - 1)), len(q_deg))
-        xyz = fk_all_joints_batch(np.radians(q_deg))[:, -1, :]
-        return t, q_deg, xyz
+        T_fk = fk_batch(np.radians(q_deg), return_full=True)
+        xyz = T_fk[:, :3, 3].copy()
+        R_tcp = T_fk[:, :3, :3].copy()
+        return t, q_deg, xyz, R_tcp, None
     if cols == 6:
         q_deg = data.copy()
         if len(q_deg) < min_points:
@@ -240,13 +465,19 @@ def _normalize_trajectory_points_for_3d(points, min_points=2):
             u_new = np.linspace(0.0, 1.0, min_points)
             q_deg = np.column_stack([np.interp(u_new, u_old, q_deg[:, c]) for c in range(6)])
         t = np.linspace(0.0, max(0.5, 0.05 * (len(q_deg) - 1)), len(q_deg))
-        xyz = fk_all_joints_batch(np.radians(q_deg))[:, -1, :]
-        return t, q_deg, xyz
+        T_fk = fk_batch(np.radians(q_deg), return_full=True)
+        xyz = T_fk[:, :3, 3].copy()
+        R_tcp = T_fk[:, :3, :3].copy()
+        return t, q_deg, xyz, R_tcp, None
     if cols == 3:
-        return _normalize_trajectory_points_for_3d({"input_P": data}, min_points=min_points)
+        return _normalize_trajectory_poses_for_3d({"input_P": data}, min_points=min_points)
     raise ValueError(f"Cần ít nhất {min_points} điểm quỹ đạo hợp lệ")
 
-def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, reset_cb=None, parent_frame=None, cids_out=None):
+def _normalize_trajectory_points_for_3d(points, min_points=2):
+    t, q_deg, xyz, _, _ = _normalize_trajectory_poses_for_3d(points, min_points=min_points)
+    return t, q_deg, xyz
+
+def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, reset_cb=None, parent_frame=None, cids_out=None, legend_cb=None):
     if isinstance(axes_or_ax, dict):
         axes_list = list(axes_or_ax.values())
     elif isinstance(axes_or_ax, (list, tuple)):
@@ -263,17 +494,42 @@ def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, r
             legend_var.set(vis)
         except Exception:
             pass
-        for ax in axes_list:
+        if callable(legend_cb):
+            try:
+                legend_cb(vis)
+            except Exception:
+                pass
+        else:
+            dothi_obj = getattr(win, "dothi", None)
+            if dothi_obj is not None and hasattr(dothi_obj, "set_legend_visible"):
+                try:
+                    dothi_obj.set_legend_visible(vis)
+                except Exception:
+                    pass
+        for ax in dict.fromkeys(axes_list):
             if ax is None:
                 continue
             leg = ax.get_legend()
             if leg is None and vis:
-                try:
-                    leg = ax.legend(fontsize=8)
-                except Exception:
-                    leg = None
+                has_labeled = any(
+                    ln.get_visible() and not str(ln.get_label()).startswith("_")
+                    for ln in ax.get_lines()
+                )
+                if has_labeled:
+                    try:
+                        leg = ax.legend(fontsize=8)
+                    except Exception:
+                        leg = None
             if leg is not None:
                 leg.set_visible(vis)
+        fc = getattr(win, "fast_cache", None)
+        if fc is not None and hasattr(fc, "mark_dirty"):
+            try:
+                fc.mark_dirty()
+                if fc.render_frame():
+                    return vis
+            except Exception:
+                pass
         if canvas is not None:
             canvas.draw_idle()
         return vis
@@ -456,26 +712,59 @@ def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, r
     win.pan_down = pan_down
     win.rotate_view = rotate_view
     win.flip_view = flip_view
+    try:
+        win._unified_plot_ctrl_bar = ctrl_bar
+    except Exception:
+        pass
     return ctrl_bar
 
 def show_path(root, points):
-    from .plot_data import _close_mpl_figure, _teardown_mpl_tk_widgets
-    _, _, xyz = _normalize_trajectory_points_for_3d(points, min_points=2)
+    from .plot_data import _close_mpl_figure, _teardown_mpl_tk_widgets, decimate_min_max_pixels
+    _, _, xyz, R_tcp, _ = _normalize_trajectory_poses_for_3d(points, min_points=2, need_joints=False)
     win = tk.Toplevel(root); win.title('OFFLINE · Đường quỹ đạo TCP theo thông số DH'); win.geometry('960x740')
     top_ctrl = ttk.Frame(win, padding=(6, 2))
     top_ctrl.pack(fill='x')
     fig = Figure(figsize=(9,6)); ax = fig.add_subplot(111,projection='3d')
-    ax.plot(*xyz.T, label='Đường TCP kế hoạch')
-    ax.scatter(*xyz.T,s=4, label='Điểm đã kiểm tra')
-    ax.scatter(*xyz[[0,-1]].T,s=40,marker='x',label='Đầu và cuối')
-    ax.set(xlabel='X (mm)',ylabel='Y (mm)',zlabel='Z (mm)')
+    if len(xyz) > 2000:
+        _, xyz_line = decimate_min_max_pixels(np.arange(len(xyz), dtype=np.float64), xyz, pixel_width=950)
+    else:
+        xyz_line = xyz
+    ax.plot(*xyz_line.T, label='Đường TCP kế hoạch')
+    pts_scat = xyz if len(xyz) <= 1500 else xyz[np.unique(np.linspace(0, len(xyz) - 1, 1500).astype(int))]
+    ax.plot(*pts_scat.T, linestyle='None', marker='o', markersize=2.2, label='Điểm đã kiểm tra')
+    ax.plot(*xyz[[0,-1]].T, linestyle='None', marker='x', markersize=6.5, label='Đầu và cuối')
+    has_ori_var = bool(len(R_tcp) >= 2 and float(np.max(np.linalg.norm(R_tcp - R_tcp[0], axis=(1, 2)))) > 0.015)
+    raw_span = float(np.ptp(xyz, axis=0).max())
+    raw_radius = max(1.0, 0.5 * raw_span) * 1.05
+    triad_len = min(35.0, max(4.0, 0.14 * raw_radius)) if raw_span > 1e-3 else 20.0
+    tx_seg, ty_seg, tz_seg = _build_triad_segments(xyz, R_tcp, axis_len=triad_len, max_markers=12)
+    triad_x, = ax.plot(tx_seg[:, 0], tx_seg[:, 1], tx_seg[:, 2], color='#ef4444', lw=1.3, alpha=0.85, label='Trục TCP X (Đỏ)')
+    triad_y, = ax.plot(ty_seg[:, 0], ty_seg[:, 1], ty_seg[:, 2], color='#22c55e', lw=1.3, alpha=0.85, label='Trục TCP Y (Xanh lá)')
+    triad_z, = ax.plot(tz_seg[:, 0], tz_seg[:, 1], tz_seg[:, 2], color='#2563eb', lw=1.5, alpha=0.90, label='Trục TCP Z (Mũi công cụ)')
+    show_ori_var = tk.BooleanVar(master=win, value=has_ori_var)
+    for _ta in (triad_x, triad_y, triad_z):
+        _ta.set_visible(has_ori_var)
     middle = (xyz.min(axis=0)+xyz.max(axis=0))/2
-    radius = max(1, np.ptp(xyz,axis=0).max()/2)*1.05
+    radius = max(raw_radius, triad_len * 1.35) if has_ori_var else raw_radius
+    exp_radius = max(raw_radius, triad_len * 1.35)
+    def _toggle_ori_arrows():
+        vis = bool(show_ori_var.get())
+        for _ta in (triad_x, triad_y, triad_z):
+            _ta.set_visible(vis)
+        if vis:
+            ax.set(
+                xlim=(middle[0] - exp_radius, middle[0] + exp_radius),
+                ylim=(middle[1] - exp_radius, middle[1] + exp_radius),
+                zlim=(middle[2] - exp_radius, middle[2] + exp_radius),
+            )
+        canvas.draw_idle()
+    ttk.Checkbutton(top_ctrl, text='Hướng TCP (RPY)', variable=show_ori_var, command=_toggle_ori_arrows).pack(side='left', padx=4)
+    ax.set(xlabel='X (mm)',ylabel='Y (mm)',zlabel='Z (mm)')
     init_xlim = (middle[0]-radius,middle[0]+radius)
     init_ylim = (middle[1]-radius,middle[1]+radius)
     init_zlim = (middle[2]-radius,middle[2]+radius)
     ax.set(xlim=init_xlim,ylim=init_ylim,zlim=init_zlim)
-    ax.set_box_aspect((1,1,1)); ax.legend()
+    ax.set_box_aspect((1,1,1)); ax.legend(fontsize=8)
     fig.suptitle('MÔ PHỎNG / OFFLINE · Đường quỹ đạo TCP 3D kế hoạch')
     canvas = FigureCanvasTkAgg(fig,master=win); canvas.get_tk_widget().pack(fill='both',expand=True)
     toolbar = NavigationToolbar2Tk(canvas,win)
@@ -539,7 +828,11 @@ def show_simulation(root, points, on_complete=None):
     robot_line, = ax.plot([], [], [], "o-", color="#2563eb", linewidth=3, label="Robot mô phỏng")
     trail_line, = ax.plot([], [], [], ".-", color="#ea580c", linewidth=2, markersize=3, label="Đường TCP đã mô phỏng")
     tcp_marker, = ax.plot([], [], [], "o", color="#dc2626", markersize=6)
-    ax.legend(loc="upper left", fontsize=9)
+    tcp_x_line, = ax.plot([], [], [], "-", color="#ef4444", linewidth=2.0, label="Trục TCP X (Đỏ)")
+    tcp_y_line, = ax.plot([], [], [], "-", color="#22c55e", linewidth=2.0, label="Trục TCP Y (Xanh lá)")
+    tcp_z_line, = ax.plot([], [], [], "-", color="#2563eb", linewidth=2.2, label="Trục TCP Z (Mũi công cụ)")
+    show_ori_sim_var = tk.BooleanVar(master=win, value=True)
+    ax.legend(loc="upper left", fontsize=8)
     canvas = FigureCanvasTkAgg(fig, master=win)
     canvas.get_tk_widget().pack(fill="both", expand=True)
     _cids_sim = []
@@ -571,20 +864,35 @@ def show_simulation(root, points, on_complete=None):
     _tick_id = None
     _closing = False
     import time
-    fast_cache = FastBlitAxisCache(ax, canvas, [robot_line, trail_line, tcp_marker])
+    fast_cache = FastBlitAxisCache(ax, canvas, [robot_line, trail_line, tcp_marker, tcp_x_line, tcp_y_line, tcp_z_line])
+    win.fast_cache = fast_cache
     scrubber = FastCursorScrubber(tcp_marker, trail_line, sample_indexes, tcp_path)
     def draw(*_):
         if _closing:
             return
         index = min(len(t) - 1, max(0, round(slider_value.get())))
-        frames = fk_all(np.radians(q[index]))[:, :3, 3]
+        T_all = fk_all(np.radians(q[index]))
+        frames = T_all[:, :3, 3]
         robot_line.set_data_3d(frames[:, 0], frames[:, 1], frames[:, 2])
         scrubber.scrub_to(index, frames[-1])
+        if show_ori_sim_var.get():
+            p6 = frames[-1]
+            R6 = T_all[-1, :3, :3]
+            l_tri = 80.0
+            for _ax_ln, _col_i in ((tcp_x_line, 0), (tcp_y_line, 1), (tcp_z_line, 2)):
+                _ax_ln.set_visible(True)
+                _end = p6 + l_tri * R6[:, _col_i]
+                _ax_ln.set_data_3d([p6[0], _end[0]], [p6[1], _end[1]], [p6[2], _end[2]])
+        else:
+            for _ax_ln in (tcp_x_line, tcp_y_line, tcp_z_line):
+                _ax_ln.set_visible(False)
+                _ax_ln.set_data_3d([], [], [])
         status.configure(
             text=f"MÔ PHỎNG NGOẠI TUYẾN · t={t[index]:.2f}/{t[-1]:.2f} s · chưa gửi lệnh tới STM32"
         )
         if not fast_cache.render_frame():
             canvas.draw_idle()
+    ttk.Checkbutton(top_ctrl, text="Hướng TCP (RPY)", variable=show_ori_sim_var, command=draw).pack(side="left", padx=4)
     slider.configure(command=draw)
     def tick():
         nonlocal _tick_id
@@ -693,35 +1001,46 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     win.geometry("1150x740+20+20")
     top_ctrl = ttk.Frame(win, padding=4)
     top_ctrl.pack(fill="x")
+    top_ctrl_row1 = ttk.Frame(top_ctrl)
+    top_ctrl_row1.pack(fill="x", pady=(0, 2))
+    top_ctrl_row2 = ttk.Frame(top_ctrl)
+    top_ctrl_row2.pack(fill="x")
+    win.top_ctrl = top_ctrl
+    win.top_ctrl_row1 = top_ctrl_row1
+    win.top_ctrl_row2 = top_ctrl_row2
     show_calc = tk.BooleanVar(value=True)
     show_stm = tk.BooleanVar(value=True)
     show_enc = tk.BooleanVar(value=True)
     show_tcp = tk.BooleanVar(value=True)
     def _on_toggle_visibility():
         update_view()
-    ttk.Checkbutton(top_ctrl, text="[■ Xanh dương] Robot Tính toán", variable=show_calc, command=_on_toggle_visibility).pack(side="left", padx=5)
-    ttk.Checkbutton(top_ctrl, text="[■ Xanh lá] Robot Xung STM32", variable=show_stm, command=_on_toggle_visibility).pack(side="left", padx=5)
-    ttk.Checkbutton(top_ctrl, text="[■ Cam] Robot Encoder", variable=show_enc, command=_on_toggle_visibility).pack(side="left", padx=5)
-    ttk.Checkbutton(top_ctrl, text="Đường quỹ đạo TCP", variable=show_tcp, command=_on_toggle_visibility).pack(side="left", padx=5)
+    ttk.Checkbutton(top_ctrl_row1, text="[■ Xanh dương] Tính toán", variable=show_calc, command=_on_toggle_visibility).pack(side="left", padx=3)
+    ttk.Checkbutton(top_ctrl_row1, text="[■ Xanh lá] STM32", variable=show_stm, command=_on_toggle_visibility).pack(side="left", padx=3)
+    ttk.Checkbutton(top_ctrl_row1, text="[■ Cam] Encoder", variable=show_enc, command=_on_toggle_visibility).pack(side="left", padx=3)
+    ttk.Checkbutton(top_ctrl_row1, text="Quỹ đạo TCP", variable=show_tcp, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_envelope = tk.BooleanVar(value=False)
-    ttk.Checkbutton(top_ctrl, text="Vùng bao không gian", variable=show_envelope, command=_on_toggle_visibility).pack(side="left", padx=5)
+    ttk.Checkbutton(top_ctrl_row2, text="Vùng bao", variable=show_envelope, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_ghost = tk.BooleanVar(value=False)
-    ttk.Checkbutton(top_ctrl, text="Bóng mờ quỹ đạo (Ghost)", variable=show_ghost, command=_on_toggle_visibility).pack(side="left", padx=5)
+    ttk.Checkbutton(top_ctrl_row2, text="Ghost", variable=show_ghost, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_velocity = tk.BooleanVar(value=False)
     show_vel_gradient = tk.BooleanVar(value=True)
-    ttk.Checkbutton(top_ctrl, text="Vector vận tốc TCP", variable=show_velocity, command=_on_toggle_visibility).pack(side="left", padx=5)
+    ttk.Checkbutton(top_ctrl_row2, text="Vector vận tốc TCP", variable=show_velocity, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_ellipsoid = tk.BooleanVar(value=False)
-    ttk.Checkbutton(top_ctrl, text="Elip linh hoạt (Manipulability)", variable=show_ellipsoid, command=_on_toggle_visibility).pack(side="left", padx=5)
+    ttk.Checkbutton(top_ctrl_row2, text="Elip linh hoạt", variable=show_ellipsoid, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_curvature = tk.BooleanVar(value=False)
-    ttk.Checkbutton(top_ctrl, text="Độ cong quỹ đạo (Curvature Heatmap)", variable=show_curvature, command=_on_toggle_visibility).pack(side="left", padx=5)
+    ttk.Checkbutton(top_ctrl_row2, text="Độ cong (Heatmap)", variable=show_curvature, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_error_hud = tk.BooleanVar(value=True)
-    ttk.Checkbutton(top_ctrl, text="Bảng sai lệch Euclid (HUD)", variable=show_error_hud, command=_on_toggle_visibility).pack(side="left", padx=5)
+    ttk.Checkbutton(top_ctrl_row2, text="Bảng sai lệch (HUD)", variable=show_error_hud, command=_on_toggle_visibility).pack(side="left", padx=3)
+    show_tcp_frame = tk.BooleanVar(value=False)
+    ttk.Checkbutton(top_ctrl_row2, text="Tam diện TCP", variable=show_tcp_frame, command=_on_toggle_visibility).pack(side="left", padx=3)
+    robot3d_mode_badge_var = tk.StringVar(master=win, value="")
+    ttk.Label(top_ctrl_row2, textvariable=robot3d_mode_badge_var, foreground="#0f766e").pack(side="left", padx=6)
     _ellip_t_arr = np.linspace(0.0, 2.0 * 3.141592653589793, 36)
     _ellip_cos_t = np.cos(_ellip_t_arr)
     _ellip_sin_t = np.sin(_ellip_t_arr)
     _ellip_nan_pt = np.full((1, 3), np.nan)
-    view_ctrl = ttk.LabelFrame(top_ctrl, text="Góc nhìn MATLAB", padding=2)
-    view_ctrl.pack(side="left", padx=6)
+    view_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Góc nhìn MATLAB", padding=2)
+    view_ctrl.pack(side="left", padx=4)
     def set_preset_view(elev, azim):
         ax.view_init(elev=elev, azim=azim)
         canvas.draw_idle()
@@ -729,11 +1048,11 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         ax.set(xlim=(-1100, 1100), ylim=(-1100, 1100), zlim=(-500, 1500))
         ax.set_autoscale_on(False)
         set_preset_view(25, -60)
-    ttk.Button(view_ctrl, text="3D ISO", width=7, command=lambda: set_preset_view(25, -60)).pack(side="left", padx=2)
-    ttk.Button(view_ctrl, text="Top (XY)", width=8, command=lambda: set_preset_view(90, -90)).pack(side="left", padx=2)
-    ttk.Button(view_ctrl, text="Front (XZ)", width=9, command=lambda: set_preset_view(0, -90)).pack(side="left", padx=2)
-    ttk.Button(view_ctrl, text="Side (YZ)", width=8, command=lambda: set_preset_view(0, 0)).pack(side="left", padx=2)
-    ttk.Button(view_ctrl, text="Reset View", width=10, command=reset_view).pack(side="left", padx=2)
+    ttk.Button(view_ctrl, text="3D ISO", width=6, command=lambda: set_preset_view(25, -60)).pack(side="left", padx=1)
+    ttk.Button(view_ctrl, text="Top (XY)", width=7, command=lambda: set_preset_view(90, -90)).pack(side="left", padx=1)
+    ttk.Button(view_ctrl, text="Front (XZ)", width=8, command=lambda: set_preset_view(0, -90)).pack(side="left", padx=1)
+    ttk.Button(view_ctrl, text="Side (YZ)", width=7, command=lambda: set_preset_view(0, 0)).pack(side="left", padx=1)
+    ttk.Button(view_ctrl, text="Reset View", width=9, command=reset_view).pack(side="left", padx=1)
     def on_clear_trails():
         for tag in ("calc", "stm", "enc"):
             _saved_trails[tag].clear()
@@ -755,7 +1074,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         nonlocal _last_hud_key_win
         _last_hud_key_win = None
         canvas.draw_idle()
-    ttk.Button(top_ctrl, text="Xóa vết TCP", command=on_clear_trails).pack(side="left", padx=5)
+    ttk.Button(top_ctrl_row1, text="Xóa vết TCP", command=on_clear_trails).pack(side="left", padx=4)
     try:
         win.bind("<Key-1>", lambda e: set_preset_view(25, -60))
         win.bind("<Key-2>", lambda e: set_preset_view(90, -90))
@@ -809,6 +1128,11 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         ax.add_collection3d(curvature_collection)
     curvature_collection.set_visible(False)
     envelope_artist, = ax.plot([], [], [], ":", lw=1.2, color="#64748b", alpha=0.7, label="Vùng bao không gian")
+    tcp_frame_x, = ax.plot([], [], [], "-", lw=2.0, color="#ef4444", label="Trục TCP X (Đỏ)")
+    tcp_frame_y, = ax.plot([], [], [], "-", lw=2.0, color="#22c55e", label="Trục TCP Y (Xanh lá)")
+    tcp_frame_z, = ax.plot([], [], [], "-", lw=2.2, color="#2563eb", label="Trục TCP Z (Mũi công cụ)")
+    for _tf_art in (tcp_frame_x, tcp_frame_y, tcp_frame_z):
+        _tf_art.set_visible(False)
     hud_artist = ax.text2D(
         0.98, 0.96, "",
         transform=ax.transAxes,
@@ -896,7 +1220,9 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         if len(t_arr) >= n_new:
             return t_arr[-n_new:].tolist()
         return None
-    def update_view(q_calc=None, q_stm=None, q_enc=None, trails=None, trail_times=None):
+    def update_view(q_calc=None, q_stm=None, q_enc=None, trails=None, trail_times=None, motion_mode=None):
+        if motion_mode is not None:
+            set_robot3d_motion_mode_info(motion_mode)
         if _closing:
             return
         try:
@@ -1148,6 +1474,29 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                 _last_hud_key_win = None
                 hud_artist.set_text("")
                 hud_artist.set_visible(False)
+        if show_tcp_frame.get():
+            q_ori_src = (
+                eff_calc if (show_calc.get() and eff_calc is not None and len(eff_calc) >= 6)
+                else (eff_stm if (show_stm.get() and eff_stm is not None and len(eff_stm) >= 6)
+                      else (eff_enc if (show_enc.get() and eff_enc is not None and len(eff_enc) >= 6) else None))
+            )
+            if q_ori_src is not None and len(q_ori_src) >= 6:
+                T_tcp_6 = fk_all(np.radians(np.asarray(q_ori_src[:6], dtype=np.float64)))[-1]
+                p_tcp_6 = T_tcp_6[:3, 3]
+                R_tcp_6 = T_tcp_6[:3, :3]
+                l_tf = float(getattr(win, "tcp_frame_length", 90.0))
+                for _tf_art, _ci in ((tcp_frame_x, 0), (tcp_frame_y, 1), (tcp_frame_z, 2)):
+                    _tf_art.set_visible(True)
+                    _end = p_tcp_6 + l_tf * R_tcp_6[:, _ci]
+                    _tf_art.set_data_3d([p_tcp_6[0], _end[0]], [p_tcp_6[1], _end[1]], [p_tcp_6[2], _end[2]])
+            else:
+                for _tf_art in (tcp_frame_x, tcp_frame_y, tcp_frame_z):
+                    _tf_art.set_visible(False)
+                    _tf_art.set_data_3d([], [], [])
+        else:
+            for _tf_art in (tcp_frame_x, tcp_frame_y, tcp_frame_z):
+                _tf_art.set_visible(False)
+                _tf_art.set_data_3d([], [], [])
         if ax.elev != saved_cam[0] or ax.azim != saved_cam[1]:
             ax.view_init(elev=saved_cam[0], azim=saved_cam[1])
         if ax.get_xlim3d() != saved_cam[2]:
@@ -1202,6 +1551,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                             bool(show_ellipsoid.get()),
                             bool(show_curvature.get()),
                             bool(show_error_hud.get()),
+                            bool(show_tcp_frame.get()),
                         ),
                     )
                     if sig != _last_telemetry_sig:
@@ -1232,7 +1582,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         _last_angles.clear()
         try:
             curvature_collection.set_segments([])
-            for _art in (robot_calc, robot_stm, robot_enc, trail_calc, trail_stm, trail_enc, ghost_calc, ghost_stm, ghost_enc, vel_calc, vel_stm, vel_enc, ellipsoid_artist):
+            for _art in (robot_calc, robot_stm, robot_enc, trail_calc, trail_stm, trail_enc, ghost_calc, ghost_stm, ghost_enc, vel_calc, vel_stm, vel_enc, ellipsoid_artist, tcp_frame_x, tcp_frame_y, tcp_frame_z):
                 _art.set_data_3d([], [], [])
         except Exception:
             pass
@@ -1491,6 +1841,8 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
             "enc": bool(show_enc.get()),
         }
     win.ax = ax
+    win.fig = fig
+    win.canvas = canvas
     win.robot_artists = {"calc": robot_calc, "stm": robot_stm, "enc": robot_enc}
     win.trail_artists = {"calc": trail_calc, "stm": trail_stm, "enc": trail_enc}
     win.update_view = update_view
@@ -1567,6 +1919,46 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     win.set_show_error_hud = lambda val: (show_error_hud.set(bool(val)), update_view())
     win.get_show_error_hud = lambda: show_error_hud.get()
     win.get_hud_errors = _compute_hud_errors
+    win.tcp_frame_length = 90.0
+    def set_show_tcp_frame(enable=True, axis_length_mm=90.0):
+        win.tcp_frame_length = max(10.0, float(axis_length_mm))
+        show_tcp_frame.set(bool(enable))
+        update_view()
+    def get_tcp_orientation(robot_type="calc"):
+        key = str(robot_type).lower()
+        tag = "calc" if key in ("calc", "ly_thuyet", "theory", "1") else ("stm" if key in ("stm", "xung_stm32", "pulse", "2") else "enc")
+        q_val = _last_angles.get(tag)
+        if q_val is None or len(q_val) < 6:
+            q_val = (0.0, 90.0, 0.0, 0.0, -90.0, 0.0)
+        R = fk_all(np.radians(np.asarray(q_val[:6], dtype=np.float64)))[-1, :3, :3]
+        cy = math.hypot(float(R[0, 0]), float(R[1, 0]))
+        if cy < 1e-6:
+            pitch = math.copysign(math.pi * 0.5, -float(R[2, 0]))
+            yaw = 0.0
+            roll = math.atan2(-float(R[1, 2]), float(R[1, 1]))
+        else:
+            pitch = math.atan2(-float(R[2, 0]), cy)
+            roll = math.atan2(float(R[2, 1]), float(R[2, 2]))
+            yaw = math.atan2(float(R[1, 0]), float(R[0, 0]))
+        return {"rot_matrix": R.copy(), "roll_deg": math.degrees(roll), "pitch_deg": math.degrees(pitch), "yaw_deg": math.degrees(yaw)}
+    def get_tcp_pose(robot_type="calc"):
+        pos = get_tcp_positions()
+        key = str(robot_type).lower()
+        tag = "calc" if key in ("calc", "ly_thuyet", "theory", "1") else ("stm" if key in ("stm", "xung_stm32", "pulse", "2") else "enc")
+        p = pos[tag]
+        ori = get_tcp_orientation(tag)
+        return {"x_mm": float(p[0]), "y_mm": float(p[1]), "z_mm": float(p[2]), "roll_deg": float(ori["roll_deg"]), "pitch_deg": float(ori["pitch_deg"]), "yaw_deg": float(ori["yaw_deg"])}
+    def set_robot3d_motion_mode_info(info=None):
+        from .plot_data import format_motion_mode_badge
+        txt = format_motion_mode_badge(info)
+        if txt:
+            robot3d_mode_badge_var.set(txt)
+        return txt
+    win.set_motion_mode_info = set_robot3d_motion_mode_info
+    win.set_show_tcp_frame = set_show_tcp_frame
+    win.get_show_tcp_frame = lambda: (bool(show_tcp_frame.get()), float(win.tcp_frame_length))
+    win.get_tcp_orientation = get_tcp_orientation
+    win.get_tcp_pose = get_tcp_pose
     return win
 def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None):
     from .plot_data import DoThiKhop, lttb_downsampling
@@ -1586,8 +1978,15 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     win.geometry("1100x780+40+40")
     top_ctrl = ttk.Frame(win, padding=4)
     top_ctrl.pack(fill="x")
+    top_ctrl_row1 = ttk.Frame(top_ctrl)
+    top_ctrl_row1.pack(fill="x", pady=(0, 2))
+    top_ctrl_row2 = ttk.Frame(top_ctrl)
+    top_ctrl_row2.pack(fill="x")
+    win.top_ctrl = top_ctrl
+    win.top_ctrl_row1 = top_ctrl_row1
+    win.top_ctrl_row2 = top_ctrl_row2
     dothi = DoThiKhop(che_do=mode_key, master=win)
-    mode_ctrl = ttk.LabelFrame(top_ctrl, text="Đại lượng hiển thị", padding=2)
+    mode_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Đại lượng hiển thị", padding=2)
     mode_ctrl.pack(side="left", padx=4)
     mode_var = tk.StringVar(value=mode_key)
     def on_change_mode():
@@ -1597,7 +1996,7 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     ttk.Radiobutton(mode_ctrl, text="Vị trí (°)", variable=mode_var, value="vi_tri", command=on_change_mode).pack(side="left", padx=2)
     ttk.Radiobutton(mode_ctrl, text="Vận tốc (°/s)", variable=mode_var, value="van_toc", command=on_change_mode).pack(side="left", padx=2)
     ttk.Radiobutton(mode_ctrl, text="Gia tốc (°/s²)", variable=mode_var, value="gia_toc", command=on_change_mode).pack(side="left", padx=2)
-    line_ctrl = ttk.LabelFrame(top_ctrl, text="Ẩn/Hiện đường tín hiệu", padding=2)
+    line_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Ẩn/Hiện đường tín hiệu", padding=2)
     line_ctrl.pack(side="left", padx=4)
     v_calc = tk.BooleanVar(value=True)
     v_stm = tk.BooleanVar(value=True)
@@ -1605,12 +2004,12 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     def on_toggle_line(tag, var):
         dothi.set_line_visibility(tag, var.get())
     ttk.Checkbutton(line_ctrl, text="[■ Xanh dương] Lý thuyết", variable=v_calc,
-                    command=lambda: on_toggle_line("calc", v_calc)).pack(side="left", padx=4)
+                    command=lambda: on_toggle_line("calc", v_calc)).pack(side="left", padx=3)
     ttk.Checkbutton(line_ctrl, text="[■ Xanh lá] STM32", variable=v_stm,
-                    command=lambda: on_toggle_line("stm", v_stm)).pack(side="left", padx=4)
+                    command=lambda: on_toggle_line("stm", v_stm)).pack(side="left", padx=3)
     ttk.Checkbutton(line_ctrl, text="[■ Cam] Encoder", variable=v_enc,
-                    command=lambda: on_toggle_line("enc", v_enc)).pack(side="left", padx=4)
-    joint_ctrl = ttk.LabelFrame(top_ctrl, text="Xem riêng khớp / Lưới 6 khớp", padding=2)
+                    command=lambda: on_toggle_line("enc", v_enc)).pack(side="left", padx=3)
+    joint_ctrl = ttk.LabelFrame(top_ctrl_row2, text="Xem riêng khớp / Lưới 6 khớp", padding=2)
     joint_ctrl.pack(side="left", padx=4)
     joint_vars = [tk.BooleanVar(value=True) for _ in range(6)]
     sel_joint_var = tk.StringVar(value="all")
@@ -1622,10 +2021,10 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     ttk.Button(joint_ctrl, text="Tất cả 6 khớp", command=lambda: _apply_joint_select("all")).pack(side="left", padx=2)
     ttk.Button(joint_ctrl, text="Gộp 6 khớp", command=lambda: _apply_joint_select("combined")).pack(side="left", padx=2)
     for j in range(6):
-        ttk.Button(joint_ctrl, text=f"Khớp {j+1}", command=lambda idx=j: _apply_joint_select(idx)).pack(side="left", padx=1)
+        ttk.Button(joint_ctrl, text=f"K{j+1}", width=3, command=lambda idx=j: _apply_joint_select(idx)).pack(side="left", padx=1)
         def make_cb(idx, var):
             return lambda: dothi.set_subplot_visibility(idx, var.get())
-        ttk.Checkbutton(joint_ctrl, text=f"K{j+1}", variable=joint_vars[j],
+        ttk.Checkbutton(joint_ctrl, text=f"Hiện {j+1}", variable=joint_vars[j],
                         command=make_cb(j, joint_vars[j])).pack(side="left", padx=1)
     if initial_joint is not None:
         _apply_joint_select(initial_joint)
@@ -1638,26 +2037,42 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
             t_lim = getattr(dothi, "t_end_limit", None)
             sub_w.dothi.set_data(*dothi._last_data, t_stm=t_s, t_enc=t_e, t_end=t_lim)
         return sub_w
-    ttk.Button(top_ctrl, text="+ Mở riêng khớp", command=_open_detached_single_joint).pack(side="left", padx=3)
-    ttk.Button(top_ctrl, text="Reset View", command=dothi.reset_time_window).pack(side="left", padx=4)
+    ttk.Button(top_ctrl_row1, text="+ Mở riêng khớp", command=_open_detached_single_joint).pack(side="left", padx=3)
+    ttk.Button(top_ctrl_row1, text="Reset View", command=dothi.reset_time_window).pack(side="left", padx=3)
     nav_ctrl_joint = ttk.Frame(win, padding=(6, 2))
     nav_ctrl_joint.pack(fill="x", before=dothi.canvas.get_tk_widget() if dothi.canvas is not None else None)
     attach_unified_view_controls(
-        win, dothi.fig, dothi.axes, dothi.canvas, is_3d=False, reset_cb=dothi.reset_time_window, parent_frame=nav_ctrl_joint
+        win, dothi.fig, dothi.axes, dothi.canvas, is_3d=False, reset_cb=dothi.reset_time_window,
+        parent_frame=nav_ctrl_joint, legend_cb=dothi.set_legend_visible
     )
     try:
         win.bind("<r>", lambda e: dothi.reset_time_window())
         win.bind("<R>", lambda e: dothi.reset_time_window())
     except Exception:
         pass
+    mode_badge_var = tk.StringVar(master=win, value="")
+    ttk.Label(top_ctrl_row1, textvariable=mode_badge_var, foreground="#0f766e").pack(side="left", padx=6)
+    def set_motion_mode_info(info=None):
+        txt = dothi.set_motion_mode_info(info) if info is not None else dothi.set_motion_mode_info(None)
+        if txt:
+            mode_badge_var.set(txt)
+        return txt
     _poll_id = None
     _closing = False
     _last_joint_sig = None
     def _res_content_sig(res_tuple, t_len, t_last):
         parts = [t_len, round(float(t_last), 6)]
-        for item in res_tuple[1:7]:
+        if isinstance(res_tuple, dict):
+            seq = [res_tuple.get(k) for k in ("q_calc", "q_stm", "q_enc", "q_raw", "t_stm", "t_enc", "t_end", "motion_mode")]
+        else:
+            seq = res_tuple[1:7]
+        for item in seq:
             if item is None:
                 parts.append(None)
+            elif isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                parts.append(tuple(sorted((str(k), str(v)) for k, v in item.items())))
             elif isinstance(item, (int, float)):
                 parts.append(round(float(item), 6))
             elif not hasattr(item, "__len__") or len(item) == 0:
@@ -1680,7 +2095,7 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
             try:
                 res = get_data_cb()
                 if res is not None:
-                    t = res[0]
+                    t = res.get("times") if isinstance(res, dict) else res[0]
                     t_len = len(t) if hasattr(t, '__len__') else 0
                     try:
                         t_tail = t[-1]
@@ -1691,6 +2106,8 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
                     if sig != _last_joint_sig:
                         _last_joint_sig = sig
                         transfer_decimated_telemetry_to_joint(dothi, res)
+                        if isinstance(res, dict) and res.get("motion_mode") is not None:
+                            set_motion_mode_info(res.get("motion_mode"))
             except Exception:
                 pass
         try:
@@ -1740,6 +2157,7 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     win.get_single_line_visible = dothi.get_single_line_visible
     win.set_selected_joint = dothi.set_selected_joint
     win.set_joint_filter = dothi.set_selected_joint
+    win.set_motion_mode_info = set_motion_mode_info
     win.open_single_joint_window = lambda idx=0: (dothi.set_selected_joint(idx), _open_detached_single_joint())[1]
     win.downsample_signal = lambda t, y, max_pts=1000: lttb_downsampling(t, y, n_bins=max_pts)
     return win
@@ -1750,8 +2168,15 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
     win.geometry("1100x820+50+50")
     top_ctrl = ttk.Frame(win, padding=4)
     top_ctrl.pack(fill="x")
+    top_ctrl_row1 = ttk.Frame(top_ctrl)
+    top_ctrl_row1.pack(fill="x", pady=(0, 2))
+    top_ctrl_row2 = ttk.Frame(top_ctrl)
+    top_ctrl_row2.pack(fill="x")
+    win.top_ctrl = top_ctrl
+    win.top_ctrl_row1 = top_ctrl_row1
+    win.top_ctrl_row2 = top_ctrl_row2
     dothi = DoThiDescartes(master=win)
-    line_ctrl = ttk.LabelFrame(top_ctrl, text="Ẩn/Hiện đường tín hiệu (4 đường)", padding=2)
+    line_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Ẩn/Hiện đường tín hiệu (4 đường)", padding=2)
     line_ctrl.pack(side="left", padx=4)
     vars_comp = {
         "x": tk.BooleanVar(value=True),
@@ -1766,7 +2191,7 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
             return lambda: dothi.set_line_visibility(key, var.get())
         ttk.Checkbutton(line_ctrl, text=labels_comp[k], variable=vars_comp[k],
                         command=make_line_cb(k, vars_comp[k])).pack(side="left", padx=4)
-    table_ctrl = ttk.LabelFrame(top_ctrl, text="Ẩn/Hiện bảng thành phần", padding=2)
+    table_ctrl = ttk.LabelFrame(top_ctrl_row2, text="Ẩn/Hiện bảng thành phần", padding=2)
     table_ctrl.pack(side="left", padx=4)
     tbl_vars = {"vi_tri": tk.BooleanVar(value=True), "van_toc": tk.BooleanVar(value=True), "gia_toc": tk.BooleanVar(value=True)}
     tbl_names = {"vi_tri": "Vị trí", "van_toc": "Vận tốc", "gia_toc": "Gia tốc"}
@@ -1779,19 +2204,42 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
         "van_toc": "van_toc", "vận tốc": "van_toc", "v_tcp": "van_toc",
         "gia_toc": "gia_toc", "gia tốc": "gia_toc", "a_tcp": "gia_toc",
         "vi_tri": "vi_tri", "vị trí": "vi_tri", "xyz": "vi_tri", "tcp": "vi_tri",
+        "rpy": "rpy", "roll_pitch_yaw": "rpy", "huong": "rpy",
     }
     mode_norm = mode_norm_map.get(str(mode or "vi_tri").strip().lower(), "vi_tri")
     win.active_mode = mode_norm
-    if mode_norm in ("van_toc", "gia_toc"):
+    space_ctrl = ttk.LabelFrame(top_ctrl_row2, text="Hệ tọa độ", padding=2)
+    space_ctrl.pack(side="left", padx=4)
+    space_var = tk.StringVar(master=win, value="rpy" if mode_norm == "rpy" else "xyz")
+    def _on_space_change():
+        sp = space_var.get()
+        dothi.set_display_space(sp)
+        if sp == "rpy":
+            win.title("ĐỒ THỊ HƯỚNG ĐẦU CÔNG TÁC TCP (ROLL / PITCH / YAW)")
+        else:
+            win.title("ĐỒ THỊ KHÔNG GIAN DESCARTES (TCP)")
+    ttk.Radiobutton(space_ctrl, text="XYZ (mm)", variable=space_var, value="xyz", command=_on_space_change).pack(side="left", padx=2)
+    ttk.Radiobutton(space_ctrl, text="RPY (độ)", variable=space_var, value="rpy", command=_on_space_change).pack(side="left", padx=2)
+    if mode_norm == "rpy":
+        _on_space_change()
+    elif mode_norm in ("van_toc", "gia_toc"):
         for t_key in ("vi_tri", "van_toc", "gia_toc"):
             is_act = (t_key == mode_norm)
             tbl_vars[t_key].set(is_act)
             dothi.set_subplot_visibility(t_key, is_act)
-    ttk.Button(top_ctrl, text="Reset View", command=dothi.reset_time_window).pack(side="left", padx=4)
+    ttk.Button(top_ctrl_row2, text="Reset View", command=dothi.reset_time_window).pack(side="left", padx=4)
+    cart_mode_badge_var = tk.StringVar(master=win, value="")
+    ttk.Label(top_ctrl_row2, textvariable=cart_mode_badge_var, foreground="#0f766e").pack(side="left", padx=6)
+    def set_cart_motion_mode_info(info=None):
+        txt = dothi.set_motion_mode_info(info) if info is not None else dothi.set_motion_mode_info(None)
+        if txt:
+            cart_mode_badge_var.set(txt)
+        return txt
     nav_ctrl_joint = ttk.Frame(win, padding=(6, 2))
     nav_ctrl_joint.pack(fill="x", before=dothi.canvas.get_tk_widget() if dothi.canvas is not None else None)
     attach_unified_view_controls(
-        win, dothi.fig, dothi.axes, dothi.canvas, is_3d=False, reset_cb=dothi.reset_time_window, parent_frame=nav_ctrl_joint
+        win, dothi.fig, dothi.axes, dothi.canvas, is_3d=False, reset_cb=dothi.reset_time_window,
+        parent_frame=nav_ctrl_joint, legend_cb=dothi.set_legend_visible
     )
     try:
         win.bind("<r>", lambda e: dothi.reset_time_window())
@@ -1801,19 +2249,51 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
     _poll_id = None
     _closing = False
     _last_cart_sig = None
-    def _cart_content_sig(res_tuple, t_len, t_last):
-        parts = [t_len, round(float(t_last), 6)]
-        for item in res_tuple[1:8]:
-            if item is None:
-                parts.append(None)
-            elif isinstance(item, (int, float)):
-                parts.append(round(float(item), 6))
-            elif not hasattr(item, "__len__") or len(item) == 0:
-                parts.append(None)
-            else:
-                arr = np.asarray(item, dtype=np.float64)
-                r = np.ravel(arr)
-                parts.append((arr.shape, round(float(r[0]), 4), round(float(r[len(r) >> 1]), 4), round(float(r[-1]), 4), round(float(np.sum(r)), 3)))
+    _CART_SIG_KEYS = (
+        "t_plan", "times", "xyz_plan", "xyz_calc", "calc_xyz", "xyz_points",
+        "t_stm", "stm_times", "xyz_stm", "stm_xyz",
+        "t_enc", "enc_times", "xyz_enc", "enc_xyz",
+        "rpy_plan", "rpy_calc", "rpy_stm", "rpy_enc",
+        "q_plan", "q_calc", "q_stm", "q_enc", "t_end", "preserve_view",
+    )
+    def _sig_val(item):
+        if item is None:
+            return None
+        if isinstance(item, bool):
+            return item
+        if isinstance(item, (int, float)):
+            fv = float(item)
+            return round(fv, 6) if math.isfinite(fv) else "nan"
+        if not hasattr(item, "__len__") or len(item) == 0:
+            return None
+        arr = np.asarray(item, dtype=np.float64)
+        r = np.ravel(arr)
+        v0 = round(float(r[0]), 4) if math.isfinite(float(r[0])) else "nan"
+        vm = round(float(r[len(r) >> 1]), 4) if math.isfinite(float(r[len(r) >> 1])) else "nan"
+        vl = round(float(r[-1]), 4) if math.isfinite(float(r[-1])) else "nan"
+        vs_raw = float(np.nansum(r))
+        vs = round(vs_raw, 3) if math.isfinite(vs_raw) else "nan"
+        n_fin = int(np.count_nonzero(np.isfinite(r)))
+        return (arr.shape, n_fin, v0, vm, vl, vs)
+    def _extract_cart_times(payload):
+        if isinstance(payload, dict):
+            for k in ("times", "t_plan", "t_calc", "calc_times", "t_stm", "stm_times", "t_enc", "enc_times"):
+                v = payload.get(k)
+                if v is not None:
+                    return v
+            return None
+        if isinstance(payload, (tuple, list)) and len(payload) > 0:
+            return payload[0]
+        return None
+    def _cart_content_sig(res_payload, t_len, t_last):
+        parts = [t_len, round(float(t_last), 6) if math.isfinite(float(t_last)) else "nan"]
+        if isinstance(res_payload, dict):
+            for k in _CART_SIG_KEYS:
+                if k in res_payload:
+                    parts.append((k, _sig_val(res_payload.get(k))))
+        else:
+            for item in res_payload[1:8]:
+                parts.append(_sig_val(item))
         return tuple(parts)
     def poll():
         nonlocal _poll_id, _last_cart_sig
@@ -1828,7 +2308,7 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
             try:
                 res = get_data_cb()
                 if res is not None:
-                    t = res[0]
+                    t = _extract_cart_times(res)
                     t_len = len(t) if hasattr(t, '__len__') else 0
                     try:
                         t_tail = t[-1]
@@ -1839,6 +2319,8 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
                     if sig != _last_cart_sig:
                         _last_cart_sig = sig
                         transfer_decimated_telemetry_to_cartesian(dothi, res)
+                        if isinstance(res, dict) and res.get("motion_mode") is not None:
+                            set_cart_motion_mode_info(res.get("motion_mode"))
             except Exception:
                 pass
         try:
@@ -1886,6 +2368,7 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
     win.set_single_line_visibility = dothi.set_single_line_visibility
     win.set_single_line_visible = dothi.set_single_line_visibility
     win.get_single_line_visible = dothi.get_single_line_visible
+    win.set_motion_mode_info = set_cart_motion_mode_info
     win.downsample_signal = lambda t, y, max_pts=1000: lttb_downsampling(t, y, n_bins=max_pts)
     return win
 def downsample_signal(times, values, max_points=1000):
@@ -1915,7 +2398,7 @@ def open_cartesian_kinematics(root, points_or_t=None, q_or_xyz=None, *, mode="vi
             kin = planned_kinematics(arr, dt_or_t=points_or_t)
         else:
             kin = planned_kinematics(points_or_t, dt_or_t=dt_or_t)
-        win.dothi.set_data(kin["t"], kin["xyz_mm"])
+        win.dothi.set_data(kin["t"], kin["xyz_mm"], rpy_calc=kin.get("rpy_deg"))
         win.kinematics = kin
     return win
 def open_custom_graph(root, points_or_t=None, values=None, *, graph_type="joint", che_do="vi_tri", dt_or_t=None, get_data_cb=None):
@@ -1961,6 +2444,10 @@ def transfer_decimated_telemetry_to_joint(dothi, telemetry_data, *, preserve_vie
             kw["preserve_view"] = True
         if telemetry_data.get("t_end") is not None:
             kw["t_end"] = telemetry_data.get("t_end")
+        if telemetry_data.get("motion_mode") is not None:
+            kw["motion_mode"] = telemetry_data.get("motion_mode")
+        if telemetry_data.get("q_raw") is not None:
+            kw["q_raw"] = telemetry_data.get("q_raw")
         t_stm = telemetry_data.get("t_stm")
         t_enc = telemetry_data.get("t_enc")
         if t_stm is not None or t_enc is not None:
@@ -2016,15 +2503,45 @@ def transfer_decimated_telemetry_to_cartesian(dothi, telemetry_data, *, preserve
             kw["preserve_view"] = True
         if telemetry_data.get("t_end") is not None:
             kw["t_end"] = telemetry_data.get("t_end")
-        for opt_k in ("t_xyz", "xyz_calc", "calc_xyz", "stm_xyz", "xyz_stm", "enc_xyz", "xyz_enc", "stm_times", "t_stm", "enc_times", "t_enc", "calc_times", "t_calc"):
+        if telemetry_data.get("motion_mode") is not None:
+            kw["motion_mode"] = telemetry_data.get("motion_mode")
+        times_val = telemetry_data.get("times")
+        if times_val is None:
+            for t_k in ("t_plan", "t_calc", "calc_times", "t_stm", "stm_times", "t_enc", "enc_times"):
+                if telemetry_data.get(t_k) is not None:
+                    times_val = telemetry_data.get(t_k)
+                    break
+        for opt_k in ("t_xyz", "xyz_calc", "calc_xyz", "stm_xyz", "xyz_stm", "enc_xyz", "xyz_enc", "rpy_calc", "rpy_stm", "rpy_enc", "stm_times", "t_stm", "enc_times", "t_enc", "calc_times", "t_calc", "q_calc", "q_stm", "q_enc", "joint_angles"):
             if opt_k in telemetry_data and telemetry_data.get(opt_k) is not None:
                 kw[opt_k] = telemetry_data.get(opt_k)
             elif opt_k in ("xyz_calc", "calc_xyz") and opt_k in telemetry_data:
                 kw[opt_k] = telemetry_data.get(opt_k)
+        if "xyz_calc" not in kw and "calc_xyz" not in kw and "xyz_plan" in telemetry_data:
+            kw["xyz_calc"] = telemetry_data.get("xyz_plan")
+        if "calc_times" not in kw and "t_calc" not in kw and telemetry_data.get("t_plan") is not None:
+            kw["t_calc"] = telemetry_data.get("t_plan")
+        if "rpy_calc" not in kw and telemetry_data.get("rpy_plan") is not None:
+            kw["rpy_calc"] = telemetry_data.get("rpy_plan")
+        if "q_calc" not in kw and telemetry_data.get("q_plan") is not None:
+            kw["q_calc"] = telemetry_data.get("q_plan")
+        eff_qc = kw.get("q_calc") if kw.get("q_calc") is not None else kw.get("joint_angles")
+        eff_qs = kw.get("q_stm")
+        eff_qe = kw.get("q_enc")
+        if (kw.get("rpy_calc") is None and eff_qc is not None) or (kw.get("rpy_stm") is None and eff_qs is not None) or (kw.get("rpy_enc") is None and eff_qe is not None):
+            from .plot_data import extract_tcp_rpy_deg_from_joints
+            if kw.get("rpy_calc") is None and eff_qc is not None:
+                kw["rpy_calc"] = extract_tcp_rpy_deg_from_joints(eff_qc, unwrap=True)
+            if kw.get("rpy_stm") is None and eff_qs is not None:
+                kw["rpy_stm"] = extract_tcp_rpy_deg_from_joints(eff_qs, unwrap=True)
+            if kw.get("rpy_enc") is None and eff_qe is not None:
+                kw["rpy_enc"] = extract_tcp_rpy_deg_from_joints(eff_qe, unwrap=True)
         pts = telemetry_data.get("xyz_points")
-        if pts is None and "xyz_calc" in telemetry_data:
-            pts = telemetry_data.get("xyz_calc")
-        dothi.set_data(telemetry_data.get("times"), pts, **kw)
+        if pts is None:
+            for p_k in ("xyz_calc", "calc_xyz", "xyz_plan"):
+                if telemetry_data.get(p_k) is not None:
+                    pts = telemetry_data.get(p_k)
+                    break
+        dothi.set_data(times_val, pts, **kw)
 def slice_viewport_window(times, *signal_arrays, t_min=None, t_max=None):
     if times is None or len(times) == 0:
         return (times,) + signal_arrays

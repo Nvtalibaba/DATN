@@ -61,6 +61,53 @@ class _LazyCm:
         globals()['_cm_module'] = _cm
         return getattr(_cm, item)
 _cm_module = _LazyCm()
+def format_motion_mode_badge(mode_info):
+    if mode_info is None:
+        return ""
+    if isinstance(mode_info, str):
+        txt = mode_info.strip()
+        return txt if (not txt or txt.startswith("Chế độ:")) else f"Chế độ: {txt}"
+    if isinstance(mode_info, dict):
+        lbl = mode_info.get("label")
+        if lbl:
+            return str(lbl).strip()
+        parts = []
+        mode = str(mode_info.get("mode") or mode_info.get("control_mode") or "").strip()
+        if mode:
+            parts.append(mode)
+        shaper = str(mode_info.get("shaper") or "").strip()
+        if shaper:
+            parts.append(shaper)
+        planner = str(mode_info.get("planner") or "").strip()
+        if planner:
+            parts.append(planner)
+        core = " + ".join(parts)
+        ppr = mode_info.get("ppr")
+        slot_us = mode_info.get("slot_us")
+        tail = []
+        if ppr:
+            tail.append(f"{int(ppr)} PPR")
+        if slot_us:
+            tail.append(f"{float(slot_us):g} µs/slot")
+        if core and tail:
+            return f"Chế độ: {core} ({', '.join(tail)})"
+        if core:
+            return f"Chế độ: {core}"
+        if tail:
+            return f"Chế độ: {', '.join(tail)}"
+    return ""
+def _apply_figure_mode_badge(plot_obj, mode_info):
+    if mode_info is None:
+        return getattr(plot_obj, "_mode_badge_text", "")
+    plot_obj.motion_mode_info = mode_info
+    txt = format_motion_mode_badge(mode_info)
+    plot_obj._mode_badge_text = txt
+    art = getattr(plot_obj, "_mode_badge_artist", None)
+    if art is not None and art.get_text() != txt:
+        art.set_text(txt)
+        if getattr(plot_obj, "canvas", None) is not None:
+            plot_obj.canvas.draw_idle()
+    return txt
 class _LazyPyplot:
     def __getattr__(self, item):
         import matplotlib.pyplot as _plt
@@ -75,6 +122,113 @@ def fk_all_joints_batch(q_batch_rad, out=None):
     from .dh_thuan import fk_all_joints_batch as _fkb
     globals()["fk_all_joints_batch"] = _fkb
     return _fkb(q_batch_rad, out=out)
+def fk_batch(q_batch_rad, return_full=False, out=None, workspace=None):
+    from .dh_thuan import fk_batch as _fkb_full
+    globals()["fk_batch"] = _fkb_full
+    return _fkb_full(q_batch_rad, return_full=return_full, out=out, workspace=workspace)
+def _R_batch_to_unwrapped_rpy_deg(R_batch):
+    """Trich xuat chuoi goc (Roll, Pitch, Yaw) (do) lien tuc khong nhay +-360 deg tai +-180 deg tu (N, 3, 3) SO(3)."""
+    R = np.asarray(R_batch, dtype=np.float64)
+    n = len(R)
+    if n == 0:
+        return np.empty((0, 3), dtype=np.float64)
+    r00, r01, r10, r11 = R[:, 0, 0], R[:, 0, 1], R[:, 1, 0], R[:, 1, 1]
+    r20, r21, r22 = R[:, 2, 0], R[:, 2, 1], R[:, 2, 2]
+    sy_v = np.clip(-r20, -1.0, 1.0)
+    pitch_c = np.arcsin(sy_v)
+    sing_p = np.hypot(r00, r10) < 1e-6
+    roll_c = np.arctan2(r21, r22)
+    yaw_c = np.arctan2(r10, r00)
+    roll_a = np.arctan2(-r21, -r22)
+    pitch_a = np.where(pitch_c >= 0.0, math.pi - pitch_c, -math.pi - pitch_c)
+    yaw_a = np.arctan2(-r10, -r00)
+    delta_sing = np.arctan2(np.where(sy_v >= 0.0, r01, -r01), r11)
+    rpy_rad = np.empty((n, 3), dtype=np.float64)
+    if sing_p[0]:
+        prev = np.array([float(delta_sing[0]), float(pitch_c[0]), 0.0], dtype=np.float64)
+    else:
+        prev = np.array([float(roll_c[0]), float(pitch_c[0]), float(yaw_c[0])], dtype=np.float64)
+    two_pi = 2.0 * math.pi
+    for k in range(n):
+        if sing_p[k]:
+            p_k = prev[1] + ((float(pitch_c[k]) - prev[1] + math.pi) % two_pi - math.pi)
+            y_k = prev[2]
+            r_raw = (y_k + float(delta_sing[k])) if sy_v[k] >= 0.0 else (float(delta_sing[k]) - y_k)
+            r_k = prev[0] + ((r_raw - prev[0] + math.pi) % two_pi - math.pi)
+            cur = np.array([r_k, p_k, y_k], dtype=np.float64)
+        else:
+            c1 = np.array([
+                prev[0] + ((float(roll_c[k]) - prev[0] + math.pi) % two_pi - math.pi),
+                prev[1] + ((float(pitch_c[k]) - prev[1] + math.pi) % two_pi - math.pi),
+                prev[2] + ((float(yaw_c[k]) - prev[2] + math.pi) % two_pi - math.pi),
+            ], dtype=np.float64)
+            c2 = np.array([
+                prev[0] + ((float(roll_a[k]) - prev[0] + math.pi) % two_pi - math.pi),
+                prev[1] + ((float(pitch_a[k]) - prev[1] + math.pi) % two_pi - math.pi),
+                prev[2] + ((float(yaw_a[k]) - prev[2] + math.pi) % two_pi - math.pi),
+            ], dtype=np.float64)
+            cur = c1 if float(np.sum((c1 - prev) ** 2)) <= float(np.sum((c2 - prev) ** 2)) else c2
+        rpy_rad[k] = cur
+        prev = cur
+    return np.degrees(rpy_rad)
+def _unwrap_rpy_deg_finite(arr):
+    """Unwrap Roll/Pitch/Yaw (do) theo tung doan huu han lien tuc voi chu ky 360 deg, giu nguyen NaN."""
+    if arr is None:
+        return None
+    a = np.asarray(arr, dtype=np.float64)
+    if a.size == 0:
+        return a.copy()
+    is_1d = (a.ndim == 1)
+    out = np.array(a[:, None] if is_1d else a, dtype=np.float64, copy=True)
+    if _fast_all_finite(out):
+        unw = np.unwrap(out, period=360.0, axis=0)
+        return unw[:, 0] if is_1d else unw
+    n_rows, n_cols = out.shape
+    for c in range(n_cols):
+        col = out[:, c]
+        fin = np.isfinite(col)
+        if not np.any(fin):
+            continue
+        if np.all(fin):
+            out[:, c] = np.unwrap(col, period=360.0)
+            continue
+        padded = np.empty(n_rows + 2, dtype=bool)
+        padded[0] = False
+        padded[1:-1] = fin
+        padded[-1] = False
+        diff = np.diff(padded.astype(np.int8))
+        starts = np.flatnonzero(diff == 1)
+        ends = np.flatnonzero(diff == -1)
+        for s, e in zip(starts, ends):
+            if e - s >= 2:
+                col[s:e] = np.unwrap(col[s:e], period=360.0)
+    return out[:, 0] if is_1d else out
+def extract_tcp_rpy_deg_from_joints(q_deg, *, unwrap=True):
+    """Tinh (Roll, Pitch, Yaw) (do) tu chuoi goc khop (N, 6), ho tro NaN va unwrap lien tuc qua +-180 deg."""
+    q_arr = np.asarray(q_deg, dtype=np.float64).reshape((-1, 6))
+    n = len(q_arr)
+    if n == 0:
+        return np.empty((0, 3), dtype=np.float64)
+    out = np.full((n, 3), np.nan, dtype=np.float64)
+    valid = np.all(np.isfinite(q_arr), axis=1)
+    if not np.any(valid):
+        return out
+    T_v = fk_batch(np.radians(q_arr[valid]), return_full=True)
+    R_v = T_v[:, :3, :3]
+    if unwrap:
+        out[valid] = _R_batch_to_unwrapped_rpy_deg(R_v)
+    else:
+        cy = np.hypot(R_v[:, 0, 0], R_v[:, 1, 0])
+        sing_p = cy < 1e-6
+        pitch = np.arctan2(-R_v[:, 2, 0], cy)
+        roll = np.where(
+            sing_p,
+            np.arctan2(-R_v[:, 1, 2], R_v[:, 1, 1]),
+            np.arctan2(R_v[:, 2, 1], R_v[:, 2, 2]),
+        )
+        yaw = np.where(sing_p, 0.0, np.arctan2(R_v[:, 1, 0], R_v[:, 0, 0]))
+        out[valid] = np.degrees(np.column_stack((roll, pitch, yaw)))
+    return out
 _UNIT_ELLIPSOID_WIRE = None
 _NAN_PT = None
 _COS_CYL = None
@@ -632,41 +786,111 @@ def smooth_quantized_derivatives(t_arr, q_arr, v_arr=None, a_arr=None, *, order=
     return out[:, 0] if is_1d else out
 def _smooth_quantized_derivative(q_arr, t_arr, order=1, window_s=0.075, grid=None, max_gap_s=0.045):
     return smooth_quantized_derivatives(t_arr, q_arr, order=order, window_s=window_s, grid=grid, max_gap_s=max_gap_s)
-def quantities(times, angles, mode='Góc', *, model_verified=False, max_gap_s=None, include_path=False, smooth_quantized=None, quantized=None, window_s=0.075):
+def _rpy_rates_to_so3_omega_deg_s(rpy_deg, drpy_deg_s):
+    """Chuyen (dRoll/dt, dPitch/dt, dYaw/dt) (do/s) theo quy uoc ZYX sang vector van toc goc SO(3) (do/s)."""
+    rpy = np.asarray(rpy_deg, dtype=np.float64)
+    drpy = np.asarray(drpy_deg_s, dtype=np.float64)
+    phi = np.radians(rpy[:, 0])
+    theta = np.radians(rpy[:, 1])
+    c_phi, s_phi = np.cos(phi), np.sin(phi)
+    c_theta, s_theta = np.cos(theta), np.sin(theta)
+    dphi, dtheta, dpsi = drpy[:, 0], drpy[:, 1], drpy[:, 2]
+    wx = dphi - dpsi * s_theta
+    wy = dtheta * c_phi + dpsi * s_phi * c_theta
+    wz = -dtheta * s_phi + dpsi * c_phi * c_theta
+    return np.column_stack((wx, wy, wz))
+def _regularize_rpy_rates_near_gimbal_lock(rpy_deg, drpy_deg_s, grid=None, use_smooth=False, window_s=0.075):
+    """On SO(3), regularize Euler ZYX rate amplification (1/cos(pitch)) when |cos(pitch)| < 0.05."""
+    rpy = np.asarray(rpy_deg, dtype=np.float64)
+    drpy = np.asarray(drpy_deg_s, dtype=np.float64)
+    n = len(rpy)
+    if n < 3 or grid is None:
+        return drpy, None, False
+    theta = np.radians(rpy[:, 1])
+    cos_th = np.cos(theta)
+    abs_cos = np.abs(cos_th)
+    sing_mask = abs_cos < 0.05
+    if not np.any(sing_mask):
+        return drpy, None, False
+    phi = np.radians(rpy[:, 0])
+    psi = np.radians(rpy[:, 2])
+    c_phi, s_phi = np.cos(phi), np.sin(phi)
+    c_psi, s_psi = np.cos(psi), np.sin(psi)
+    s_th = np.sin(theta)
+    R_arr = np.empty((n, 3, 3), dtype=np.float64)
+    R_arr[:, 0, 0] = c_psi * cos_th
+    R_arr[:, 0, 1] = c_psi * s_th * s_phi - s_psi * c_phi
+    R_arr[:, 0, 2] = c_psi * s_th * c_phi + s_psi * s_phi
+    R_arr[:, 1, 0] = s_psi * cos_th
+    R_arr[:, 1, 1] = s_psi * s_th * s_phi + c_psi * c_phi
+    R_arr[:, 1, 2] = s_psi * s_th * c_phi - c_psi * s_phi
+    R_arr[:, 2, 0] = -s_th
+    R_arr[:, 2, 1] = cos_th * s_phi
+    R_arr[:, 2, 2] = cos_th * c_phi
+    R_flat = R_arr.reshape((n, 9))
+    t_seg = grid[0] if isinstance(grid, tuple) else np.arange(n, dtype=np.float64) * 0.01
+    if use_smooth:
+        dR_flat = _smooth_segment_derivatives_continuous(t_seg, R_flat, order=1, window_s=window_s, grid=grid)
+    else:
+        dR_flat = _apply_time_diff_grid(R_flat, grid)
+    dR = dR_flat.reshape((n, 3, 3))
+    omega_rad_body = np.einsum("nji,njk->nik", R_arr, dR)
+    wx = np.degrees(0.5 * (omega_rad_body[:, 2, 1] - omega_rad_body[:, 1, 2]))
+    wy = np.degrees(0.5 * (omega_rad_body[:, 0, 2] - omega_rad_body[:, 2, 0]))
+    wz = np.degrees(0.5 * (omega_rad_body[:, 1, 0] - omega_rad_body[:, 0, 1]))
+    omega_body = np.column_stack((wx, wy, wz))
+    lam = 0.05
+    dtheta_so3 = c_phi * wy - s_phi * wz
+    s_perp = s_phi * wy + c_phi * wz
+    dpsi_reg = s_perp * (cos_th / (cos_th * cos_th + lam * lam))
+    dphi_reg = wx + s_th * dpsi_reg
+    drpy_so3_reg = np.column_stack((dphi_reg, dtheta_so3, dpsi_reg))
+    alpha_blend = np.clip((0.05 - abs_cos) / 0.03, 0.0, 1.0)[:, None]
+    drpy_out = (1.0 - alpha_blend) * drpy + alpha_blend * drpy_so3_reg
+    omega_world_Exact = np.einsum("nij,nj->ni", R_arr, omega_body)
+    return drpy_out, omega_world_Exact, True
+def quantities(times, angles, mode='Góc', *, model_verified=True, max_gap_s=None, include_path=False, smooth_quantized=None, quantized=None, window_s=0.075):
     if smooth_quantized is None and quantized is not None:
         smooth_quantized = bool(quantized)
     t = np.asarray(times, dtype=float)
     arr_in = np.asarray(angles, dtype=float)
     spatial = mode in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ')
-    if arr_in.ndim == 2 and arr_in.shape[1] in (3, 4) and spatial:
+    is_rpy = mode in ('RPY', 'Vận tốc RPY', 'Gia tốc RPY')
+    if arr_in.ndim == 2 and arr_in.shape[1] in (3, 4) and (spatial or is_rpy):
         if arr_in.shape[1] == 4:
             result = np.full((len(arr_in), 4), np.nan)
             if model_verified:
                 result[:] = arr_in
+                if is_rpy:
+                    result[:, :3] = _unwrap_rpy_deg_finite(result[:, :3])
         else:
             cols = 4 if include_path else 3
             result = np.full((len(arr_in), cols), np.nan)
             if model_verified:
-                result[:, :3] = arr_in
+                result[:, :3] = _unwrap_rpy_deg_finite(arr_in) if is_rpy else arr_in
                 if include_path and len(arr_in) > 0:
                     result[:, 3] = _compute_segmented_arc_length(result[:, :3])
         q = result
     else:
         q = arr_in.reshape((-1, 6))
-        if spatial:
+        if spatial or is_rpy:
             cols = 4 if include_path else 3
             result = np.full((len(q), cols), np.nan)
             if not model_verified:
                 return result
-            valid_rows = np.all(np.isfinite(q), axis=1)
-            if np.any(valid_rows):
-                result[valid_rows, :3] = fk_all_joints_batch(np.radians(q[valid_rows]))[:, -1, :]
+            if is_rpy:
+                result[:, :3] = _unwrap_rpy_deg_finite(extract_tcp_rpy_deg_from_joints(q, unwrap=True))
+            else:
+                valid_rows = np.all(np.isfinite(q), axis=1)
+                if np.any(valid_rows):
+                    result[valid_rows, :3] = fk_all_joints_batch(np.radians(q[valid_rows]))[:, -1, :]
             if include_path and len(q) > 0:
                 result[:, 3] = _compute_segmented_arc_length(result[:, :3])
             q = result
     order = {'Góc': 0, 'Vận tốc': 1, 'Vận tốc góc': 1,
              'Gia tốc': 2, 'Gia tốc góc': 2,
-             'XYZ': 0, 'Vận tốc XYZ': 1, 'Gia tốc XYZ': 2}[mode]
+             'XYZ': 0, 'Vận tốc XYZ': 1, 'Gia tốc XYZ': 2,
+             'RPY': 0, 'Vận tốc RPY': 1, 'Gia tốc RPY': 2}[mode]
     if order and (len(t) < 3 or np.any(np.diff(t) < 0)):
         return np.full(q.shape, np.nan)
     if order:
@@ -703,12 +927,44 @@ def quantities(times, angles, mode='Góc', *, model_verified=False, max_gap_s=No
                 t_seg = t[segment]
                 grid_seg = _prepare_time_diff_grid(t_seg, min_dt=1e-9)
                 use_smooth = bool(smooth_quantized) if smooth_quantized is not None else (auto_stair or _is_quantized_staircase(values, t_seg))
-                if use_smooth:
-                    values = _smooth_segment_derivatives_continuous(t_seg, values, order=order, window_s=eff_win_s, grid=grid_seg)
+                if is_rpy:
+                    rpy_seg = values[:, :3] if values.shape[1] == 4 else values
+                    if use_smooth:
+                        drpy_seg = _smooth_segment_derivatives_continuous(t_seg, rpy_seg, order=1, window_s=eff_win_s, grid=grid_seg)
+                    else:
+                        drpy_seg = _apply_time_diff_grid(rpy_seg, grid_seg)
+                    drpy_seg, omega_exact, had_gl = _regularize_rpy_rates_near_gimbal_lock(
+                        rpy_seg, drpy_seg, grid=grid_seg, use_smooth=use_smooth, window_s=eff_win_s
+                    )
+                    omega_seg = omega_exact if had_gl else _rpy_rates_to_so3_omega_deg_s(rpy_seg, drpy_seg)
+                    if order == 1:
+                        if include_path and values.shape[1] == 4:
+                            vals_out = np.empty((len(segment), 4), dtype=np.float64)
+                            vals_out[:, :3] = drpy_seg
+                            vals_out[:, 3] = np.sqrt(omega_seg[:, 0] ** 2 + omega_seg[:, 1] ** 2 + omega_seg[:, 2] ** 2)
+                        else:
+                            vals_out = drpy_seg
+                    else:
+                        if use_smooth and not had_gl:
+                            ddrpy_seg = _smooth_segment_derivatives_continuous(t_seg, rpy_seg, order=2, window_s=eff_win_s, grid=grid_seg)
+                            alpha_seg = _smooth_segment_derivatives_continuous(t_seg, omega_seg, order=1, window_s=eff_win_s, grid=grid_seg)
+                        else:
+                            ddrpy_seg = _apply_time_diff_grid(drpy_seg, grid_seg)
+                            alpha_seg = _apply_time_diff_grid(omega_seg, grid_seg)
+                        if include_path and values.shape[1] == 4:
+                            vals_out = np.empty((len(segment), 4), dtype=np.float64)
+                            vals_out[:, :3] = ddrpy_seg
+                            vals_out[:, 3] = np.sqrt(alpha_seg[:, 0] ** 2 + alpha_seg[:, 1] ** 2 + alpha_seg[:, 2] ** 2)
+                        else:
+                            vals_out = ddrpy_seg
+                    result[segment] = vals_out
                 else:
-                    for _ in range(order):
-                        values = _apply_time_diff_grid(values, grid_seg)
-                result[segment] = values
+                    if use_smooth:
+                        values = _smooth_segment_derivatives_continuous(t_seg, values, order=order, window_s=eff_win_s, grid=grid_seg)
+                    else:
+                        for _ in range(order):
+                            values = _apply_time_diff_grid(values, grid_seg)
+                    result[segment] = values
         q = result
     return q
 def planned_kinematics(points_or_q, dt_or_t=None, *, model_verified=True):
@@ -756,6 +1012,9 @@ def planned_kinematics(points_or_q, dt_or_t=None, *, model_verified=True):
             "dq_deg_s": z6,
             "ddq_deg_s2": z6,
             "xyz_mm": z3,
+            "rpy_deg": z3,
+            "drpy_deg_s": z3,
+            "ddrpy_deg_s2": z3,
             "v_tcp_mm_s": z3,
             "a_tcp_mm_s2": z3,
             "v_tcp_norm_mm_s": z1,
@@ -778,11 +1037,26 @@ def planned_kinematics(points_or_q, dt_or_t=None, *, model_verified=True):
     dq_deg_s = dq_u[inv_pk] if inv_pk is not None else dq_u
     ddq_deg_s2 = ddq_u[inv_pk] if inv_pk is not None else ddq_u
     if model_verified:
-        xyz_mm = np.ascontiguousarray(fk_all_joints_batch(np.radians(q_deg))[:, -1, :], dtype=np.float64)
-        xyz_u = xyz_mm if inv_pk is None else np.ascontiguousarray(fk_all_joints_batch(np.radians(q_u))[:, -1, :], dtype=np.float64)
+        T_full = fk_batch(np.radians(q_deg), return_full=True)
+        xyz_mm = np.ascontiguousarray(T_full[:, :3, 3], dtype=np.float64)
+        rpy_deg = _R_batch_to_unwrapped_rpy_deg(T_full[:, :3, :3])
+        if inv_pk is None:
+            xyz_u = xyz_mm
+            rpy_u = rpy_deg
+        else:
+            T_u = fk_batch(np.radians(q_u), return_full=True)
+            xyz_u = np.ascontiguousarray(T_u[:, :3, 3], dtype=np.float64)
+            rpy_u = _R_batch_to_unwrapped_rpy_deg(T_u[:, :3, :3])
     else:
         xyz_mm = np.zeros((n, 3), dtype=np.float64)
+        rpy_deg = np.zeros((n, 3), dtype=np.float64)
         xyz_u = np.zeros((len(t_u), 3), dtype=np.float64)
+        rpy_u = np.zeros((len(t_u), 3), dtype=np.float64)
+    drpy_u = _apply_time_diff_grid(rpy_u, grid)
+    drpy_u, _, _ = _regularize_rpy_rates_near_gimbal_lock(rpy_u, drpy_u, grid=grid, use_smooth=False)
+    ddrpy_u = _apply_time_diff_grid(drpy_u, grid)
+    drpy_deg_s = drpy_u[inv_pk] if inv_pk is not None else drpy_u
+    ddrpy_deg_s2 = ddrpy_u[inv_pk] if inv_pk is not None else ddrpy_u
     v_tcp_u = _apply_time_diff_grid(xyz_u, grid)
     a_tcp_u = _apply_time_diff_grid(v_tcp_u, grid)
     v_norm_u = np.sqrt(np.einsum("ij,ij->i", v_tcp_u, v_tcp_u))
@@ -804,6 +1078,9 @@ def planned_kinematics(points_or_q, dt_or_t=None, *, model_verified=True):
         "dq_deg_s": dq_deg_s,
         "ddq_deg_s2": ddq_deg_s2,
         "xyz_mm": xyz_mm,
+        "rpy_deg": rpy_deg,
+        "drpy_deg_s": drpy_deg_s,
+        "ddrpy_deg_s2": ddrpy_deg_s2,
         "v_tcp_mm_s": v_tcp_mm_s,
         "a_tcp_mm_s2": a_tcp_mm_s2,
         "v_tcp_norm_mm_s": v_tcp_norm,
@@ -1077,10 +1354,13 @@ def _compute_segmented_arc_length(p_arr, out=None):
         s_arc[valid_idx[1:]] = np.cumsum(seg_lens)
     return s_arc
 def cartesian_quantities(times, poses, *args, mode='XYZ', model_verified=True, max_gap_s=None, include_path=False, **kwargs):
+    if args and isinstance(args[0], str):
+        mode = args[0]
     if args and not isinstance(args[0], str):
         xyz_calc = poses
         xyz_stm = args[0]
         xyz_enc = args[1] if len(args) > 1 else None
+        is_rpy_multi = mode in ('RPY', 'Vận tốc RPY', 'Gia tốc RPY')
         t = times if (isinstance(times, np.ndarray) and times.dtype == np.float64 and times.ndim == 1) else np.asarray(times, dtype=np.float64).ravel()
         n_t = len(t)
         if n_t > 1:
@@ -1098,6 +1378,8 @@ def cartesian_quantities(times, poses, *args, mode='XYZ', model_verified=True, m
             if p_in is None:
                 return None, None, None
             p = p_in if (isinstance(p_in, np.ndarray) and p_in.dtype == np.float64) else np.asarray(p_in, dtype=np.float64)
+            if is_rpy_multi:
+                p = _unwrap_rpy_deg_finite(p)
             if grid is not None and len(p) == n_t:
                 p_work = p if inv_cq is None else p[np.concatenate(([True], np.diff(np.maximum.accumulate(t)) > 1e-9))]
                 if _fast_all_finite(p_work):
@@ -1125,7 +1407,7 @@ def cartesian_quantities(times, poses, *args, mode='XYZ', model_verified=True, m
             "van_toc": {"calc": v_c, "stm": v_s, "enc": v_e},
             "gia_toc": {"calc": a_c, "stm": a_s, "enc": a_e},
         }
-    return quantities(times, poses, mode, model_verified=model_verified, max_gap_s=max_gap_s, include_path=include_path)
+    return quantities(times, poses, mode, model_verified=model_verified, max_gap_s=max_gap_s, include_path=include_path, **kwargs)
 def break_gaps(times, values, max_gap_s=.015, *, adaptive=None):
     if times is None:
         return None, values
@@ -1281,34 +1563,58 @@ def lttb_downsampling(times, values, n_bins=1000, pixel_width=None):
     n = len(t)
     if n <= n_bins or n <= 2:
         return t, y
+    fin_el = np.isfinite(y)
+    if np.any(fin_el):
+        y_fin_vals = y[fin_el]
+        s_sum = float(np.sum(y_fin_vals))
+        s_abs = float(np.sum(np.abs(y_fin_vals)))
+        s_max = float(np.max(y_fin_vals))
+        s_min = float(np.min(y_fin_vals))
+    else:
+        s_sum = s_abs = s_max = s_min = 0.0
     sig = (
-        n, n_bins, y.shape,
-        float(t[0]), float(t[n >> 1]), float(t[-1]),
-        float(np.sum(y)), float(np.sum(np.abs(y))), float(np.max(y)), float(np.min(y)),
-        tuple(float(v) for v in np.ravel(y[0])),
-        tuple(float(v) for v in np.ravel(y[n >> 2])),
-        tuple(float(v) for v in np.ravel(y[n >> 1])),
-        tuple(float(v) for v in np.ravel(y[(3 * n) >> 2])),
-        tuple(float(v) for v in np.ravel(y[-1])),
+        n, n_bins, y.shape, int(np.count_nonzero(fin_el)),
+        float(t[0]) if np.isfinite(t[0]) else None,
+        float(t[n >> 1]) if np.isfinite(t[n >> 1]) else None,
+        float(t[-1]) if np.isfinite(t[-1]) else None,
+        s_sum, s_abs, s_max, s_min,
+        tuple((float(v) if math.isfinite(float(v)) else None) for v in np.ravel(y[0])),
+        tuple((float(v) if math.isfinite(float(v)) else None) for v in np.ravel(y[n >> 2])),
+        tuple((float(v) if math.isfinite(float(v)) else None) for v in np.ravel(y[n >> 1])),
+        tuple((float(v) if math.isfinite(float(v)) else None) for v in np.ravel(y[(3 * n) >> 2])),
+        tuple((float(v) if math.isfinite(float(v)) else None) for v in np.ravel(y[-1])),
     )
     cached = _DOWNSAMPLE_CACHE.get(sig)
     if cached is not None:
         c_t, c_y, c_res = cached
-        if np.array_equal(c_y, y) and np.array_equal(c_t, t):
+        if np.array_equal(c_y, y, equal_nan=True) and np.array_equal(c_t, t, equal_nan=True):
             return c_res
     is_1d = (y.ndim == 1)
     y_2d = y[:, None] if is_1d else y
     cols = y_2d.shape[1]
+    fin_all_orig = np.isfinite(t) & np.all(np.isfinite(y_2d), axis=1)
+    all_fin_orig = bool(np.all(fin_all_orig))
     if n > 50000:
         step = n // (2 * n_bins)
         usable_n = (n // step) * step
         y_cut = y_2d[:usable_n].reshape(-1, step, cols)
-        idx_min = np.argmin(y_cut, axis=1)
-        idx_max = np.argmax(y_cut, axis=1)
+        if all_fin_orig:
+            idx_min = np.argmin(y_cut, axis=1)
+            idx_max = np.argmax(y_cut, axis=1)
+        else:
+            fin_cut = np.isfinite(y_cut)
+            idx_min = np.argmin(np.where(fin_cut, y_cut, np.inf), axis=1)
+            idx_max = np.argmax(np.where(fin_cut, y_cut, -np.inf), axis=1)
         base = (np.arange(len(y_cut)) * step)[:, None]
         g_min = (base + idx_min).ravel()
         g_max = (base + idx_max).ravel()
-        keep_idx = np.unique(np.concatenate([[0], g_min, g_max, [n - 1]]))
+        keep_parts = [np.array([0], dtype=np.intp), g_min, g_max, np.array([n - 1], dtype=np.intp)]
+        if not all_fin_orig:
+            nf_idx = np.flatnonzero(~fin_all_orig)
+            if len(nf_idx) > 0:
+                nf_starts = nf_idx[np.r_[True, np.diff(nf_idx) > 1]]
+                keep_parts.append(nf_starts[: max(1, n_bins // 4)])
+        keep_idx = np.unique(np.concatenate(keep_parts))
         t_sub = t[keep_idx]
         y_sub = y_2d[keep_idx]
     else:
@@ -1321,11 +1627,21 @@ def lttb_downsampling(times, values, n_bins=1000, pixel_width=None):
             _DOWNSAMPLE_CACHE.clear()
         _DOWNSAMPLE_CACHE[sig] = (t.copy(), y.copy(), res)
         return res
+    fin_row = np.isfinite(t_sub) & np.all(np.isfinite(y_sub), axis=1)
+    all_fin = bool(np.all(fin_row))
+    fin_indices = None if all_fin else np.flatnonzero(fin_row)
+    if not all_fin and (fin_indices is None or len(fin_indices) == 0):
+        sel = np.linspace(0, n_sub - 1, n_bins, dtype=np.int64)
+        res = (t_sub[sel], y_sub[sel, 0] if is_1d else y_sub[sel])
+        if len(_DOWNSAMPLE_CACHE) > 32:
+            _DOWNSAMPLE_CACHE.clear()
+        _DOWNSAMPLE_CACHE[sig] = (t.copy(), y.copy(), res)
+        return res
     bucket_size = (n_sub - 2) / (n_bins - 2)
     selected_indices = np.zeros(n_bins, dtype=np.int64)
-    selected_indices[0] = 0
-    selected_indices[-1] = n_sub - 1
-    a_idx = 0
+    selected_indices[0] = 0 if (all_fin or fin_row[0]) else int(fin_indices[0])
+    selected_indices[-1] = (n_sub - 1) if (all_fin or fin_row[-1]) else int(fin_indices[-1])
+    a_idx = int(selected_indices[0])
     _floor = math.floor
     for i in range(n_bins - 2):
         b_start = _floor(i * bucket_size) + 1
@@ -1340,27 +1656,71 @@ def lttb_downsampling(times, values, n_bins=1000, pixel_width=None):
             c_end = n_sub
         if c_start >= c_end:
             c_start = max(1, c_end - 1)
-        c_t = float(np.mean(t_sub[c_start:c_end]))
-        a_t = float(t_sub[a_idx])
-        b_t_arr = t_sub[b_start:b_end]
-        b_y_arr = y_sub[b_start:b_end]
-        dt_ac = a_t - c_t
-        dt_ab = a_t - b_t_arr
-        if cols == 1:
-            a_y0 = float(y_sub[a_idx, 0])
-            c_y0 = float(np.mean(y_sub[c_start:c_end, 0]))
-            areas = np.abs(dt_ac * (b_y_arr[:, 0] - a_y0) - dt_ab * (c_y0 - a_y0))
+        if all_fin:
+            c_t = float(np.mean(t_sub[c_start:c_end]))
+            a_t = float(t_sub[a_idx])
+            b_t_arr = t_sub[b_start:b_end]
+            b_y_arr = y_sub[b_start:b_end]
+            dt_ac = a_t - c_t
+            dt_ab = a_t - b_t_arr
+            if cols == 1:
+                a_y0 = float(y_sub[a_idx, 0])
+                c_y0 = float(np.mean(y_sub[c_start:c_end, 0]))
+                areas = np.abs(dt_ac * (b_y_arr[:, 0] - a_y0) - dt_ab * (c_y0 - a_y0))
+            else:
+                c_y = np.mean(y_sub[c_start:c_end], axis=0)
+                a_y = y_sub[a_idx]
+                dy_ba = b_y_arr - a_y
+                dy_ca = c_y - a_y
+                areas = np.sum(np.abs(dt_ac * dy_ba - dt_ab[:, None] * dy_ca), axis=1)
+            max_idx = int(np.argmax(areas))
+            best_b = b_start + max_idx
         else:
-            c_y = np.mean(y_sub[c_start:c_end], axis=0)
-            a_y = y_sub[a_idx]
-            dy_ba = b_y_arr - a_y
-            dy_ca = c_y - a_y
-            areas = np.sum(np.abs(dt_ac * dy_ba - dt_ab[:, None] * dy_ca), axis=1)
-        max_idx = int(np.argmax(areas))
-        best_b = b_start + max_idx
+            b_fin_mask = fin_row[b_start:b_end]
+            if not np.any(b_fin_mask):
+                best_b = b_start
+                selected_indices[i + 1] = best_b
+                continue
+            c_fin_mask = fin_row[c_start:c_end]
+            if np.any(c_fin_mask):
+                c_t = float(np.mean(t_sub[c_start:c_end][c_fin_mask]))
+                c_y_vec = np.mean(y_sub[c_start:c_end][c_fin_mask], axis=0)
+            else:
+                pos_next = int(np.searchsorted(fin_indices, c_end, side="left"))
+                nxt_fin = int(fin_indices[pos_next]) if pos_next < len(fin_indices) else a_idx
+                c_t = float(t_sub[nxt_fin])
+                c_y_vec = y_sub[nxt_fin]
+            a_t = float(t_sub[a_idx])
+            b_t_arr = t_sub[b_start:b_end]
+            b_y_arr = y_sub[b_start:b_end]
+            dt_ac = a_t - c_t
+            dt_ab = a_t - b_t_arr
+            b_t_safe = np.where(b_fin_mask, b_t_arr, a_t)
+            dt_ab = a_t - b_t_safe
+            if cols == 1:
+                a_y0 = float(y_sub[a_idx, 0])
+                c_y0 = float(c_y_vec[0])
+                b_y0_safe = np.where(b_fin_mask, b_y_arr[:, 0], a_y0)
+                areas = np.abs(dt_ac * (b_y0_safe - a_y0) - dt_ab * (c_y0 - a_y0))
+            else:
+                a_y = y_sub[a_idx]
+                b_y_safe = np.where(b_fin_mask[:, None], b_y_arr, a_y)
+                dy_ba = b_y_safe - a_y
+                dy_ca = c_y_vec - a_y
+                areas = np.sum(np.abs(dt_ac * dy_ba - dt_ab[:, None] * dy_ca), axis=1)
+            areas = np.where(b_fin_mask, areas, -1.0)
+            max_idx = int(np.argmax(areas))
+            best_b = b_start + max_idx
         selected_indices[i + 1] = best_b
         a_idx = best_b
-    sel = np.unique(selected_indices)
+    if all_fin:
+        sel = np.unique(selected_indices)
+    else:
+        nf_sub = np.flatnonzero(~fin_row)
+        gap_markers = nf_sub[np.r_[True, np.diff(nf_sub) > 1]] if len(nf_sub) > 0 else np.empty(0, dtype=np.int64)
+        if len(gap_markers) > max(1, n_bins // 6):
+            gap_markers = gap_markers[np.linspace(0, len(gap_markers) - 1, max(1, n_bins // 6), dtype=np.int64)]
+        sel = np.unique(np.concatenate([selected_indices, gap_markers]))
     res = (t_sub[sel], y_sub[sel, 0] if is_1d else y_sub[sel])
     if len(_DOWNSAMPLE_CACHE) > 32:
         _DOWNSAMPLE_CACHE.clear()
@@ -1642,6 +2002,7 @@ class CuaSoRobot3D:
             dtype=np.float32,
         )
         self._robot_lines_collection = Line3DCollection([], colors=self._robot_collection_rgba, linewidths=[3.0]*6 + [2.5]*6 + [2.0]*6)
+        self._robot_lines_collection.set_visible(False)
         self.ax.add_collection3d(self._robot_lines_collection, autolim=False)
         self.trail_artists = {
             "calc": self.ax.plot([], [], [], "--", color="#93c5fd", lw=1.5, label="TCP Lý thuyết")[0],
@@ -2209,19 +2570,31 @@ class CuaSoRobot3D:
         if hasattr(self, "_robot_lines_collection") and hasattr(self, "_robot_collection_rgba"):
             self._robot_lines_collection.set_color(self._robot_collection_rgba)
         if getattr(self, "show_tcp_frame", False):
-            q_ref = np.asarray(self.current_q["calc"], dtype=float)
-            T_end = fk_all(np.radians(q_ref))[-1]
-            p0 = T_end[:3, 3]
-            L = getattr(self, "tcp_frame_length", 100.0)
-            if not hasattr(self, "_tcp_triad_coords"):
-                self._tcp_triad_coords = np.zeros((3, 3, 2), dtype=np.float64)
-            tb = self._tcp_triad_coords
-            tb[0, :, 0] = p0; tb[0, :, 1] = p0 + L * T_end[:3, 0]
-            tb[1, :, 0] = p0; tb[1, :, 1] = p0 + L * T_end[:3, 1]
-            tb[2, :, 0] = p0; tb[2, :, 1] = p0 + L * T_end[:3, 2]
-            self.tcp_frame_artists["x"].set_data_3d(tb[0, 0], tb[0, 1], tb[0, 2])
-            self.tcp_frame_artists["y"].set_data_3d(tb[1, 0], tb[1, 1], tb[1, 2])
-            self.tcp_frame_artists["z"].set_data_3d(tb[2, 0], tb[2, 1], tb[2, 2])
+            active_tag = next((k for k in ("calc", "stm", "enc") if self.visibilities.get(k, True)), None)
+            if active_tag is not None:
+                q_ref = np.asarray(self.current_q[active_tag], dtype=float)
+                T_end = fk_all(np.radians(q_ref))[-1]
+                p0 = T_end[:3, 3]
+                L = getattr(self, "tcp_frame_length", 100.0)
+                if not hasattr(self, "_tcp_triad_coords"):
+                    self._tcp_triad_coords = np.zeros((3, 3, 2), dtype=np.float64)
+                tb = self._tcp_triad_coords
+                tb[0, :, 0] = p0; tb[0, :, 1] = p0 + L * T_end[:3, 0]
+                tb[1, :, 0] = p0; tb[1, :, 1] = p0 + L * T_end[:3, 1]
+                tb[2, :, 0] = p0; tb[2, :, 1] = p0 + L * T_end[:3, 2]
+                for art in self.tcp_frame_artists.values():
+                    art.set_visible(True)
+                self.tcp_frame_artists["x"].set_data_3d(tb[0, 0], tb[0, 1], tb[0, 2])
+                self.tcp_frame_artists["y"].set_data_3d(tb[1, 0], tb[1, 1], tb[1, 2])
+                self.tcp_frame_artists["z"].set_data_3d(tb[2, 0], tb[2, 1], tb[2, 2])
+            else:
+                for art in self.tcp_frame_artists.values():
+                    art.set_visible(False)
+                    art.set_data_3d([], [], [])
+        elif hasattr(self, "tcp_frame_artists"):
+            for art in self.tcp_frame_artists.values():
+                art.set_visible(False)
+                art.set_data_3d([], [], [])
         if getattr(self, "show_workspace_envelope", False):
             env = self.get_workspace_envelope("calc")
             if env is not None:
@@ -2825,9 +3198,15 @@ class CuaSoRobot3D:
         q_arr = np.asarray(self.current_q[tag], dtype=float)
         T6 = fk_all(np.radians(q_arr))[-1]
         R = T6[:3, :3]
-        pitch = math.atan2(-R[2, 0], math.sqrt(max(0.0, R[0, 0]**2 + R[1, 0]**2)))
-        roll = math.atan2(R[2, 1], R[2, 2])
-        yaw = math.atan2(R[1, 0], R[0, 0])
+        cy = math.hypot(float(R[0, 0]), float(R[1, 0]))
+        if cy < 1e-6:
+            pitch = math.copysign(math.pi * 0.5, -float(R[2, 0]))
+            yaw = 0.0
+            roll = math.atan2(-float(R[1, 2]), float(R[1, 1]))
+        else:
+            pitch = math.atan2(-float(R[2, 0]), cy)
+            roll = math.atan2(float(R[2, 1]), float(R[2, 2]))
+            yaw = math.atan2(float(R[1, 0]), float(R[0, 0]))
         return {
             "rot_matrix": R.copy(),
             "roll_deg": float(np.degrees(roll)),
@@ -2915,21 +3294,47 @@ def align_series_to_time(times, values, src_times=None, cols=None, out=None):
         return arr
     if m < 2 or n < 2:
         return None
-    if not _fast_all_finite(arr):
+    m_orig = m
+    nan_t_spans = []
+    nan_pos_spans = []
+    ts_v = None
+    if src_times is not None:
+        ts_cand = np.asarray(src_times, dtype=np.float64).ravel()
+        if len(ts_cand) == m_orig:
+            ts_v = ts_cand
+    if not _fast_all_finite(arr) or (ts_v is not None and not _fast_all_finite(ts_v)):
         valid_r = np.all(np.isfinite(arr), axis=1)
-        if src_times is not None:
-            ts_v = np.asarray(src_times, dtype=np.float64).ravel()
-            if len(ts_v) == m:
-                valid_r = valid_r & np.isfinite(ts_v)
+        if ts_v is not None:
+            valid_r = valid_r & np.isfinite(ts_v)
         if np.count_nonzero(valid_r) >= 2:
-            if src_times is not None:
-                ts_v = np.asarray(src_times, dtype=np.float64).ravel()
-                if len(ts_v) == m:
-                    src_times = ts_v[valid_r]
+            invalid_idx = np.flatnonzero(~valid_r)
+            if len(invalid_idx) > 0:
+                valid_idx = np.flatnonzero(valid_r)
+                if ts_v is not None:
+                    t_v = ts_v[valid_idx]
+                    for bad_i in invalid_idx:
+                        pos_v = int(np.searchsorted(valid_idx, bad_i))
+                        t_lo = float(t_v[pos_v - 1]) if pos_v > 0 else float(ts_v[bad_i])
+                        t_hi = float(t_v[pos_v]) if pos_v < len(valid_idx) else float(ts_v[bad_i])
+                        nan_t_spans.append((t_lo, t_hi, pos_v == 0, pos_v == len(valid_idx)))
+                else:
+                    span_den = float(max(1, m_orig - 1))
+                    for bad_i in invalid_idx:
+                        pos_v = int(np.searchsorted(valid_idx, bad_i))
+                        u_lo = (float(valid_idx[pos_v - 1]) / span_den) if pos_v > 0 else 0.0
+                        u_hi = (float(valid_idx[pos_v]) / span_den) if pos_v < len(valid_idx) else 1.0
+                        nan_pos_spans.append((u_lo, u_hi, pos_v == 0, pos_v == len(valid_idx)))
+            if ts_v is not None:
+                src_times = ts_v[valid_r]
             arr = arr[valid_r]
             m = len(arr)
         else:
-            arr = np.where(np.isfinite(arr), arr, 0.0)
+            d_nan = arr.shape[1]
+            if out is None or out.shape != (n, d_nan):
+                out = np.full((n, d_nan), np.nan, dtype=np.float64)
+            else:
+                out.fill(np.nan)
+            return out
     d = arr.shape[1]
     if out is None or out.shape != (n, d):
         out = np.empty((n, d), dtype=np.float64)
@@ -2951,6 +3356,14 @@ def align_series_to_time(times, values, src_times=None, cols=None, out=None):
                 gap_mask = (dt_ts > eff_gap_ts) & (t > (ts[idx] + 1e-9)) & (t < (ts[idx + 1] - 1e-9))
                 if np.any(gap_mask):
                     out[gap_mask] = np.nan
+            if nan_t_spans:
+                for t_lo, t_hi, at_start, at_end in nan_t_spans:
+                    if at_start:
+                        out[t < t_hi - 1e-9] = np.nan
+                    elif at_end:
+                        out[t > t_lo + 1e-9] = np.nan
+                    else:
+                        out[(t > t_lo + 1e-9) & (t < t_hi - 1e-9)] = np.nan
             return out
     span = float(t[-1] - t[0])
     if span > 1e-12:
@@ -2963,6 +3376,15 @@ def align_series_to_time(times, values, src_times=None, cols=None, out=None):
     np.subtract(arr[idx + 1], arr[idx], out=out)
     out *= frac
     out += arr[idx]
+    if nan_pos_spans:
+        u_out = ((t - t[0]) / span) if span > 1e-12 else np.linspace(0.0, 1.0, n)
+        for u_lo, u_hi, at_start, at_end in nan_pos_spans:
+            if at_start:
+                out[u_out < u_hi - 1e-9] = np.nan
+            elif at_end:
+                out[u_out > u_lo + 1e-9] = np.nan
+            else:
+                out[(u_out > u_lo + 1e-9) & (u_out < u_hi - 1e-9)] = np.nan
     return out
 def align_joint_series_to_time(times, q_series, src_times=None, out=None):
     return align_series_to_time(times, q_series, src_times=src_times, cols=6, out=out)
@@ -2978,8 +3400,12 @@ class DoThiKhop:
         self.fig.subplots_adjust(hspace=0.4, wspace=0.3)
         y_label = _MODE_TITLES.get(che_do, "Góc khớp (độ)")
         self._suptitle_text = self.fig.suptitle(_FIG_SUPTITLES.get(che_do, f"ĐỒ THỊ KHÔNG GIAN KHỚP · {y_label.upper()}"))
+        self.motion_mode_info = None
+        self._mode_badge_text = ""
+        self._mode_badge_artist = self.fig.text(0.5, 0.942, "", ha="center", va="top", fontsize=8.5, color="#0f766e", fontweight="bold")
         self.axes = []
         self.lines = {}
+        self.raw_lines = []
         for i in range(6):
             ax = self.fig.add_subplot(2, 3, i + 1)
             ax.set_title(f"Khớp {i+1} (θ{i+1})", fontsize=10)
@@ -2989,9 +3415,12 @@ class DoThiKhop:
             l_calc, = ax.plot([], [], color="#2563eb", lw=1.5, label="Lý thuyết")
             l_stm, = ax.plot([], [], color="#16a34a", lw=1.2, linestyle="--", label="STM32")
             l_enc, = ax.plot([], [], color="#ea580c", lw=1.0, linestyle=":", label="Encoder")
+            l_raw, = ax.plot([], [], color="#64748b", lw=1.0, linestyle="-.", alpha=0.78, label="_nolegend_")
+            l_raw.set_visible(False)
             ax.legend(fontsize=7, loc="upper right")
             self.axes.append(ax)
             self.lines[i] = {"calc": l_calc, "stm": l_stm, "enc": l_enc}
+            self.raw_lines.append(l_raw)
         self._ylabel_artists = [ax.yaxis.label for ax in self.axes]
         self._grid_positions = [ax.get_position().frozen() for ax in self.axes]
         self.selected_joint = "all"
@@ -3016,6 +3445,7 @@ class DoThiKhop:
         self._explicit_stream_freeze = False
         self._auto_limits = {i: (self.axes[i].get_xlim(), self.axes[i].get_ylim()) for i in range(6)}
         self._t_cache = None
+        self.display_space = "rpy" if str(self.che_do).strip().lower() in ("rpy", "orientation", "huong") else "xyz"
         self.canvas = None
         self.toolbar = None
         self._cb_cids = []
@@ -3385,6 +3815,9 @@ class DoThiKhop:
         self._last_time_axes = (None, None)
         self._t_cache = None
         self._time_window = None
+        for _attr in ("_q_align_buf", "_dq_buf", "_ddq_buf", "_work_buf1", "_work_buf2", "_grad_scratch"):
+            if hasattr(self, _attr):
+                setattr(self, _attr, None)
         _teardown_mpl_tk_widgets(
             getattr(self, "canvas", None),
             getattr(self, "toolbar", None),
@@ -3394,6 +3827,10 @@ class DoThiKhop:
         self.canvas = None
         try:
             for ax in self.axes:
+                try:
+                    ax.callbacks.callbacks.clear()
+                except Exception:
+                    pass
                 ax.cla()
         except Exception:
             pass
@@ -3537,7 +3974,11 @@ class DoThiKhop:
         self._auto_limits = {i: (self.axes[i].get_xlim(), self.axes[i].get_ylim()) for i in range(6)}
         if self.canvas is not None:
             self.canvas.draw_idle()
-    def set_data(self, times, q_calc=None, q_stm=None, q_enc=None, t_stm=None, t_enc=None, *, preserve_view=False, t_end=None):
+    def set_motion_mode_info(self, mode_info=None):
+        return _apply_figure_mode_badge(self, mode_info)
+    def set_data(self, times, q_calc=None, q_stm=None, q_enc=None, t_stm=None, t_enc=None, *, preserve_view=False, t_end=None, motion_mode=None, q_raw=None):
+        if motion_mode is not None:
+            self.set_motion_mode_info(motion_mode)
         if t_end is not None and float(t_end) > 0.0:
             self.t_end_limit = float(t_end)
             self._stream_plot_frozen = True
@@ -3744,10 +4185,36 @@ class DoThiKhop:
                 t_plot, y_plot = decimate_min_max_pixels(t, y_data, pixel_width=800)
             else:
                 t_plot, y_plot = t, y_data
-            for i in range(6):
-                vis_line = bool(self.subplot_visible[i] and self.single_line_visible[i][tag])
-                self.lines[i][tag].set_visible(vis_line)
-                self.lines[i][tag].set_data(t_plot, y_plot[:, i])
+                for i in range(6):
+                    vis_line = bool(self.subplot_visible[i] and self.single_line_visible[i][tag])
+                    self.lines[i][tag].set_visible(vis_line)
+                    self.lines[i][tag].set_data(t_plot, y_plot[:, i])
+        if hasattr(self, "raw_lines") and len(self.raw_lines) == 6:
+            if q_raw is not None:
+                try:
+                    qr_arr = np.asarray(q_raw, dtype=np.float64).reshape((-1, 6))
+                    if len(qr_arr) == n:
+                        if self.che_do == "vi_tri":
+                            yr = qr_arr
+                        elif self.che_do == "van_toc":
+                            yr = _apply_time_diff_grid(qr_arr, grid, out=work_buf1, scratch=grad_scratch) if grid is not None else _safe_time_gradient(t, qr_arr)
+                        elif self.che_do == "gia_toc":
+                            v_r = _apply_time_diff_grid(qr_arr, grid, out=work_buf1, scratch=grad_scratch) if grid is not None else _safe_time_gradient(t, qr_arr)
+                            yr = _apply_time_diff_grid(v_r, grid, out=work_buf2, scratch=grad_scratch) if grid is not None else _safe_time_gradient(t, v_r)
+                        else:
+                            yr = qr_arr
+                        tr_p, yr_p = decimate_min_max_pixels(t, yr, pixel_width=800) if use_decimation else (t, yr)
+                        for i in range(6):
+                            vis_r = bool(self.subplot_visible[i] and self.single_line_visible[i]["calc"])
+                            self.raw_lines[i].set_visible(vis_r)
+                            self.raw_lines[i].set_data(tr_p, yr_p[:, i])
+                except (ValueError, TypeError):
+                    for lr in self.raw_lines:
+                        lr.set_visible(False); lr.set_data([], [])
+            else:
+                for lr in self.raw_lines:
+                    if lr.get_visible():
+                        lr.set_visible(False); lr.set_data([], [])
         toolbar_busy = bool(self.toolbar is not None and getattr(self.toolbar, "mode", ""))
         view_locked = bool(preserve_view or toolbar_busy or getattr(self, "_user_view_locked", False))
         if not view_locked:
@@ -4126,6 +4593,9 @@ class DoThiDescartes:
         self.fig = Figure(figsize=figsize, dpi=100)
         self.fig.subplots_adjust(hspace=0.35)
         self.fig.suptitle("ĐỒ THỊ KHÔNG GIAN TỌA ĐỘ DESCARTES (TCP)")
+        self.motion_mode_info = None
+        self._mode_badge_text = ""
+        self._mode_badge_artist = self.fig.text(0.5, 0.942, "", ha="center", va="top", fontsize=8.5, color="#0f766e", fontweight="bold")
         self.tables = ["vi_tri", "van_toc", "gia_toc"]
         titles = [
             "Vị trí đầu công tác TCP (mm)",
@@ -4179,6 +4649,7 @@ class DoThiDescartes:
         self._explicit_stream_freeze = False
         self._auto_limits = {tbl: (self.axes[tbl].get_xlim(), self.axes[tbl].get_ylim()) for tbl in self.tables}
         self._t_cache = None
+        self.display_space = "rpy" if str(self.che_do).strip().lower() in ("rpy", "orientation", "huong") else "xyz"
         self.canvas = None
         self.toolbar = None
         self._cb_cids = []
@@ -4192,7 +4663,7 @@ class DoThiDescartes:
                 self._cb_cids.append(self.canvas.mpl_connect("button_release_event", self._on_mouse_release_2d))
             except Exception:
                 pass
-            self.canvas.draw_idle()
+        self.set_display_space(self.display_space)
     @staticmethod
     def _pair_matches(a, b):
         return abs(float(a[0]) - float(b[0])) <= 1e-9 and abs(float(a[1]) - float(b[1])) <= 1e-9
@@ -4306,6 +4777,45 @@ class DoThiDescartes:
         if self._last_data is not None:
             extra_kw = dict(getattr(self, "_last_extra_sources", None) or {})
             self.set_data(*self._last_data, t_xyz=getattr(self, "_last_t_xyz", None), **extra_kw)
+    def set_display_space(self, space="xyz"):
+        sp = "rpy" if str(space or "xyz").strip().lower() in ("rpy", "orientation", "huong") else "xyz"
+        self.display_space = sp
+        self._t_cache = None
+        if sp == "rpy":
+            self.fig.suptitle("ĐỒ THỊ HƯỚNG ĐẦU CÔNG TÁC TCP (ROLL / PITCH / YAW)")
+            meta = {
+                "vi_tri": ("Góc định hướng TCP (độ)", "Góc (°)", {"x": "Roll", "y": "Pitch", "z": "Yaw", "tangential": "Tổng góc biến thiên"}),
+                "van_toc": ("Tốc độ góc định hướng TCP (độ/s)", "Tốc độ (°/s)", {"x": "dRoll/dt", "y": "dPitch/dt", "z": "dYaw/dt", "tangential": "|ω_rpy|"}),
+                "gia_toc": ("Gia tốc góc định hướng TCP (độ/s²)", "Gia tốc (°/s²)", {"x": "ddRoll/dt²", "y": "ddPitch/dt²", "z": "ddYaw/dt²", "tangential": "|α_rpy|"}),
+            }
+        else:
+            self.fig.suptitle("ĐỒ THỊ KHÔNG GIAN TỌA ĐỘ DESCARTES (TCP)")
+            meta = {
+                "vi_tri": ("Vị trí đầu công tác TCP (mm)", "Vị trí (mm)", {"x": "X", "y": "Y", "z": "Z", "tangential": "Độ dài cung s"}),
+                "van_toc": ("Vận tốc đầu công tác TCP (mm/s)", "Vận tốc (mm/s)", {"x": "vx", "y": "vy", "z": "vz", "tangential": "Vận tốc dài |V_tcp| (vt)"}),
+                "gia_toc": ("Gia tốc đầu công tác TCP (mm/s²)", "Gia tốc (mm/s²)", {"x": "ax", "y": "ay", "z": "az", "tangential": "Gia tốc dài |A_tcp| (at)"}),
+            }
+        for tbl in self.tables:
+            ax = self.axes[tbl]
+            title_t, ylabel_t, comp_lbls = meta[tbl]
+            ax.set_title(title_t, fontsize=10)
+            ax.set_ylabel(ylabel_t, fontsize=9)
+            for comp, l_text in comp_lbls.items():
+                self.lines[tbl][comp].set_label(l_text)
+            leg = ax.legend(fontsize=8, loc="upper right", ncol=4)
+            if leg is not None:
+                leg.set_visible(bool(self.show_legend))
+        self._user_view_locked = False
+        self._auto_limits = {tbl: (self.axes[tbl].get_xlim(), self.axes[tbl].get_ylim()) for tbl in self.tables}
+        self._redraw_last_data()
+        for tbl in self.tables:
+            ax = self.axes[tbl]
+            if self.table_visible.get(tbl, True) and any(self.single_line_visible[tbl].values()):
+                ax.relim(visible_only=True)
+                ax.autoscale_view(scalex=False, scaley=True)
+            self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
+        if self.canvas is not None:
+            self.canvas.draw_idle()
     def close(self):
         self._last_data = None
         self._last_t_xyz = None
@@ -4313,6 +4823,9 @@ class DoThiDescartes:
         self._last_multi_data = {}
         self._t_cache = None
         self._time_window = None
+        for _attr in ("_p_align_buf", "_s_buf", "_v_buf", "_a_buf", "_at_buf", "_grad_scratch_3d", "_grad_scratch_1d", "_aux_align_buf"):
+            if hasattr(self, _attr):
+                setattr(self, _attr, None)
         _teardown_mpl_tk_widgets(
             getattr(self, "canvas", None),
             getattr(self, "toolbar", None),
@@ -4322,6 +4835,10 @@ class DoThiDescartes:
         self.canvas = None
         try:
             for ax in self.axes.values():
+                try:
+                    ax.callbacks.callbacks.clear()
+                except Exception:
+                    pass
                 ax.cla()
         except Exception:
             pass
@@ -4548,6 +5065,59 @@ class DoThiDescartes:
                     keep_idx = keep_idx[:target_pts]
         return t_in[keep_idx], p_in[keep_idx], s_in[keep_idx], v_in[keep_idx], vt_in[keep_idx], a_in[keep_idx], at_in[keep_idx]
 
+    @staticmethod
+    def _resolve_rpy_source(rpy_val, q_val=None):
+        if rpy_val is not None:
+            return _unwrap_rpy_deg_finite(np.asarray(rpy_val, dtype=np.float64).reshape((-1, 3)))
+        if q_val is not None:
+            return _unwrap_rpy_deg_finite(extract_tcp_rpy_deg_from_joints(q_val, unwrap=True))
+        return None
+
+    def _compute_space_kinematics(self, t_work, p_work, grid_work, *, space=None, v_buf=None, a_buf=None, at_buf=None, grad_scratch_3d=None):
+        sp = space or getattr(self, "display_space", "xyz")
+        p_fin = _fast_all_finite(p_work)
+        use_sm = False
+        if not p_fin:
+            v = _compute_segmented_derivative(t_work, p_work, order=1, smooth_staircase=True, window_s=0.075, grid=grid_work)
+            a = _compute_segmented_derivative(t_work, p_work, order=2, smooth_staircase=True, window_s=0.075, grid=grid_work)
+            if v_buf is not None:
+                v_buf[:] = v
+                v = v_buf
+            if a_buf is not None:
+                a_buf[:] = a
+                a = a_buf
+        else:
+            use_sm = _is_quantized_staircase(p_work, t_work)
+            if use_sm:
+                v = smooth_quantized_derivatives(t_work, p_work, order=1, window_s=0.075, grid=grid_work)
+                a = smooth_quantized_derivatives(t_work, p_work, order=2, window_s=0.075, grid=grid_work)
+                if v_buf is not None:
+                    v_buf[:] = v
+                    v = v_buf
+                if a_buf is not None:
+                    a_buf[:] = a
+                    a = a_buf
+            else:
+                v = _apply_time_diff_grid(p_work, grid_work, out=v_buf, scratch=grad_scratch_3d)
+                a = _apply_time_diff_grid(v, grid_work, out=a_buf, scratch=grad_scratch_3d)
+        if sp == "rpy":
+            omega = _rpy_rates_to_so3_omega_deg_s(p_work, v)
+            vt = np.sqrt(omega[:, 0] ** 2 + omega[:, 1] ** 2 + omega[:, 2] ** 2)
+            if not _fast_all_finite(omega):
+                alpha = _compute_segmented_derivative(t_work, omega, order=1, smooth_staircase=False, window_s=0.075, grid=grid_work)
+            elif use_sm:
+                alpha = smooth_quantized_derivatives(t_work, omega, order=1, window_s=0.075, grid=grid_work)
+            else:
+                alpha = _apply_time_diff_grid(omega, grid_work)
+            at = np.sqrt(alpha[:, 0] ** 2 + alpha[:, 1] ** 2 + alpha[:, 2] ** 2)
+        else:
+            vt = np.sqrt(v[:, 0] ** 2 + v[:, 1] ** 2 + v[:, 2] ** 2)
+            at = np.sqrt(a[:, 0] ** 2 + a[:, 1] ** 2 + a[:, 2] ** 2)
+        if at_buf is not None:
+            at_buf[:] = at
+            at = at_buf
+        return v, vt, a, at, p_fin
+
     def _plot_aux_cartesian_source(self, target_lines, base_times, pts_src, src_times=None, eff_t_end=None, window_bounds=None):
         if not target_lines:
             return
@@ -4588,6 +5158,9 @@ class DoThiDescartes:
         if n_s < 2 or len(p_raw) < 2:
             self._clear_lines_map(target_lines)
             return
+        sp_cur = getattr(self, "display_space", "xyz")
+        if sp_cur == "rpy":
+            p_raw = _unwrap_rpy_deg_finite(p_raw)
         grid_s = _prepare_time_diff_grid(t_raw)
         t_s = grid_s[0]
         if len(p_raw) != n_s:
@@ -4622,24 +5195,7 @@ class DoThiDescartes:
             trim0 = 0
             trim1 = n_s
             s_sub = s_s
-        p_fin = _fast_all_finite(p_work)
-        if not p_fin:
-            v_w = _compute_segmented_derivative(t_work, p_work, order=1, smooth_staircase=True, window_s=0.075, grid=grid_work)
-            vt_w = np.sqrt(v_w[:, 0] ** 2 + v_w[:, 1] ** 2 + v_w[:, 2] ** 2)
-            a_w = _compute_segmented_derivative(t_work, p_work, order=2, smooth_staircase=True, window_s=0.075, grid=grid_work)
-            at_w = _compute_segmented_derivative(t_work, vt_w, order=1, smooth_staircase=False, window_s=0.075, grid=grid_work)
-        else:
-            use_sm = _is_quantized_staircase(p_work, t_work)
-            if use_sm:
-                v_w = smooth_quantized_derivatives(t_work, p_work, order=1, window_s=0.075, grid=grid_work)
-                vt_w = np.sqrt(v_w[:, 0] ** 2 + v_w[:, 1] ** 2 + v_w[:, 2] ** 2)
-                a_w = smooth_quantized_derivatives(t_work, p_work, order=2, window_s=0.075, grid=grid_work)
-                at_w = smooth_quantized_derivatives(t_work, vt_w, order=1, window_s=0.075, grid=grid_work)
-            else:
-                v_w = _apply_time_diff_grid(p_work, grid_work)
-                vt_w = np.sqrt(v_w[:, 0] ** 2 + v_w[:, 1] ** 2 + v_w[:, 2] ** 2)
-                a_w = _apply_time_diff_grid(v_w, grid_work)
-                at_w = _apply_time_diff_grid(vt_w, grid_work)
+        v_w, vt_w, a_w, at_w, p_fin = self._compute_space_kinematics(t_work, p_work, grid_work, space=sp_cur)
         t_plot = t_work[trim0:trim1]
         p_plot = p_work[trim0:trim1]
         v_plot = v_w[trim0:trim1]
@@ -4663,7 +5219,14 @@ class DoThiDescartes:
 
     _UNSET_CALC = object()
 
-    def set_data(self, times, xyz_points=None, t_xyz=None, *, preserve_view=False, t_end=None, markers=None, stm_times=None, stm_xyz=None, enc_times=None, enc_xyz=None, calc_times=None, calc_xyz=_UNSET_CALC, xyz_calc=_UNSET_CALC, xyz_stm=None, xyz_enc=None, t_stm=None, t_enc=None, t_calc=None, **kwargs):
+    def set_motion_mode_info(self, mode_info=None):
+        return _apply_figure_mode_badge(self, mode_info)
+    def set_data(self, times, xyz_points=None, t_xyz=None, *, preserve_view=False, t_end=None, markers=None, stm_times=None, stm_xyz=None, enc_times=None, enc_xyz=None, calc_times=None, calc_xyz=_UNSET_CALC, xyz_calc=_UNSET_CALC, xyz_stm=None, xyz_enc=None, rpy_calc=_UNSET_CALC, rpy_stm=None, rpy_enc=None, q_calc=None, q_stm=None, q_enc=None, joint_angles=None, t_stm=None, t_enc=None, t_calc=None, **kwargs):
+        _mm = kwargs.get("motion_mode")
+        if _mm is None and isinstance(xyz_points, dict):
+            _mm = xyz_points.get("motion_mode")
+        if _mm is not None:
+            self.set_motion_mode_info(_mm)
         if t_end is not None and float(t_end) > 0.0:
             self.t_end_limit = float(t_end)
             self._stream_plot_frozen = True
@@ -4677,6 +5240,10 @@ class DoThiDescartes:
             calc_xyz = None
         if xyz_calc is self._UNSET_CALC:
             xyz_calc = None
+        if rpy_calc is self._UNSET_CALC:
+            rpy_calc = None
+        if q_calc is None and joint_angles is not None:
+            q_calc = joint_angles
         multi_mode = (
             isinstance(xyz_points, dict)
             or calc_xyz is not None
@@ -4685,6 +5252,12 @@ class DoThiDescartes:
             or xyz_stm is not None
             or enc_xyz is not None
             or xyz_enc is not None
+            or rpy_calc is not None
+            or rpy_stm is not None
+            or rpy_enc is not None
+            or q_calc is not None
+            or q_stm is not None
+            or q_enc is not None
             or explicit_calc_none
         )
         dict_had_calc_key = False
@@ -4697,14 +5270,35 @@ class DoThiDescartes:
                 stm_xyz = d_pts.get("stm")
             if enc_xyz is None and xyz_enc is None:
                 enc_xyz = d_pts.get("enc")
+            if rpy_calc is None:
+                rpy_calc = d_pts.get("rpy_calc")
+            if rpy_stm is None:
+                rpy_stm = d_pts.get("rpy_stm")
+            if rpy_enc is None:
+                rpy_enc = d_pts.get("rpy_enc")
+            if q_calc is None:
+                q_calc = d_pts.get("q_calc") if d_pts.get("q_calc") is not None else d_pts.get("joint_angles")
+            if q_stm is None:
+                q_stm = d_pts.get("q_stm")
+            if q_enc is None:
+                q_enc = d_pts.get("q_enc")
             xyz_points = None
         eff_calc_xyz = calc_xyz if calc_xyz is not None else xyz_calc
         eff_stm_xyz = stm_xyz if stm_xyz is not None else xyz_stm
         eff_enc_xyz = enc_xyz if enc_xyz is not None else xyz_enc
+        _saved_calc_xyz = eff_calc_xyz if eff_calc_xyz is not None else xyz_points
+        _saved_stm_xyz = eff_stm_xyz
+        _saved_enc_xyz = eff_enc_xyz
+        sp_cur = getattr(self, "display_space", "xyz")
+        if sp_cur == "rpy":
+            eff_calc_xyz = self._resolve_rpy_source(rpy_calc, q_calc)
+            eff_stm_xyz = self._resolve_rpy_source(rpy_stm, q_stm)
+            eff_enc_xyz = self._resolve_rpy_source(rpy_enc, q_enc)
+            xyz_points = eff_calc_xyz
         eff_calc_t = calc_times if calc_times is not None else t_calc
         eff_stm_t = stm_times if stm_times is not None else t_stm
         eff_enc_t = enc_times if enc_times is not None else t_enc
-        if multi_mode:
+        if multi_mode and sp_cur != "rpy":
             if eff_calc_xyz is not None:
                 xyz_points = eff_calc_xyz
                 if t_xyz is None and eff_calc_t is not None:
@@ -4714,7 +5308,16 @@ class DoThiDescartes:
             else:
                 xyz_points = None
                 eff_calc_xyz = None
-        if times is None or (xyz_points is None and eff_stm_xyz is None and eff_enc_xyz is None):
+        elif sp_cur == "rpy" and eff_calc_xyz is not None and t_xyz is None and eff_calc_t is not None:
+            t_xyz = eff_calc_t
+        has_any_saved = (
+            _saved_calc_xyz is not None
+            or _saved_stm_xyz is not None
+            or _saved_enc_xyz is not None
+            or rpy_calc is not None or rpy_stm is not None or rpy_enc is not None
+            or q_calc is not None or q_stm is not None or q_enc is not None
+        )
+        if times is None or (xyz_points is None and eff_stm_xyz is None and eff_enc_xyz is None and not (sp_cur == "rpy" and has_any_saved)):
             self.clear()
             return
         t_raw = times if (isinstance(times, np.ndarray) and times.dtype == np.float64 and times.ndim == 1) else np.asarray(times, dtype=np.float64).ravel()
@@ -4728,19 +5331,31 @@ class DoThiDescartes:
                 if t_xyz is None:
                     xyz_points = None
                     eff_calc_xyz = None
+                    _saved_calc_xyz = None
                 if eff_stm_t is None:
                     eff_stm_xyz = None
+                    _saved_stm_xyz = None
                 if eff_enc_t is None:
                     eff_enc_xyz = None
+                    _saved_enc_xyz = None
             elif n_keep < n_full:
                 t_raw = t_raw[mask_t]
-                if xyz_points is not None and t_xyz is None and len(xyz_points) == n_full:
-                    xyz_points = np.asarray(xyz_points, dtype=np.float64)[mask_t]
-                    eff_calc_xyz = xyz_points
-                if eff_stm_xyz is not None and eff_stm_t is None and len(eff_stm_xyz) == n_full:
-                    eff_stm_xyz = np.asarray(eff_stm_xyz, dtype=np.float64)[mask_t]
-                if eff_enc_xyz is not None and eff_enc_t is None and len(eff_enc_xyz) == n_full:
-                    eff_enc_xyz = np.asarray(eff_enc_xyz, dtype=np.float64)[mask_t]
+                if t_xyz is None:
+                    if xyz_points is not None and len(xyz_points) == n_full:
+                        xyz_points = np.asarray(xyz_points, dtype=np.float64)[mask_t]
+                        eff_calc_xyz = xyz_points
+                    if _saved_calc_xyz is not None and len(_saved_calc_xyz) == n_full:
+                        _saved_calc_xyz = np.asarray(_saved_calc_xyz, dtype=np.float64)[mask_t]
+                if eff_stm_t is None:
+                    if eff_stm_xyz is not None and len(eff_stm_xyz) == n_full:
+                        eff_stm_xyz = np.asarray(eff_stm_xyz, dtype=np.float64)[mask_t]
+                    if _saved_stm_xyz is not None and len(_saved_stm_xyz) == n_full:
+                        _saved_stm_xyz = np.asarray(_saved_stm_xyz, dtype=np.float64)[mask_t]
+                if eff_enc_t is None:
+                    if eff_enc_xyz is not None and len(eff_enc_xyz) == n_full:
+                        eff_enc_xyz = np.asarray(eff_enc_xyz, dtype=np.float64)[mask_t]
+                    if _saved_enc_xyz is not None and len(_saved_enc_xyz) == n_full:
+                        _saved_enc_xyz = np.asarray(_saved_enc_xyz, dtype=np.float64)[mask_t]
             if t_xyz is not None and xyz_points is not None:
                 tx_arr = np.asarray(t_xyz, dtype=np.float64).ravel()
                 px_arr = np.asarray(xyz_points, dtype=np.float64).reshape((-1, 3))
@@ -4778,15 +5393,21 @@ class DoThiDescartes:
                         eff_enc_xyz = pe_arr[m_te]
             if len(t_raw) >= 2 and float(t_raw[-1]) >= eff_t_end - 1e-6:
                 self._stream_plot_frozen = True
-        self._last_data = (t_raw, xyz_points)
+        self._last_data = (t_raw, _saved_calc_xyz if sp_cur == "rpy" else xyz_points)
         self._last_t_xyz = t_xyz
         self._last_extra_sources = {
-            "stm_xyz": eff_stm_xyz,
+            "stm_xyz": _saved_stm_xyz,
             "stm_times": eff_stm_t,
-            "enc_xyz": eff_enc_xyz,
+            "enc_xyz": _saved_enc_xyz,
             "enc_times": eff_enc_t,
-            "calc_xyz": eff_calc_xyz,
+            "calc_xyz": _saved_calc_xyz,
             "calc_times": eff_calc_t,
+            "rpy_calc": rpy_calc,
+            "rpy_stm": rpy_stm,
+            "rpy_enc": rpy_enc,
+            "q_calc": q_calc,
+            "q_stm": q_stm,
+            "q_enc": q_enc,
             "t_end": eff_t_end,
             "multi_mode": multi_mode,
         }
@@ -4852,6 +5473,8 @@ class DoThiDescartes:
                     p = p[keep_d]
                 t_raw = t_raw[keep_d]
                 n = len(t_raw)
+        if sp_cur == "rpy":
+            p = _unwrap_rpy_deg_finite(p)
         grid = _prepare_time_diff_grid(t_raw)
         t = grid[0]
         if t_xyz is not None or len(p) != n:
@@ -4862,7 +5485,6 @@ class DoThiDescartes:
             p = align_series_to_time(t, p, src_times=t_xyz, cols=3, out=pbuf)
             if p is None:
                 return
-        p_all_fin = _fast_all_finite(p)
         s_arc = getattr(self, "_s_buf", None)
         if s_arc is None or s_arc.shape != (n,):
             s_arc = np.empty(n, dtype=np.float64)
@@ -4870,7 +5492,7 @@ class DoThiDescartes:
         s_arc = _compute_segmented_arc_length(p, out=s_arc)
         p_mid = p[n >> 1]
         t_sig = (
-            n, len(p),
+            sp_cur, n, len(p),
             float(t_raw[0]), float(t_raw[n >> 2]), float(t_raw[n >> 1]), float(t_raw[(3 * n) >> 2]), float(t_raw[-1]),
             float(p[0, 0]), float(p[0, 1]), float(p[0, 2]),
             float(p_mid[0]), float(p_mid[1]), float(p_mid[2]),
@@ -4878,18 +5500,12 @@ class DoThiDescartes:
         )
         self._t_cache = (t_sig, t, s_arc, p)
         grad_scratch_3d = None
-        grad_scratch_1d = None
         if not grid[1] and n > 2:
             gs3 = getattr(self, "_grad_scratch_3d", None)
             if gs3 is None or gs3.shape != (n - 2, 3):
                 gs3 = np.empty((n - 2, 3), dtype=np.float64)
                 self._grad_scratch_3d = gs3
             grad_scratch_3d = gs3
-            gs1 = getattr(self, "_grad_scratch_1d", None)
-            if gs1 is None or gs1.shape != (n - 2,):
-                gs1 = np.empty(n - 2, dtype=np.float64)
-                self._grad_scratch_1d = gs1
-            grad_scratch_1d = gs1
         v_buf = getattr(self, "_v_buf", None)
         if v_buf is None or v_buf.shape != (n, 3):
             v_buf = np.empty((n, 3), dtype=np.float64)
@@ -4902,42 +5518,9 @@ class DoThiDescartes:
         if at_buf is None or at_buf.shape != (n,):
             at_buf = np.empty(n, dtype=np.float64)
             self._at_buf = at_buf
-        if not p_all_fin:
-            v = _compute_segmented_derivative(t, p, order=1, smooth_staircase=True, window_s=0.075, grid=grid)
-            v_buf[:] = v
-            v = v_buf
-            vt = np.sqrt(v[:, 0] ** 2 + v[:, 1] ** 2 + v[:, 2] ** 2)
-            a = _compute_segmented_derivative(t, p, order=2, smooth_staircase=True, window_s=0.075, grid=grid)
-            a_buf[:] = a
-            a = a_buf
-            at = _compute_segmented_derivative(t, vt, order=1, smooth_staircase=False, window_s=0.075, grid=grid)
-            at_buf[:] = at
-            at = at_buf
-        else:
-            use_smooth_xyz = _is_quantized_staircase(p, t)
-            if use_smooth_xyz:
-                v = smooth_quantized_derivatives(t, p, order=1, window_s=0.075, grid=grid)
-                v_buf[:] = v
-                v = v_buf
-            else:
-                v = _apply_time_diff_grid(p, grid, out=v_buf, scratch=grad_scratch_3d)
-            vx = v[:, 0]
-            vy = v[:, 1]
-            vz = v[:, 2]
-            vt = vx * vx
-            vt += vy * vy
-            vt += vz * vz
-            np.sqrt(vt, out=vt)
-            if use_smooth_xyz:
-                a = smooth_quantized_derivatives(t, p, order=2, window_s=0.075, grid=grid)
-                a_buf[:] = a
-                a = a_buf
-                at = smooth_quantized_derivatives(t, vt, order=1, window_s=0.075, grid=grid)
-                at_buf[:] = at
-                at = at_buf
-            else:
-                a = _apply_time_diff_grid(v, grid, out=a_buf, scratch=grad_scratch_3d)
-                at = _apply_time_diff_grid(vt, grid, out=at_buf, scratch=grad_scratch_1d)
+        v, vt, a, at, p_all_fin = self._compute_space_kinematics(
+            t, p, grid, space=sp_cur, v_buf=v_buf, a_buf=a_buf, at_buf=at_buf, grad_scratch_3d=grad_scratch_3d
+        )
         use_decimation = n > 1500
         if use_decimation:
             t_plot, p_plot, s_plot, v_plot, vt_plot, a_plot, at_plot = self._decimate_cartesian_channels(
@@ -4987,7 +5570,12 @@ class DoThiDescartes:
         if self._last_data is None:
             return 0.0
         _, pts = self._last_data
-        p = np.asarray(pts, dtype=float).reshape((-1, 3))
+        if pts is None:
+            return 0.0
+        try:
+            p = np.asarray(pts, dtype=float).reshape((-1, 3))
+        except (ValueError, TypeError):
+            return 0.0
         if len(p) < 2:
             return 0.0
         if not _fast_all_finite(p):
@@ -4999,7 +5587,12 @@ class DoThiDescartes:
         if self._last_data is None:
             return 1.0
         _, pts = self._last_data
-        p = np.asarray(pts, dtype=float).reshape((-1, 3))
+        if pts is None:
+            return 1.0
+        try:
+            p = np.asarray(pts, dtype=float).reshape((-1, 3))
+        except (ValueError, TypeError):
+            return 1.0
         if len(p) < 2:
             return 1.0
         if not _fast_all_finite(p):
@@ -5016,11 +5609,20 @@ class DoThiDescartes:
         if self._last_data is None:
             return False
         t, pts = self._last_data
+        extra_src = getattr(self, "_last_extra_sources", None) or {}
+        sp_cur = getattr(self, "display_space", "xyz")
+        is_rpy = (sp_cur == "rpy")
+        if is_rpy:
+            pts = self._resolve_rpy_source(extra_src.get("rpy_calc"), extra_src.get("q_calc"))
+        if pts is None:
+            return False
         t_xyz = getattr(self, "_last_t_xyz", None)
         t_raw = np.asarray(t, dtype=np.float64).ravel()
         p = np.asarray(pts, dtype=np.float64).reshape((-1, 3))
-        if len(t_raw) == 0:
+        if len(t_raw) == 0 or len(p) == 0:
             return False
+        if is_rpy:
+            p = _unwrap_rpy_deg_finite(p)
         t_safe = _sanitize_monotonic_time(t_raw)
         if t_xyz is not None or len(t_raw) != len(p):
             if len(t_safe) < 2 or len(p) < 2:
@@ -5033,12 +5635,19 @@ class DoThiDescartes:
             s_arc = _compute_segmented_arc_length(p).reshape((-1, 1))
         else:
             s_arc = np.zeros((1, 1), dtype=np.float64)
-        v = _safe_time_gradient(p, t_raw, t_safe)
-        vt = np.linalg.norm(v, axis=1, keepdims=True)
-        a = _safe_time_gradient(v, t_raw, t_safe)
-        at = _safe_time_gradient(vt.ravel(), t_raw, t_safe).reshape((-1, 1))
-        full = np.hstack([t_arr, p, s_arc, v, vt, a, at])
-        headers = ["time_s", "x_mm", "y_mm", "z_mm", "s_mm", "vx_mm_s", "vy_mm_s", "vz_mm_s", "vt_mm_s", "ax_mm_s2", "ay_mm_s2", "az_mm_s2", "at_mm_s2"]
+        if len(p) >= 3:
+            grid_exp = _prepare_time_diff_grid(t_safe)
+            v, vt, a, at, _ = self._compute_space_kinematics(grid_exp[0], p, grid_exp, space=sp_cur)
+        else:
+            v = np.zeros_like(p)
+            vt = np.zeros(len(p), dtype=np.float64)
+            a = np.zeros_like(p)
+            at = np.zeros(len(p), dtype=np.float64)
+        full = np.hstack([t_arr, p, s_arc, v, vt.reshape((-1, 1)), a, at.reshape((-1, 1))])
+        if is_rpy:
+            headers = ["time_s", "roll_deg", "pitch_deg", "yaw_deg", "theta_arc_deg", "droll_deg_s", "dpitch_deg_s", "dyaw_deg_s", "omega_rpy_deg_s", "ddroll_deg_s2", "ddpitch_deg_s2", "ddyaw_deg_s2", "alpha_rpy_deg_s2"]
+        else:
+            headers = ["time_s", "x_mm", "y_mm", "z_mm", "s_mm", "vx_mm_s", "vy_mm_s", "vz_mm_s", "vt_mm_s", "ax_mm_s2", "ay_mm_s2", "az_mm_s2", "at_mm_s2"]
         import csv
         try:
             with open(filepath, "w", newline="", encoding="utf-8") as f:
@@ -5052,11 +5661,19 @@ class DoThiDescartes:
         if self._last_data is None:
             return None
         t, pts = self._last_data
+        extra_src = getattr(self, "_last_extra_sources", None) or {}
+        sp_cur = getattr(self, "display_space", "xyz")
+        if sp_cur == "rpy":
+            pts = self._resolve_rpy_source(extra_src.get("rpy_calc"), extra_src.get("q_calc"))
         t_xyz = getattr(self, "_last_t_xyz", None)
         if t is None or pts is None or len(t) < 3:
             return None
         t_raw = np.asarray(t, dtype=np.float64).ravel()
         p = np.asarray(pts, dtype=np.float64).reshape((-1, 3))
+        if len(p) < 2:
+            return None
+        if sp_cur == "rpy":
+            p = _unwrap_rpy_deg_finite(p)
         t_safe = _sanitize_monotonic_time(t_raw)
         if t_xyz is not None or len(t_raw) != len(p):
             if len(t_safe) < 2 or len(p) < 2:
@@ -5064,21 +5681,17 @@ class DoThiDescartes:
             p = align_series_to_time(t_safe, p, src_times=t_xyz, cols=3)
             if p is None:
                 return None
-        if not _fast_all_finite(p):
-            v = _compute_segmented_derivative(t_safe, p, order=1)
-            a = _compute_segmented_derivative(t_safe, p, order=2)
-            v = np.where(np.isfinite(v), v, 0.0)
-            a = np.where(np.isfinite(a), a, 0.0)
-            vt = np.linalg.norm(v, axis=1)
-            at = _compute_segmented_derivative(t_safe, vt, order=1)
-            at = np.where(np.isfinite(at), at, 0.0)
-        else:
+        if _fast_all_finite(p):
             t_u_p, p_u_p, _ = _coalesce_duplicate_time_samples(t_raw, p) if len(t_raw) == len(p) else (t_safe, p, None)
             grid = _prepare_time_diff_grid(t_u_p)
-            v = _apply_time_diff_grid(p_u_p, grid)
-            vt = np.linalg.norm(v, axis=1)
-            a = _apply_time_diff_grid(v, grid)
-            at = _apply_time_diff_grid(vt, grid)
+            v, vt, a, at, _ = self._compute_space_kinematics(grid[0], p_u_p, grid, space=sp_cur)
+        else:
+            grid = _prepare_time_diff_grid(t_safe)
+            v, vt, a, at, _ = self._compute_space_kinematics(grid[0], p, grid, space=sp_cur)
+            v = np.where(np.isfinite(v), v, 0.0)
+            a = np.where(np.isfinite(a), a, 0.0)
+            vt = np.where(np.isfinite(vt), vt, 0.0)
+            at = np.where(np.isfinite(at), at, 0.0)
         norm_a = np.linalg.norm(a, axis=1)
         return {
             "max_tangential_speed_mm_s": float(np.max(vt)),
@@ -5098,6 +5711,9 @@ class DoThiDescartes:
         eff_hi = min(hi, float(eff_end_w)) if (eff_end_w is not None and float(eff_end_w) > 0.0) else hi
         if self._last_data is not None:
             times, xyz_points = self._last_data
+            sp_cur = getattr(self, "display_space", "xyz")
+            if sp_cur == "rpy":
+                xyz_points = self._resolve_rpy_source(extra_src.get("rpy_calc"), extra_src.get("q_calc"))
             t_xyz = getattr(self, "_last_t_xyz", None)
             t_raw = times if (isinstance(times, np.ndarray) and times.dtype == np.float64 and times.ndim == 1) else np.asarray(times, dtype=np.float64).ravel()
             if eff_end_w is not None and float(eff_end_w) > 0.0 and len(t_raw) > 0:
@@ -5127,9 +5743,11 @@ class DoThiDescartes:
                         t_raw = t_raw[keep_dw]
                         n = len(t_raw)
                 if n >= 2 and len(p) >= 2:
+                    if sp_cur == "rpy":
+                        p = _unwrap_rpy_deg_finite(p)
                     p_mid = p[len(p) >> 1]
                     t_sig = (
-                        n, len(p),
+                        sp_cur, n, len(p),
                         float(t_raw[0]), float(t_raw[n >> 2]), float(t_raw[n >> 1]), float(t_raw[(3 * n) >> 2]), float(t_raw[-1]),
                         float(p[0, 0]), float(p[0, 1]), float(p[0, 2]),
                         float(p_mid[0]), float(p_mid[1]), float(p_mid[2]),
@@ -5183,7 +5801,6 @@ class DoThiDescartes:
                             trim0 = s0 - g0
                             trim1 = trim0 + (s1 - s0)
                             p_pad = p[g0:g1]
-                            pad_fin = _fast_all_finite(p_pad)
                             grid_sub = _prepare_time_diff_grid(t[g0:g1])
                             m_pad = len(p_pad)
                             win_v = getattr(self, "_win_v_buf", None)
@@ -5194,31 +5811,9 @@ class DoThiDescartes:
                             if win_a is None or win_a.shape != (m_pad, 3):
                                 win_a = np.empty((m_pad, 3), dtype=np.float64)
                                 self._win_a_buf = win_a
-                            if not pad_fin:
-                                v_pad = _compute_segmented_derivative(grid_sub[0], p_pad, order=1, smooth_staircase=True, window_s=0.075, grid=grid_sub)
-                                win_v[:] = v_pad
-                                v_pad = win_v
-                                vt_pad = np.sqrt(v_pad[:, 0] ** 2 + v_pad[:, 1] ** 2 + v_pad[:, 2] ** 2)
-                                a_pad = _compute_segmented_derivative(grid_sub[0], p_pad, order=2, smooth_staircase=True, window_s=0.075, grid=grid_sub)
-                                win_a[:] = a_pad
-                                a_pad = win_a
-                                at_pad = _compute_segmented_derivative(grid_sub[0], vt_pad, order=1, smooth_staircase=False, window_s=0.075, grid=grid_sub)
-                            else:
-                                use_smooth_pad = _is_quantized_staircase(p_pad, grid_sub[0])
-                                if use_smooth_pad:
-                                    v_pad = smooth_quantized_derivatives(grid_sub[0], p_pad, order=1, window_s=0.075, grid=grid_sub)
-                                    win_v[:] = v_pad
-                                    v_pad = win_v
-                                    vt_pad = np.sqrt(v_pad[:, 0] ** 2 + v_pad[:, 1] ** 2 + v_pad[:, 2] ** 2)
-                                    a_pad = smooth_quantized_derivatives(grid_sub[0], p_pad, order=2, window_s=0.075, grid=grid_sub)
-                                    win_a[:] = a_pad
-                                    a_pad = win_a
-                                    at_pad = smooth_quantized_derivatives(grid_sub[0], vt_pad, order=1, window_s=0.075, grid=grid_sub)
-                                else:
-                                    v_pad = _apply_time_diff_grid(p_pad, grid_sub, out=win_v)
-                                    vt_pad = np.sqrt(v_pad[:, 0] ** 2 + v_pad[:, 1] ** 2 + v_pad[:, 2] ** 2)
-                                    a_pad = _apply_time_diff_grid(v_pad, grid_sub, out=win_a)
-                                    at_pad = _apply_time_diff_grid(vt_pad, grid_sub)
+                            v_pad, vt_pad, a_pad, at_pad, pad_fin = self._compute_space_kinematics(
+                                grid_sub[0], p_pad, grid_sub, space=sp_cur, v_buf=win_v, a_buf=win_a
+                            )
                             t_sub = grid_sub[0][trim0:trim1]
                             p_sub = p_pad[trim0:trim1]
                             s_sub = s_arc[s0:s1]
@@ -5258,8 +5853,14 @@ class DoThiDescartes:
                                     self.lines[tbl][comp].set_visible(bool(self.table_visible.get(tbl, True) and vis_map.get(comp, True)))
                 else:
                     self._clear_lines_map(self.lines)
-            self._plot_aux_cartesian_source(getattr(self, "stm_lines", None), t_raw, extra_src.get("stm_xyz"), src_times=extra_src.get("stm_times"), eff_t_end=eff_end_w, window_bounds=(lo, eff_hi))
-            self._plot_aux_cartesian_source(getattr(self, "enc_lines", None), t_raw, extra_src.get("enc_xyz"), src_times=extra_src.get("enc_times"), eff_t_end=eff_end_w, window_bounds=(lo, eff_hi))
+            if sp_cur == "rpy":
+                stm_src_w = self._resolve_rpy_source(extra_src.get("rpy_stm"), extra_src.get("q_stm"))
+                enc_src_w = self._resolve_rpy_source(extra_src.get("rpy_enc"), extra_src.get("q_enc"))
+            else:
+                stm_src_w = extra_src.get("stm_xyz")
+                enc_src_w = extra_src.get("enc_xyz")
+            self._plot_aux_cartesian_source(getattr(self, "stm_lines", None), t_raw, stm_src_w, src_times=extra_src.get("stm_times"), eff_t_end=eff_end_w, window_bounds=(lo, eff_hi))
+            self._plot_aux_cartesian_source(getattr(self, "enc_lines", None), t_raw, enc_src_w, src_times=extra_src.get("enc_times"), eff_t_end=eff_end_w, window_bounds=(lo, eff_hi))
         x_lo, x_hi = (lo, eff_hi) if eff_hi > lo else (lo, lo + 0.1)
         for tbl, ax in self.axes.items():
             ax.set_xlim(x_lo, x_hi)

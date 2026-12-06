@@ -10,6 +10,25 @@ import time
 DEFAULT_MAX_TELEMETRY_FILES = 20
 
 
+def _json_default(obj):
+    """Chuyển đổi an toàn NumPy ndarray/scalar hoặc kiểu lạ sang dạng chuẩn JSON."""
+    if callable(getattr(obj, "tolist", None)):
+        try:
+            return obj.tolist()
+        except Exception:
+            pass
+    if callable(getattr(obj, "item", None)):
+        try:
+            return obj.item()
+        except Exception:
+            pass
+    if isinstance(obj, (bytes, bytearray, memoryview)):
+        return bytes(obj).hex()
+    if isinstance(obj, (set, frozenset, tuple)):
+        return list(obj)
+    return str(obj)
+
+
 def _coerce_max_files(max_files):
     try:
         val = int(float(max_files))
@@ -37,20 +56,21 @@ def prune_telemetry_files(folder, max_files=DEFAULT_MAX_TELEMETRY_FILES, exclude
         entries = [entry for entry in folder_path.iterdir() if entry.name.startswith("run_") and entry.name.endswith(".jsonl")]
     except OSError:
         return 0
-    if len(entries) <= limit:
-        return 0
+    excluded_count = 0
     for entry in entries:
         try:
             if excl_resolved is not None and entry.resolve() == excl_resolved:
+                excluded_count += 1
                 continue
             candidates.append((entry.stat().st_mtime_ns, entry.name, entry))
         except OSError:
             continue
-    if len(candidates) <= limit:
+    allowed_candidates = max(0, limit - excluded_count)
+    if len(candidates) <= allowed_candidates:
         return 0
     candidates.sort()
     removed = 0
-    for _, _, old_file in candidates[: len(candidates) - limit]:
+    for _, _, old_file in candidates[: len(candidates) - allowed_candidates]:
         try:
             old_file.unlink(missing_ok=True)
             removed += 1
@@ -144,12 +164,15 @@ def replay_capture_status_stream(path):
     encoder = []
     commanded = []
     faults = []
+    estop_tripped = []
     flags = []
     queued = []
     brake_released = []
     alarm_bypassed = []
     rx_overflow = []
     firmware_version = []
+    rpy_list = []
+    has_rpy = False
     diagnostics = []
     max_dropped_before = 0
     st_size = STATUS_STRUCT.size
@@ -218,16 +241,20 @@ def replay_capture_status_stream(path):
             seq_val = 0
         if kind in status_kinds:
             rlen = len(raw)
+            row_rpy = row.get("rpy")
+            if row_rpy is not None:
+                has_rpy = True
             if rlen == st_size:
                 u = st_unpack(raw, 0)
                 ver = int(u[16])
                 brk = bool(u[15] & 0x8000) if ver >= 9 else (bool(u[1] & 1) if ver >= 1 else bool((u[15] & 0x8000) or (u[1] & 1)))
                 rx_ovf = bool((u[15] & 0x0400) or (ver == 0 and (u[15] & 0x0200) and u[1] == 0 and u[2] == 0 and u[0] == 0))
-                st = (u[0], u[1], u[2], u[3:9], u[9:15], u[15] & 0xFF, brk, bool(u[15] & 0x4000) if ver >= 10 else False, rx_ovf, ver)
+                qv = (u[15] & 0x1F) if ver >= 10 else (u[15] & 0xFF)
+                st = (u[0], u[1], u[2], u[3:9], u[9:15], qv, brk, bool(u[15] & 0x4000) if ver >= 10 else False, rx_ovf, ver, bool(u[2] & 0x40), row_rpy)
             elif rlen == leg_size:
                 u = leg_unpack(raw, 0)
                 rx_ovf = bool((u[15] & 0x0400) or ((u[15] & 0x0200) and u[1] == 0 and u[2] == 0 and u[0] == 0))
-                st = (u[0], u[1], u[2], u[3:9], u[9:15], u[15] & 0xFF, bool((u[15] & 0x8000) or (u[1] & 1)), False, rx_ovf, 0)
+                st = (u[0], u[1], u[2], u[3:9], u[9:15], u[15] & 0xFF, bool((u[15] & 0x8000) or (u[1] & 1)), False, rx_ovf, 0, bool(u[2] & 0x40), row_rpy)
             else:
                 continue
             status_append((host_key, cur_idx, seq_val, st))
@@ -256,12 +283,14 @@ def replay_capture_status_stream(path):
     enc_append = encoder.append
     cmd_append = commanded.append
     flt_append = faults.append
+    est_append = estop_tripped.append
     flg_append = flags.append
     q_append = queued.append
     brk_append = brake_released.append
     byp_append = alarm_bypassed.append
     rxo_append = rx_overflow.append
     fwv_append = firmware_version.append
+    rpy_append = rpy_list.append
     for _, _, _, st in status_entries:
         up = st[0]
         if t0_ms is None:
@@ -277,6 +306,9 @@ def replay_capture_status_stream(path):
         byp_append(st[7])
         rxo_append(st[8])
         fwv_append(st[9])
+        est_append(st[10])
+        if has_rpy:
+            rpy_append(st[11])
 
     if diag_Entries := diag_entries:
         diagnostics = [item[3] for item in diag_Entries]
@@ -291,13 +323,15 @@ def replay_capture_status_stream(path):
             n_st = len(self.get("uptime_ms", ()))
             if n_st == 0:
                 return iter(())
-            return (
-                {
+            rpy_seq = self.get("rpy")
+            for i in range(n_st):
+                item = {
                     "uptime_ms": self["uptime_ms"][i],
                     "times_s": self["times_s"][i],
                     "encoder": self["encoder"][i],
                     "commanded": self["commanded"][i],
                     "faults": self["faults"][i],
+                    "estop_tripped": self["estop_tripped"][i],
                     "flags": self["flags"][i],
                     "queued": self["queued"][i],
                     "brake_released": self["brake_released"][i],
@@ -305,10 +339,11 @@ def replay_capture_status_stream(path):
                     "rx_overflow": self["rx_overflow"][i],
                     "firmware_version": self["firmware_version"][i],
                 }
-                for i in range(n_st)
-            )
+                if rpy_seq is not None:
+                    item["rpy"] = rpy_seq[i]
+                yield item
 
-    return _ReplayStreamDict({
+    out = _ReplayStreamDict({
         "metadata": metadata,
         "status_count": len(uptime_ms),
         "uptime_ms": uptime_ms,
@@ -316,6 +351,7 @@ def replay_capture_status_stream(path):
         "encoder": encoder,
         "commanded": commanded,
         "faults": faults,
+        "estop_tripped": estop_tripped,
         "flags": flags,
         "queued": queued,
         "brake_released": brake_released,
@@ -327,6 +363,9 @@ def replay_capture_status_stream(path):
         "dropped": dropped,
         "complete": end_summary is not None,
     })
+    if has_rpy:
+        out["rpy"] = rpy_list
+    return out
 
 
 class Capture:
@@ -344,6 +383,7 @@ class Capture:
         self._write_disabled = False
         self._closed = False
         self._io_lock = threading.Lock()
+        self._write_op_lock = threading.Lock()
         self._flush_cond = threading.Condition(self._io_lock)
         self._seq_lock = threading.Lock()
         self._enqueued_seq = 0
@@ -353,9 +393,8 @@ class Capture:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.stream = self.path.open('w', encoding='utf-8')
-            self._flush_unlocked(json.dumps({'metadata': metadata}, ensure_ascii=False) + '\n')
-            if "du_lieu" in self.path.parts:
-                self._safe_prune(max(1, self.max_files - 1), exclude=self.path)
+            self._flush_unlocked(json.dumps({'metadata': metadata}, ensure_ascii=False, default=_json_default) + '\n')
+            self._safe_prune(self.max_files, exclude=self.path)
             if not self._write_disabled:
                 self.worker = threading.Thread(target=self._write, daemon=True)
                 self.worker.start()
@@ -421,8 +460,12 @@ class Capture:
             return False
         try:
             if text:
-                stream.write(text)
-            stream.flush()
+                with self._write_op_lock:
+                    stream.write(text)
+                    stream.flush()
+            else:
+                with self._write_op_lock:
+                    stream.flush()
             return True
         except (OSError, ValueError) as exc:
             self._disable_unlocked(exc, text.count('\n') if text else 0)
@@ -507,6 +550,7 @@ class Capture:
             }
             return self._enqueue_entry(entry)
         except Exception as exc:
+            self._add_dropped(1)
             with self._io_lock:
                 self.write_errors += 1
                 self.error = str(exc)
@@ -533,9 +577,9 @@ class Capture:
                         self._flush_cond.notify_all()
                     continue
                 try:
-                    lines = [dumps(item, ensure_ascii=False) + '\n']
+                    lines = [dumps(item, ensure_ascii=False, default=_json_default) + '\n']
                 except (TypeError, ValueError):
-                    lines = [dumps(str(item), ensure_ascii=False) + '\n']
+                    lines = [dumps(str(item), ensure_ascii=False, default=_json_default) + '\n']
                 lines_append = lines.append
                 # Gom batch tối đa 64 gói mỗi lần ghi để giảm syscall I/O khi streaming tốc độ cao
                 stop_sentinel = False
@@ -558,23 +602,34 @@ class Capture:
                         self._add_dropped(1)
                         continue
                     try:
-                        lines_append(dumps(nxt, ensure_ascii=False) + '\n')
+                        lines_append(dumps(nxt, ensure_ascii=False, default=_json_default) + '\n')
                     except (TypeError, ValueError):
-                        lines_append(dumps(str(nxt), ensure_ascii=False) + '\n')
+                        lines_append(dumps(str(nxt), ensure_ascii=False, default=_json_default) + '\n')
+                payload_str = ''.join(lines) if lines else None
                 with self._io_lock:
+                    stream = self.stream
+                    disabled = self._write_disabled
+                if payload_str and not disabled and stream is not None:
+                    write_exc = None
+                    try:
+                        with self._write_op_lock:
+                            stream.write(payload_str)
+                            stream.flush()
+                    except (OSError, ValueError) as exc:
+                        write_exc = exc
+                    with self._io_lock:
+                        if write_exc is not None:
+                            self._disable_unlocked(write_exc, len(lines))
+                        if max_seq > self._flushed_seq:
+                            self._flushed_seq = max_seq
+                        self._flush_cond.notify_all()
+                else:
                     if lines:
-                        stream = self.stream
-                        if not self._write_disabled and stream is not None:
-                            try:
-                                stream.write(''.join(lines))
-                                stream.flush()
-                            except (OSError, ValueError) as exc:
-                                self._disable_unlocked(exc, len(lines))
-                        else:
-                            self._add_dropped(len(lines))
-                    if max_seq > self._flushed_seq:
-                        self._flushed_seq = max_seq
-                    self._flush_cond.notify_all()
+                        self._add_dropped(len(lines))
+                    with self._io_lock:
+                        if max_seq > self._flushed_seq:
+                            self._flushed_seq = max_seq
+                        self._flush_cond.notify_all()
                 if stop_sentinel:
                     break
             with self._io_lock:
@@ -582,7 +637,7 @@ class Capture:
                     with self._seq_lock:
                         dropped_final = self.dropped
                     self._flush_unlocked(
-                        dumps(dict(end=True, dropped=dropped_final, write_errors=self.write_errors, host_monotonic=self._monotonic())) + '\n'
+                        dumps(dict(end=True, dropped=dropped_final, write_errors=self.write_errors, host_monotonic=self._monotonic()), default=_json_default) + '\n'
                     )
                 self._flush_cond.notify_all()
         except (OSError, ValueError) as exc:
@@ -684,8 +739,7 @@ class Capture:
                         self.write_errors += 1
                         self.error = str(exc)
                         self._write_disabled = True
-        if "du_lieu" in self.path.parts:
-            self._safe_prune(self.max_files, exclude=self.path)
+        self._safe_prune(self.max_files, exclude=self.path)
         if self.worker is not None and self.worker.is_alive():
             with self._io_lock:
                 w_err = self.write_errors

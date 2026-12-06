@@ -1,0 +1,4063 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mô Phỏng Thư Pháp Việt &amp; Robot 6-DOF</title>
+<style>
+  :root {
+    --bg: #0B101B;
+    --panel: #111827;
+    --panel-2: #0D1422;
+    --border: #1F2A3D;
+    --border-light: #2D3C56;
+    --gold: #D4A96A;
+    --gold-soft: rgba(212, 169, 106, 0.16);
+    --cyan: #38BDF8;
+    --cyan-soft: rgba(56, 189, 248, 0.14);
+    --ok: #4ADE80;
+    --warn: #FBBF24;
+    --err: #F43F5E;
+    --text: #F1F5F9;
+    --muted: #94A3B8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Slim Minimal Header */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; }
+  .badge {
+    background: rgba(181, 38, 32, 0.22);
+    border: 1px solid #DC2626;
+    color: #FECACA;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-weight: 700;
+    font-size: 10.5px;
+    letter-spacing: 0.45px;
+    white-space: nowrap;
+  }
+  h1 { font-size: 14px; font-weight: 700; letter-spacing: -0.2px; color: #F8FAFC; }
+  .header-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+
+  /* Buttons & Segmented Controls */
+  button, .file-btn {
+    background: #172133;
+    color: var(--text);
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    padding: 5px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    user-select: none;
+    white-space: nowrap;
+  }
+  button:hover, .file-btn:hover { border-color: var(--gold); color: #FDE68A; background: #1D2940; }
+  button.primary { background: var(--cyan-soft); border-color: var(--cyan); color: var(--cyan); }
+  button.primary:hover { background: rgba(56, 189, 248, 0.24); color: #E0F2FE; }
+  button.active { background: var(--gold-soft); border-color: var(--gold); color: #FDE68A; }
+  button.opt { background: rgba(74, 222, 128, 0.13); border-color: var(--ok); color: var(--ok); }
+  button.opt:hover { background: rgba(74, 222, 128, 0.22); }
+  .file-btn.ttf { background: rgba(181, 38, 32, 0.18); border-color: #DC2626; color: #FCA5A5; }
+  .file-btn.ttf.active { background: rgba(181, 38, 32, 0.36); border-color: #F87171; color: #FFFFFF; }
+
+  .seg-row {
+    display: grid;
+    grid-template-columns: 52px 1fr;
+    align-items: center;
+    gap: 6px;
+  }
+  .seg-lbl { font-size: 10.5px; color: var(--muted); font-weight: 600; }
+  .seg-group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .seg-group button, .seg-group .file-btn { padding: 4px 5px; font-size: 10.5px; }
+
+  /* 3-Column Balanced Studio Layout */
+  .layout {
+    display: grid;
+    grid-template-columns: 308px 1fr 292px;
+    gap: 10px;
+    padding: 10px;
+    max-width: 1860px;
+    margin: 0 auto;
+  }
+  @media (max-width: 1220px) { .layout { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .card-title {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--gold);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .input-row { display: flex; gap: 5px; }
+  input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg);
+    border: 1px solid var(--border-light);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 6px 9px;
+    font-size: 13.5px;
+    font-weight: 600;
+    font-family: inherit;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, textarea:focus { outline: none; border-color: var(--gold); }
+  textarea#textInput {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg);
+    border: 1px solid var(--border-light);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    resize: vertical;
+    min-height: 36px;
+    max-height: 82px;
+    line-height: 1.3;
+  }
+  .coord-row {
+    display: grid;
+    grid-template-columns: 52px 1fr 1fr;
+    align-items: center;
+    gap: 5px;
+  }
+  .num-box {
+    display: flex;
+    align-items: center;
+    background: var(--bg);
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    padding: 2px 6px;
+    gap: 4px;
+  }
+  .num-box span { font-size: 10px; color: var(--muted); font-weight: 700; }
+  .num-box input[type="number"] {
+    width: 100%;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    color: var(--cyan);
+    font-size: 11.5px;
+    font-weight: 700;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .seg-group.two { grid-template-columns: repeat(2, 1fr); }
+  .plot-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    flex-wrap: wrap;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 4px 7px;
+  }
+  .plot-tools-left, .plot-tools-right { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .plot-toolbar button { padding: 3px 7px; font-size: 10.5px; }
+
+  .preset-words { display: flex; flex-wrap: wrap; gap: 4px; }
+  .preset-words button { padding: 3px 7px; font-size: 10.5px; }
+
+  /* Collapsible secondary drawers */
+  details.drawer {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 8px;
+  }
+  details.drawer summary {
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    user-select: none;
+    list-style: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  details.drawer summary::after { content: "▾"; font-size: 11px; color: var(--gold); }
+  details.drawer[open] summary::after { content: "▴"; }
+  details.drawer[open] summary { margin-bottom: 6px; color: var(--text); }
+
+  .tabs { display: flex; gap: 4px; margin-bottom: 5px; }
+  .tabs button { flex: 1; padding: 4px 3px; font-size: 10px; }
+  .glyph-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 3px;
+    max-height: 120px;
+    overflow-y: auto;
+  }
+  .glyph-grid button { padding: 4px 2px; font-size: 11px; }
+
+  /* Compact Sliders */
+  .slider-group { display: flex; flex-direction: column; gap: 4px; }
+  .slider-item {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px 8px;
+  }
+  .slider-head { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 1px; }
+  .slider-val { font-family: ui-monospace, Consolas, monospace; font-weight: 700; color: var(--cyan); font-size: 11px; }
+  input[type="range"] { width: 100%; accent-color: var(--gold); cursor: pointer; height: 14px; }
+
+  .presets-fault { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .presets-fault button { font-size: 10px; padding: 5px 6px; justify-content: flex-start; text-align: left; white-space: normal; line-height: 1.2; }
+
+  /* Center Viewport + Đồ họa 3D 3D Controls */
+  .viewport-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .view-tabs { display: inline-flex; gap: 4px; }
+  .toggle-row { display: flex; gap: 8px; font-size: 11px; color: var(--muted); align-items: center; flex-wrap: wrap; }
+  .toggle-row label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+
+  .canvas-wrap {
+    position: relative;
+    border: 1px solid var(--border-light);
+    border-radius: 9px;
+    overflow: hidden;
+    background: #0A0F1A;
+  }
+  #paperCanvas { width: 100%; height: 500px; display: block; cursor: grab; touch-action: none; }
+  #paperCanvas:active { cursor: grabbing; }
+  .status-pill {
+    position: absolute;
+    top: 9px;
+    left: 9px;
+    background: rgba(15, 23, 42, 0.80);
+    border: 1px solid rgba(212, 169, 106, 0.35);
+    color: #F8FAFC;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10.5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    pointer-events: none;
+    backdrop-filter: blur(4px);
+  }
+  .cam3d-bar {
+    position: absolute;
+    bottom: 9px;
+    right: 9px;
+    display: none;
+    gap: 4px;
+    background: rgba(11, 16, 27, 0.82);
+    border: 1px solid var(--border-light);
+    border-radius: 7px;
+    padding: 4px;
+    backdrop-filter: blur(4px);
+  }
+  .cam3d-bar.show { display: flex; }
+  .cam3d-bar button { padding: 3px 7px; font-size: 10px; }
+
+  .playback-bar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 9px;
+  }
+  .playback-bar input[type="range"] { flex: 1; min-width: 130px; }
+
+  .pose-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; }
+  @media (max-width: 1460px) { .pose-grid { grid-template-columns: repeat(4, 1fr); } }
+  @media (max-width: 640px) { .pose-grid { grid-template-columns: repeat(2, 1fr); } }
+  .pose-box {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 5px;
+    text-align: center;
+  }
+  .pose-box .k { font-size: 9.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pose-box .v { font-size: 12px; font-weight: 700; font-family: ui-monospace, Consolas, monospace; color: var(--ok); }
+
+  .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  @media (max-width: 640px) { .charts-grid { grid-template-columns: 1fr; } }
+  .chart-box {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px 7px;
+  }
+  .chart-box .lbl { font-size: 10px; color: var(--muted); margin-bottom: 2px; display: flex; justify-content: space-between; }
+  .chart-box canvas { width: 100%; height: 60px; display: block; cursor: pointer; }
+
+  /* Right Panel */
+  #pen3dCanvas {
+    width: 100%;
+    height: 190px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    display: block;
+  }
+  .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .metric {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 7px;
+  }
+  .metric .k { font-size: 9.5px; color: var(--muted); }
+  .metric .v { font-size: 12.5px; font-weight: 700; font-family: ui-monospace, Consolas, monospace; margin-top: 1px; }
+
+  .alerts { display: flex; flex-direction: column; gap: 4px; }
+  .alert { padding: 6px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; border: 1px solid; line-height: 1.35; }
+  .alert.ok { background: rgba(74, 222, 128, 0.10); border-color: var(--ok); color: var(--ok); }
+  .alert.warn { background: rgba(251, 191, 36, 0.12); border-color: var(--warn); color: var(--warn); }
+  .alert.err { background: rgba(244, 63, 94, 0.14); border-color: var(--err); color: #FDA4AF; }
+
+  .toast {
+    position: fixed;
+    bottom: 14px;
+    right: 14px;
+    background: rgba(15, 23, 42, 0.96);
+    border: 1px solid var(--gold);
+    color: #FDE68A;
+    padding: 8px 13px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+    z-index: 999;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <span class="badge">THƯ PHÁP 6-DOF</span>
+    <h1>Mô Phỏng Thư Pháp Việt &amp; Quỹ Đạo Robot 6-DOF</h1>
+  </div>
+  <div class="header-actions">
+    <button class="opt" id="btnAutoOpt">Tự Tối Ưu</button>
+    <button id="btnReset">Reset</button>
+    <button id="btnExportCsv">CSV 6-DOF</button>
+    <button class="primary" id="btnExportRapid">ABB RAPID (.mod)</button>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- LEFT PANEL: Logical 1 -> 2 -> 3 Input Workflow -->
+  <section class="card">
+    <div class="card-title">1. Nội Dung &amp; Bố Cục</div>
+    <div class="input-row">
+      <textarea id="textInput" rows="2" placeholder="Nhập chữ Việt (Enter xuống dòng)...">An Nhiên</textarea>
+      <button class="primary" id="btnApplyText">Viết</button>
+    </div>
+
+    <div class="preset-words">
+      <button data-word="An Nhiên">An Nhiên</button>
+      <button data-word="Tâm">Tâm</button>
+      <button data-word="Đà Nẵng">Đà Nẵng</button>
+      <button data-word="Phúc">Phúc</button>
+      <button data-word="Nhẫn">Nhẫn</button>
+      <button data-word="Bình An">Bình An</button>
+      <button data-word="Đức">Đức</button>
+    </div>
+
+    <div class="coord-row">
+      <span class="seg-lbl">Tâm viết</span>
+      <label class="num-box" title="Tọa độ tâm X0 của mặt phẳng viết (mm)">
+        <span>X₀</span><input type="number" id="inpCenterX" value="180" step="5" />
+      </label>
+      <label class="num-box" title="Tọa độ tâm Y0 của mặt phẳng viết (mm)">
+        <span>Y₀</span><input type="number" id="inpCenterY" value="-60" step="5" />
+      </label>
+    </div>
+    <div class="seg-row">
+      <span class="seg-lbl">Chiều</span>
+      <div class="seg-group two">
+        <button class="active" id="btnAxisX">Theo trục X</button>
+        <button id="btnAxisY">Theo trục Y</button>
+      </div>
+    </div>
+    <div class="seg-row">
+      <span class="seg-lbl">Dòng</span>
+      <div class="seg-group two">
+        <button class="active" id="btnWrapOff">Không xuống dòng</button>
+        <button id="btnWrapOn">Xuống dòng</button>
+      </div>
+    </div>
+
+    <div class="seg-row">
+      <span class="seg-lbl">Kiểu</span>
+      <div class="seg-group">
+        <button class="active" id="btnStyleGia">Đồ Già</button>
+        <button id="btnStyleTre">Đồ Trẻ</button>
+        <label class="file-btn ttf" id="lblUploadTtf" title="Nạp file .ttf / .otf từ máy">
+          + .TTF
+          <input type="file" id="ttfUpload" accept=".ttf,.otf,.woff,.woff2" style="display:none" />
+        </label>
+      </div>
+    </div>
+    <div class="seg-row">
+      <span class="seg-lbl">Bố cục</span>
+      <div class="seg-group">
+        <button class="active" id="btnLayoutDaiTu">Đại Tự</button>
+        <button id="btnLayoutHoanhPhi">Hoành Phi</button>
+        <button id="btnLayoutCauDoi">Câu Đối</button>
+      </div>
+    </div>
+    <div class="seg-row">
+      <span class="seg-lbl">Nền</span>
+      <div class="seg-group">
+        <button class="active" id="btnThemePaper">Giấy Dó</button>
+        <button id="btnThemeRed">Giấy Đỏ</button>
+        <button id="btnThemeTech">Kỹ Thuật</button>
+      </div>
+    </div>
+
+    <details class="drawer">
+      <summary>Bảng 73 ký tự Việt (Hoa · Thường · Số · Dấu)</summary>
+      <div class="tabs">
+        <button class="active" data-tab="upper">29 Hoa</button>
+        <button data-tab="lower">29 Thường</button>
+        <button data-tab="digits">10 Số</button>
+        <button data-tab="tones">5 Dấu</button>
+      </div>
+      <div class="glyph-grid" id="glyphGrid"></div>
+    </details>
+
+    <div class="card-title" style="margin-top:2px;">2. Động Học 6-DOF &amp; Mặc Pháp</div>
+    <div class="slider-group">
+      <div class="slider-item">
+        <div class="slider-head"><span>Độ chuyển Đậm–Nhạt</span><span class="slider-val" id="valGrad">90%</span></div>
+        <input type="range" id="slGrad" min="0" max="120" step="2" value="90" />
+      </div>
+      <div class="slider-item">
+        <div class="slider-head"><span>Án / Đề trục Z (ΔZ)</span><span class="slider-val" id="valZ">0.00 mm</span></div>
+        <input type="range" id="slZ" min="-1.5" max="1.5" step="0.05" value="0" />
+      </div>
+      <div class="slider-item">
+        <div class="slider-head"><span>Nghiêng ΔPitch (°)</span><span class="slider-val" id="valTilt">0.0°</span></div>
+        <input type="range" id="slTilt" min="-20" max="20" step="0.5" value="0" />
+      </div>
+      <div class="slider-item">
+        <div class="slider-head"><span>Xoay quản bút ΔYaw (°)</span><span class="slider-val" id="valYaw">0.0°</span></div>
+        <input type="range" id="slYaw" min="-45" max="45" step="1" value="0" />
+      </div>
+      <div class="slider-item">
+        <div class="slider-head"><span>Tốc độ S-Curve (v)</span><span class="slider-val" id="valSpeed">1.00x (58 mm/s)</span></div>
+        <input type="range" id="slSpeed" min="0.3" max="2.5" step="0.05" value="1.0" />
+      </div>
+      <div class="slider-item">
+        <div class="slider-head"><span>Độ mềm bó lông</span><span class="slider-val" id="valStiff">1.00</span></div>
+        <input type="range" id="slStiff" min="0.5" max="2.2" step="0.05" value="1.0" />
+      </div>
+      <div class="slider-item">
+        <div class="slider-head"><span>Lượng mực ngậm</span><span class="slider-val" id="valInk">1.00</span></div>
+        <input type="range" id="slInk" min="0.4" max="1.8" step="0.05" value="1.0" />
+      </div>
+    </div>
+
+    <details class="drawer">
+      <summary>6 Kịch bản bút pháp nhanh</summary>
+      <div class="presets-fault">
+        <button data-preset="thanh_cao">Thanh Cao (Chuẩn)</button>
+        <button data-preset="tram_hung">Trầm Hùng (Án sâu)</button>
+        <button data-preset="thanh_thoat">Thanh Thoát (Mảnh)</button>
+        <button data-preset="trac_phong">Trắc Phong (+14°)</button>
+        <button data-preset="phi_bach">Phi Bạch (2.0x)</button>
+        <button data-preset="muc_nung">Mực Nùng (0.45x)</button>
+      </div>
+    </details>
+  </section>
+
+  <!-- CENTER PANEL: Main 2D / Đồ họa 3D 3D Viewport + Playback + Live Charts -->
+  <section class="card">
+    <div class="viewport-bar">
+      <div class="view-tabs">
+        <button class="active" id="btnView2D">2D Tranh Giấy</button>
+        <button id="btnView3D">Đồ thị 3D Quỹ đạo</button>
+        <button id="btnViewSide">3D Soi Độ Ấn Z</button>
+      </div>
+      <div class="toggle-row">
+        <label><input type="checkbox" id="chkAirPath" checked /> Quỹ đạo 3D</label>
+        <label><input type="checkbox" id="chkGhost" /> Bóng chuẩn</label>
+        <label><input type="checkbox" id="chkCenterline" /> Tâm nét</label>
+        <label><input type="checkbox" id="chkLagComp" checked /> Bù Lag</label>
+      </div>
+    </div>
+
+    <div class="plot-toolbar">
+      <div class="plot-tools-left">
+        <button id="btnZoomIn" title="Phóng to đồ thị 2D/3D">Zoom +</button>
+        <button id="btnZoomOut" title="Thu nhỏ đồ thị 2D/3D">Zoom −</button>
+        <button id="btnModeRotate" class="active" title="Chế độ xoay 3D bằng chuột trái">Xoay</button>
+        <button id="btnModePan" title="Chế độ kéo dịch (Pan) bằng chuột trái">Kéo (Pan)</button>
+        <button id="btnModeCursor" title="Soi tọa độ điểm (X, Y, Z)">Soi điểm</button>
+      </div>
+      <div class="plot-tools-right">
+        <button id="btnToggleGrid" class="active" title="Bật/tắt lưới tọa độ (grid on/off)">Lưới</button>
+        <button id="btnToggleBox" class="active" title="Bật/tắt hộp trục 3D">Hộp 3D</button>
+        <button id="btnTogglePersp" title="Chuyển giữa Trực giao song song (mặc định) và Phối cảnh">Trực giao</button>
+        <button id="btnToggleLegend" class="active" title="Ẩn/hiện bảng chú thích (Legend)">Legend</button>
+        <button id="btnSavePng" title="Lưu ảnh đồ thị hiện tại (.png)">Ảnh PNG</button>
+        <button id="btnResetView" title="Khôi phục góc nhìn mặc định">Reset View</button>
+      </div>
+    </div>
+
+    <div class="canvas-wrap">
+      <canvas id="paperCanvas" width="960" height="500"></canvas>
+      <div class="status-pill" id="statusPill">Ông Đồ Già · Đại Tự · Mặc sắc 90%</div>
+      <div class="cam3d-bar" id="cam3dBar">
+        <button id="btnCamIso" title="Góc nhìn Isometric 120° chuẩn CAD (+45°, 35.26°)">Iso</button>
+        <button id="btnCamXY" title="Nhìn thẳng từ trên xuống (mặt phẳng XY)">XY</button>
+        <button id="btnCamXZ" title="Nhìn ngang mặt phẳng XZ (soi nâng/hạ Z)">XZ</button>
+        <button id="btnCamYZ" title="Nhìn mặt phẳng YZ">YZ</button>
+        <button id="btnCamReset" title="Đặt lại camera 3D">Reset</button>
+      </div>
+    </div>
+
+    <div class="playback-bar">
+      <button class="primary" id="btnPlay">Tạm dừng</button>
+      <button id="btnReplay">Viết lại</button>
+      <input type="range" id="slTime" min="0" max="1000" value="0" />
+      <span class="slider-val" id="valTime">0%</span>
+    </div>
+
+    <div class="pose-grid">
+      <div class="pose-box"><div class="k">X Cổ bút</div><div class="v" id="pX">0.0</div></div>
+      <div class="pose-box"><div class="k">Y Cổ bút</div><div class="v" id="pY">0.0</div></div>
+      <div class="pose-box"><div class="k">Z Cổ bút</div><div class="v" id="pZ">0.00</div></div>
+      <div class="pose-box"><div class="k">Cong lông</div><div class="v" id="pBend" style="color:var(--warn)">0.0°</div></div>
+      <div class="pose-box"><div class="k">Roll (°)</div><div class="v" id="pRoll">0.0</div></div>
+      <div class="pose-box"><div class="k">Pitch (°)</div><div class="v" id="pPitch">10.0</div></div>
+      <div class="pose-box"><div class="k">Yaw (°)</div><div class="v" id="pYaw">35.0</div></div>
+      <div class="pose-box"><div class="k">Áp giấy</div><div class="v" id="pClen" style="color:var(--cyan)">0.0 mm</div></div>
+    </div>
+
+    <div class="charts-grid">
+      <div class="chart-box"><div class="lbl"><span>Cao độ Cổ bút Z_tcp(t) mm</span><span style="color:var(--cyan)" id="chZVal">-</span></div><canvas id="chZ" width="360" height="60"></canvas></div>
+      <div class="chart-box"><div class="lbl"><span>Góc cong lông Bend(t) °</span><span style="color:var(--warn)" id="chBVal">-</span></div><canvas id="chB" width="360" height="60"></canvas></div>
+      <div class="chart-box"><div class="lbl"><span>Độ rộng nét Width(t) mm</span><span style="color:var(--ok)" id="chWVal">-</span></div><canvas id="chW" width="360" height="60"></canvas></div>
+      <div class="chart-box"><div class="lbl"><span>Đậm–Nhạt (Mặc Sắc)</span><span style="color:var(--gold)" id="chIVal">-</span></div><canvas id="chI" width="360" height="60"></canvas></div>
+    </div>
+  </section>
+
+  <!-- RIGHT PANEL: Brush Cross-Section & Telemetry Diagnostics -->
+  <section class="card">
+    <div class="card-title">Mặt Cắt Bó Lông Đàn Hồi</div>
+    <canvas id="pen3dCanvas" width="290" height="190"></canvas>
+
+    <div class="card-title">Chỉ Số Bút Pháp 6-DOF</div>
+    <div class="metric-grid">
+      <div class="metric"><div class="k">Rộng nét TB</div><div class="v" id="mWidth" style="color:var(--cyan)">-</div></div>
+      <div class="metric"><div class="k">Tỷ lệ Đậm/Thanh</div><div class="v" id="mRatio" style="color:var(--ok)">-</div></div>
+      <div class="metric"><div class="k">Góc cong TB</div><div class="v" id="mBend" style="color:var(--warn)">-</div></div>
+      <div class="metric"><div class="k">Độ trễ Lag</div><div class="v" id="mLag" style="color:var(--text)">-</div></div>
+      <div class="metric"><div class="k">Lực ấn đỉnh</div><div class="v" id="mForce" style="color:var(--err)">-</div></div>
+      <div class="metric"><div class="k">Điểm chất lượng</div><div class="v" id="mScore" style="color:var(--ok)">-</div></div>
+    </div>
+
+    <div class="card-title">Chẩn Đoán An Toàn</div>
+    <div class="alerts" id="alertsBox"></div>
+  </section>
+</main>
+
+<div class="toast" id="toastBox"></div>
+
+<script>
+/* ============================================================================
+ * N3ON 6-DOF THƯ PHÁP VIỆT NAM THANH CAO
+ * 1) Authentic 73-Character Vietnamese Ông Đồ Già (Thanh Cao) & Ông Đồ Trẻ
+ *    (Uyển Chuyển) Calligraphic Vector Stroke Library + Local .TTF/.OTF Loader
+ * 2) Dual-Buffer Zero-Blotch Liquid Sumi-e Ink Wash Renderer (haloBuf + inkBuf
+ *    with globalCompositeOperation='darken' + 'multiply' & blur(0.35px))
+ * 3) Soft Pointed-Tip Tapering & Ngũ Sắc Mặc Pháp (Tiêu → Nùng → Trọng → Đạm → Thanh)
+ * 4) Full 6-DOF ABB Robot Elastic Brush Physics, 3D Orbit, Charts & RAPID Export
+ * ============================================================================ */
+
+// ---------- 1. AUTHENTIC 73-CHARACTER VIETNAMESE CALLIGRAPHY LIBRARY ----------
+// Coordinate space: baseline y=0, x-height ~0.34, cap-height ~0.76, descender ~-0.30
+// Each point is [x, y, pressureRaw (0.10..1.00)]
+
+const DIACRITICS = {
+  hat: (cx, cy, s = 1.0) => [
+    [
+      [cx - 0.095*s, cy - 0.004*s, 0.22],
+      [cx - 0.036*s, cy + 0.044*s, 0.56],
+      [cx + 0.004*s, cy + 0.068*s, 0.78],
+      [cx + 0.052*s, cy + 0.036*s, 0.52],
+      [cx + 0.102*s, cy - 0.010*s, 0.20]
+    ]
+  ],
+  breve: (cx, cy, s = 1.0) => [
+    [
+      [cx - 0.088*s, cy + 0.062*s, 0.62],
+      [cx - 0.045*s, cy + 0.016*s, 0.48],
+      [cx + 0.010*s, cy + 0.002*s, 0.36],
+      [cx + 0.064*s, cy + 0.022*s, 0.28],
+      [cx + 0.112*s, cy + 0.066*s, 0.16]
+    ]
+  ],
+  horn: (rx, ry, s = 1.0) => [
+    [
+      [rx - 0.015*s, ry - 0.012*s, 0.24],
+      [rx + 0.048*s, ry + 0.010*s, 0.46],
+      [rx + 0.086*s, ry + 0.056*s, 0.68],
+      [rx + 0.072*s, ry + 0.108*s, 0.52],
+      [rx + 0.038*s, ry + 0.124*s, 0.24]
+    ]
+  ]
+};
+
+function makeGlyph(advance, strokes, opts = {}) {
+  let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+  for (const st of strokes) {
+    for (const [x, y] of st) {
+      if (x < bx0) bx0 = x;
+      if (x > bx1) bx1 = x;
+      if (y < by0) by0 = y;
+      if (y > by1) by1 = y;
+    }
+  }
+  const tcx = opts.tcx ?? (bx0 + bx1) * 0.5;
+  const ttop = opts.ttop ?? (by1 + 0.085);
+  return { advance, strokes, bx0, bx1, by0, by1, tcx, ttop, hasHat: !!opts.hasHat };
+}
+
+function buildOngDoGiaDB() {
+  const G = {};
+
+  // --- 29 VIETNAMESE UPPERCASE (THANH CAO · POISED · BREATHING) ---
+  G["A"] = makeGlyph(0.60, [
+    // Soft left entry hook curving smoothly up into a poised peak, descending with velvety belly
+    [[0.02, 0.06, 0.36], [0.07, 0.16, 0.44], [0.15, 0.34, 0.52], [0.23, 0.54, 0.62], [0.30, 0.71, 0.78], [0.35, 0.75, 0.88], [0.39, 0.68, 0.86], [0.43, 0.48, 0.88], [0.48, 0.22, 0.82], [0.53, 0.04, 0.64], [0.60, 0.02, 0.28], [0.66, 0.08, 0.14]],
+    // Flowing elongated calligraphic crossbar
+    [[0.00, 0.25, 0.24], [0.14, 0.26, 0.54], [0.32, 0.28, 0.62], [0.50, 0.30, 0.46], [0.64, 0.33, 0.18]]
+  ], { tcx: 0.34, ttop: 0.85 });
+
+  G["Ă"] = makeGlyph(0.60, [...G["A"].strokes, ...DIACRITICS.breve(0.35, 0.81, 1.05)], { tcx: 0.36, ttop: 0.96, hasHat: true });
+  G["Â"] = makeGlyph(0.60, [...G["A"].strokes, ...DIACRITICS.hat(0.35, 0.82, 1.08)], { tcx: 0.36, ttop: 0.97, hasHat: true });
+
+  G["B"] = makeGlyph(0.58, [
+    // Dignified slightly swaying vertical spine
+    [[0.11, 0.69, 0.58], [0.16, 0.73, 0.86], [0.15, 0.52, 0.78], [0.14, 0.26, 0.74], [0.13, 0.04, 0.58], [0.15, -0.02, 0.20]],
+    // Airy open upper & lower calligraphic bowls
+    [[0.07, 0.67, 0.28], [0.22, 0.74, 0.58], [0.41, 0.72, 0.76], [0.48, 0.60, 0.82], [0.41, 0.46, 0.56], [0.23, 0.39, 0.28], [0.41, 0.37, 0.56], [0.54, 0.25, 0.88], [0.50, 0.09, 0.78], [0.35, 0.01, 0.48], [0.18, 0.03, 0.18]]
+  ], { tcx: 0.31, ttop: 0.84 });
+
+  G["C"] = makeGlyph(0.50, [
+    [[0.46, 0.61, 0.36], [0.42, 0.69, 0.66], [0.31, 0.72, 0.80], [0.17, 0.63, 0.88], [0.08, 0.44, 0.92], [0.06, 0.23, 0.84], [0.12, 0.07, 0.64], [0.26, 0.00, 0.42], [0.42, 0.04, 0.30], [0.54, 0.15, 0.14]]
+  ], { tcx: 0.28, ttop: 0.82 });
+
+  G["D"] = makeGlyph(0.60, [
+    // Poised vertical spine with soft top hook
+    [[0.12, 0.69, 0.56], [0.17, 0.73, 0.88], [0.17, 0.50, 0.80], [0.16, 0.24, 0.74], [0.15, 0.04, 0.50], [0.17, -0.02, 0.18]],
+    // Expansive lyrical right bow curving smoothly under
+    [[0.09, 0.68, 0.30], [0.28, 0.72, 0.62], [0.48, 0.61, 0.82], [0.57, 0.39, 0.92], [0.52, 0.17, 0.84], [0.36, 0.03, 0.54], [0.16, 0.02, 0.28], [0.05, 0.05, 0.14]]
+  ], { tcx: 0.32, ttop: 0.83 });
+
+  G["Đ"] = makeGlyph(0.60, [
+    ...G["D"].strokes,
+    // Graceful wavy horizontal bar tapering at both ends
+    [[-0.06, 0.38, 0.20], [0.09, 0.39, 0.62], [0.24, 0.40, 0.68], [0.38, 0.39, 0.48], [0.48, 0.41, 0.16]]
+  ], { tcx: 0.32, ttop: 0.83 });
+
+  G["E"] = makeGlyph(0.50, [
+    // Graceful top wave bar
+    [[0.05, 0.68, 0.42], [0.21, 0.71, 0.64], [0.39, 0.73, 0.52], [0.52, 0.71, 0.18]],
+    // Flowing curved vertical spine into airy base sweep
+    [[0.18, 0.69, 0.80], [0.14, 0.46, 0.86], [0.12, 0.22, 0.80], [0.15, 0.06, 0.58], [0.28, 0.01, 0.46], [0.43, 0.04, 0.34], [0.54, 0.11, 0.14]],
+    // Delicate mid-bar
+    [[0.01, 0.36, 0.22], [0.18, 0.38, 0.58], [0.36, 0.40, 0.46], [0.46, 0.42, 0.16]]
+  ], { tcx: 0.29, ttop: 0.82 });
+
+  G["Ê"] = makeGlyph(0.50, [...G["E"].strokes, ...DIACRITICS.hat(0.28, 0.80, 1.05)], { tcx: 0.29, ttop: 0.96, hasHat: true });
+
+  G["G"] = makeGlyph(0.56, [
+    [[0.48, 0.62, 0.38], [0.42, 0.71, 0.68], [0.28, 0.72, 0.82], [0.14, 0.60, 0.90], [0.07, 0.38, 0.92], [0.08, 0.16, 0.80], [0.18, 0.02, 0.52], [0.34, 0.02, 0.42], [0.46, 0.15, 0.48], [0.49, 0.31, 0.68]],
+    [[0.31, 0.32, 0.24], [0.44, 0.34, 0.68], [0.51, 0.30, 0.84], [0.49, 0.12, 0.76], [0.48, -0.06, 0.42], [0.50, -0.14, 0.16]]
+  ], { tcx: 0.29, ttop: 0.82 });
+
+  G["H"] = makeGlyph(0.58, [
+    // Left poised pillar
+    [[0.11, 0.66, 0.60], [0.15, 0.69, 0.84], [0.13, 0.44, 0.80], [0.11, 0.18, 0.72], [0.12, 0.02, 0.34], [0.14, -0.02, 0.14]],
+    // Right taller dignified pillar
+    [[0.48, 0.74, 0.74], [0.49, 0.76, 0.90], [0.47, 0.50, 0.82], [0.46, 0.22, 0.76], [0.46, 0.00, 0.52], [0.48, -0.09, 0.16]],
+    // Delicate arched horizontal bridge
+    [[0.02, 0.36, 0.22], [0.18, 0.38, 0.58], [0.36, 0.41, 0.56], [0.54, 0.39, 0.24]]
+  ], { tcx: 0.31, ttop: 0.85 });
+
+  G["I"] = makeGlyph(0.26, [
+    [[0.07, 0.70, 0.44], [0.13, 0.74, 0.88], [0.13, 0.50, 0.82], [0.12, 0.22, 0.76], [0.13, 0.01, 0.48], [0.15, -0.08, 0.14]]
+  ], { tcx: 0.13, ttop: 0.84 });
+
+  G["K"] = makeGlyph(0.56, [
+    [[0.12, 0.70, 0.68], [0.15, 0.73, 0.88], [0.13, 0.48, 0.82], [0.11, 0.20, 0.74], [0.11, 0.02, 0.40], [0.13, -0.03, 0.16]],
+    [[0.51, 0.68, 0.72], [0.39, 0.56, 0.64], [0.24, 0.42, 0.44], [0.15, 0.35, 0.36], [0.25, 0.29, 0.64], [0.38, 0.17, 0.84], [0.50, 0.05, 0.68], [0.60, 0.01, 0.20]]
+  ], { tcx: 0.31, ttop: 0.83 });
+
+  G["L"] = makeGlyph(0.48, [
+    [[0.14, 0.70, 0.62], [0.17, 0.73, 0.88], [0.15, 0.48, 0.82], [0.13, 0.22, 0.76], [0.14, 0.06, 0.64], [0.23, 0.00, 0.50], [0.38, 0.02, 0.42], [0.52, 0.08, 0.16]]
+  ], { tcx: 0.24, ttop: 0.83 });
+
+  G["M"] = makeGlyph(0.72, [
+    // Fluid calligraphic M with thick downstrokes & hair-thin upward bridges
+    [[0.05, 0.05, 0.36], [0.09, 0.26, 0.46], [0.13, 0.54, 0.62], [0.17, 0.69, 0.82], [0.22, 0.64, 0.84], [0.27, 0.38, 0.76], [0.32, 0.16, 0.46], [0.36, 0.20, 0.22], [0.43, 0.46, 0.26], [0.51, 0.68, 0.70], [0.57, 0.72, 0.90], [0.60, 0.52, 0.86], [0.61, 0.22, 0.78], [0.62, -0.02, 0.48], [0.64, -0.10, 0.14]]
+  ], { tcx: 0.36, ttop: 0.82 });
+
+  G["N"] = makeGlyph(0.62, [
+    // Left gentle sweep up into poised crown, diagonal velvety descent
+    [[0.06, 0.05, 0.44], [0.09, 0.28, 0.54], [0.12, 0.54, 0.68], [0.16, 0.66, 0.86], [0.24, 0.60, 0.82], [0.34, 0.42, 0.72], [0.44, 0.22, 0.52], [0.51, 0.14, 0.30]],
+    // Dignified tall right pillar descending past baseline
+    [[0.55, 0.74, 0.76], [0.56, 0.76, 0.92], [0.54, 0.52, 0.84], [0.52, 0.24, 0.76], [0.51, 0.01, 0.48], [0.53, -0.09, 0.14]]
+  ], { tcx: 0.33, ttop: 0.86 });
+
+  G["O"] = makeGlyph(0.56, [
+    [[0.36, 0.69, 0.54], [0.24, 0.71, 0.78], [0.12, 0.60, 0.88], [0.06, 0.38, 0.92], [0.08, 0.16, 0.80], [0.19, 0.02, 0.48], [0.35, 0.02, 0.36], [0.48, 0.16, 0.52], [0.52, 0.39, 0.68], [0.47, 0.60, 0.62], [0.34, 0.69, 0.32], [0.23, 0.68, 0.16]]
+  ], { tcx: 0.29, ttop: 0.81 });
+
+  G["Ô"] = makeGlyph(0.56, [...G["O"].strokes, ...DIACRITICS.hat(0.29, 0.79, 1.06)], { tcx: 0.30, ttop: 0.95, hasHat: true });
+  G["Ơ"] = makeGlyph(0.56, [...G["O"].strokes, ...DIACRITICS.horn(0.49, 0.58, 1.05)], { tcx: 0.30, ttop: 0.82 });
+
+  G["P"] = makeGlyph(0.56, [
+    // Dignified tall stem
+    [[0.15, 0.70, 0.68], [0.18, 0.73, 0.90], [0.16, 0.48, 0.82], [0.14, 0.20, 0.74], [0.14, -0.01, 0.44], [0.16, -0.08, 0.16]],
+    // Airy open upper calligraphic bow
+    [[0.01, 0.67, 0.28], [0.18, 0.73, 0.56], [0.39, 0.74, 0.76], [0.52, 0.63, 0.86], [0.52, 0.46, 0.78], [0.39, 0.35, 0.52], [0.21, 0.34, 0.26], [0.14, 0.37, 0.14]]
+  ], { tcx: 0.30, ttop: 0.84 });
+
+  G["Q"] = makeGlyph(0.60, [
+    ...G["O"].strokes,
+    [[0.34, 0.14, 0.42], [0.44, 0.06, 0.78], [0.55, -0.06, 0.62], [0.66, -0.10, 0.22]]
+  ], { tcx: 0.29, ttop: 0.81 });
+
+  G["R"] = makeGlyph(0.60, [
+    [[0.14, 0.70, 0.68], [0.17, 0.73, 0.90], [0.15, 0.48, 0.82], [0.14, 0.20, 0.74], [0.14, 0.01, 0.42], [0.16, -0.05, 0.16]],
+    [[0.02, 0.67, 0.26], [0.20, 0.74, 0.56], [0.42, 0.73, 0.76], [0.52, 0.61, 0.84], [0.48, 0.46, 0.68], [0.33, 0.37, 0.44], [0.23, 0.35, 0.38], [0.34, 0.26, 0.74], [0.46, 0.12, 0.84], [0.57, 0.01, 0.52], [0.66, -0.01, 0.16]]
+  ], { tcx: 0.31, ttop: 0.84 });
+
+  G["S"] = makeGlyph(0.48, [
+    [[0.44, 0.63, 0.44], [0.38, 0.71, 0.74], [0.24, 0.72, 0.80], [0.11, 0.63, 0.82], [0.09, 0.50, 0.74], [0.19, 0.40, 0.58], [0.35, 0.32, 0.68], [0.46, 0.20, 0.88], [0.42, 0.06, 0.76], [0.26, -0.01, 0.48], [0.10, 0.02, 0.34], [0.03, 0.09, 0.16]]
+  ], { tcx: 0.26, ttop: 0.82 });
+
+  G["T"] = makeGlyph(0.64, [
+    // Gently arched sweeping top crossbar tapering to a crisp fine tip on the right
+    [[-0.02, 0.68, 0.48], [0.14, 0.73, 0.66], [0.32, 0.72, 0.58], [0.50, 0.74, 0.46], [0.64, 0.71, 0.28], [0.73, 0.68, 0.12]],
+    // Tall dignified vertical stem pressed deeply at the crown and tapering gracefully to a needle point
+    [[0.31, 0.72, 0.78], [0.34, 0.71, 0.94], [0.32, 0.48, 0.84], [0.30, 0.22, 0.74], [0.30, 0.01, 0.46], [0.32, -0.09, 0.14]]
+  ], { tcx: 0.33, ttop: 0.84 });
+
+  G["U"] = makeGlyph(0.58, [
+    [[0.12, 0.68, 0.64], [0.14, 0.71, 0.88], [0.11, 0.46, 0.84], [0.09, 0.20, 0.78], [0.13, 0.05, 0.56], [0.24, 0.00, 0.34], [0.37, 0.08, 0.26], [0.47, 0.24, 0.28]],
+    [[0.50, 0.68, 0.70], [0.52, 0.70, 0.86], [0.50, 0.44, 0.80], [0.48, 0.18, 0.74], [0.51, 0.03, 0.54], [0.59, 0.02, 0.28], [0.66, 0.08, 0.14]]
+  ], { tcx: 0.31, ttop: 0.81 });
+
+  G["Ư"] = makeGlyph(0.58, [...G["U"].strokes, ...DIACRITICS.horn(0.53, 0.61, 1.05)], { tcx: 0.31, ttop: 0.81 });
+
+  G["V"] = makeGlyph(0.56, [
+    [[0.09, 0.69, 0.68], [0.13, 0.72, 0.88], [0.17, 0.48, 0.84], [0.22, 0.22, 0.78], [0.27, 0.03, 0.64], [0.31, 0.01, 0.36], [0.38, 0.18, 0.26], [0.46, 0.44, 0.34], [0.53, 0.67, 0.54], [0.59, 0.73, 0.24]]
+  ], { tcx: 0.31, ttop: 0.82 });
+
+  G["X"] = makeGlyph(0.56, [
+    [[0.07, 0.68, 0.56], [0.16, 0.62, 0.78], [0.29, 0.39, 0.84], [0.42, 0.14, 0.80], [0.51, 0.02, 0.54], [0.58, 0.04, 0.18]],
+    [[0.53, 0.70, 0.76], [0.41, 0.56, 0.66], [0.27, 0.37, 0.52], [0.14, 0.16, 0.48], [0.05, 0.02, 0.20]]
+  ], { tcx: 0.30, ttop: 0.80 });
+
+  G["Y"] = makeGlyph(0.54, [
+    [[0.07, 0.69, 0.66], [0.11, 0.72, 0.86], [0.16, 0.50, 0.76], [0.24, 0.34, 0.54], [0.34, 0.34, 0.30]],
+    [[0.50, 0.71, 0.78], [0.46, 0.60, 0.82], [0.37, 0.42, 0.78], [0.31, 0.22, 0.74], [0.28, -0.02, 0.62], [0.25, -0.20, 0.36], [0.21, -0.29, 0.14]]
+  ], { tcx: 0.29, ttop: 0.82 });
+
+  // --- 29 VIETNAMESE LOWERCASE (MỀM MẠI · UYỂN CHUYỂN · KHIÊN TI) ---
+  G["a"] = makeGlyph(0.39, [
+    // Tilted organic oval
+    [[0.26, 0.31, 0.36], [0.18, 0.34, 0.62], [0.09, 0.28, 0.76], [0.04, 0.15, 0.84], [0.07, 0.04, 0.62], [0.15, 0.01, 0.32], [0.23, 0.10, 0.20], [0.28, 0.23, 0.18]],
+    // Supple right downstroke with delicate exit flick
+    [[0.29, 0.32, 0.68], [0.28, 0.18, 0.78], [0.28, 0.05, 0.62], [0.33, 0.01, 0.36], [0.41, 0.08, 0.16]]
+  ], { tcx: 0.19, ttop: 0.43 });
+
+  G["ă"] = makeGlyph(0.39, [...G["a"].strokes, ...DIACRITICS.breve(0.20, 0.40, 0.88)], { tcx: 0.21, ttop: 0.54, hasHat: true });
+  G["â"] = makeGlyph(0.39, [...G["a"].strokes, ...DIACRITICS.hat(0.20, 0.41, 0.90)], { tcx: 0.21, ttop: 0.55, hasHat: true });
+
+  G["b"] = makeGlyph(0.38, [
+    [[0.12, 0.68, 0.60], [0.15, 0.71, 0.84], [0.12, 0.44, 0.78], [0.09, 0.18, 0.76], [0.09, 0.03, 0.54], [0.11, 0.00, 0.22]],
+    [[0.10, 0.24, 0.24], [0.20, 0.33, 0.54], [0.32, 0.30, 0.78], [0.35, 0.16, 0.82], [0.28, 0.04, 0.60], [0.17, 0.01, 0.34], [0.11, 0.05, 0.16]]
+  ], { tcx: 0.21, ttop: 0.78 });
+
+  G["c"] = makeGlyph(0.31, [
+    [[0.27, 0.28, 0.42], [0.21, 0.34, 0.72], [0.11, 0.30, 0.80], [0.05, 0.17, 0.84], [0.07, 0.05, 0.62], [0.16, 0.00, 0.38], [0.27, 0.04, 0.26], [0.34, 0.12, 0.14]]
+  ], { tcx: 0.17, ttop: 0.43 });
+
+  G["d"] = makeGlyph(0.39, [
+    [[0.27, 0.31, 0.36], [0.18, 0.34, 0.64], [0.09, 0.27, 0.78], [0.04, 0.14, 0.84], [0.07, 0.03, 0.60], [0.16, 0.01, 0.32], [0.25, 0.11, 0.20], [0.29, 0.24, 0.22]],
+    [[0.33, 0.68, 0.64], [0.35, 0.71, 0.86], [0.32, 0.46, 0.80], [0.29, 0.20, 0.76], [0.29, 0.05, 0.58], [0.34, 0.01, 0.34], [0.42, 0.08, 0.14]]
+  ], { tcx: 0.22, ttop: 0.78 });
+
+  G["đ"] = makeGlyph(0.39, [
+    ...G["d"].strokes,
+    [[0.19, 0.52, 0.22], [0.31, 0.54, 0.60], [0.44, 0.56, 0.32], [0.49, 0.57, 0.14]]
+  ], { tcx: 0.24, ttop: 0.78 });
+
+  G["e"] = makeGlyph(0.32, [
+    [[0.07, 0.16, 0.24], [0.19, 0.18, 0.44], [0.28, 0.24, 0.68], [0.27, 0.32, 0.74], [0.17, 0.34, 0.76], [0.08, 0.25, 0.84], [0.05, 0.12, 0.80], [0.11, 0.02, 0.54], [0.22, 0.01, 0.36], [0.33, 0.09, 0.16]]
+  ], { tcx: 0.18, ttop: 0.43 });
+
+  G["ê"] = makeGlyph(0.32, [...G["e"].strokes, ...DIACRITICS.hat(0.18, 0.41, 0.90)], { tcx: 0.19, ttop: 0.55, hasHat: true });
+
+  G["g"] = makeGlyph(0.39, [
+    // Tilted oval
+    [[0.27, 0.31, 0.36], [0.18, 0.34, 0.64], [0.08, 0.27, 0.78], [0.04, 0.14, 0.84], [0.08, 0.04, 0.60], [0.17, 0.02, 0.34], [0.25, 0.13, 0.20], [0.29, 0.26, 0.24]],
+    // Long graceful sweeping Vietnamese calligraphic descender
+    [[0.31, 0.33, 0.74], [0.31, 0.16, 0.82], [0.29, -0.04, 0.76], [0.24, -0.21, 0.68], [0.13, -0.31, 0.52], [-0.02, -0.33, 0.32], [-0.14, -0.30, 0.14]]
+  ], { tcx: 0.19, ttop: 0.43 });
+
+  G["h"] = makeGlyph(0.39, [
+    // Tall graceful ascender curving down + fluid hair-thin upstroke (khiên ti) into arch
+    [[0.12, 0.68, 0.60], [0.15, 0.71, 0.86], [0.12, 0.44, 0.80], [0.09, 0.18, 0.76], [0.08, 0.03, 0.62], [0.10, 0.01, 0.28], [0.15, 0.14, 0.16], [0.23, 0.29, 0.32], [0.30, 0.33, 0.66], [0.33, 0.26, 0.82], [0.31, 0.11, 0.76], [0.33, 0.02, 0.46], [0.40, 0.04, 0.24], [0.46, 0.10, 0.14]]
+  ], { tcx: 0.22, ttop: 0.78 });
+
+  G["i"] = makeGlyph(0.20, [
+    [[0.09, 0.31, 0.68], [0.10, 0.32, 0.82], [0.08, 0.18, 0.78], [0.08, 0.05, 0.58], [0.13, 0.01, 0.32], [0.21, 0.08, 0.14]],
+    // Delicate ink dot
+    [[0.09, 0.44, 0.48], [0.12, 0.42, 0.68], [0.13, 0.40, 0.26]]
+  ], { tcx: 0.11, ttop: 0.52 });
+
+  G["k"] = makeGlyph(0.38, [
+    [[0.12, 0.68, 0.62], [0.15, 0.71, 0.86], [0.12, 0.44, 0.80], [0.09, 0.18, 0.76], [0.09, 0.02, 0.48], [0.11, -0.02, 0.18]],
+    [[0.11, 0.17, 0.20], [0.22, 0.28, 0.48], [0.31, 0.33, 0.72], [0.30, 0.24, 0.62], [0.21, 0.17, 0.38], [0.27, 0.12, 0.72], [0.34, 0.03, 0.66], [0.42, 0.05, 0.18]]
+  ], { tcx: 0.21, ttop: 0.78 });
+
+  G["l"] = makeGlyph(0.22, [
+    [[0.12, 0.69, 0.60], [0.15, 0.72, 0.88], [0.12, 0.46, 0.80], [0.09, 0.20, 0.76], [0.09, 0.05, 0.60], [0.14, 0.00, 0.34], [0.23, 0.07, 0.14]]
+  ], { tcx: 0.13, ttop: 0.79 });
+
+  G["m"] = makeGlyph(0.56, [
+    // Three supple arches joined by hair-thin upstroke connectors
+    [[0.05, 0.30, 0.66], [0.08, 0.32, 0.80], [0.07, 0.16, 0.78], [0.06, 0.03, 0.60], [0.08, 0.02, 0.24], [0.13, 0.16, 0.16], [0.21, 0.30, 0.38], [0.26, 0.32, 0.70], [0.27, 0.22, 0.82], [0.25, 0.07, 0.72], [0.26, 0.02, 0.26], [0.32, 0.16, 0.16], [0.40, 0.30, 0.38], [0.46, 0.32, 0.72], [0.48, 0.22, 0.84], [0.47, 0.07, 0.72], [0.51, 0.01, 0.38], [0.58, 0.06, 0.20], [0.63, 0.12, 0.12]]
+  ], { tcx: 0.29, ttop: 0.42 });
+
+  G["n"] = makeGlyph(0.39, [
+    [[0.06, 0.30, 0.66], [0.09, 0.32, 0.82], [0.08, 0.16, 0.78], [0.07, 0.03, 0.60], [0.09, 0.02, 0.24], [0.14, 0.16, 0.16], [0.23, 0.30, 0.40], [0.29, 0.33, 0.74], [0.32, 0.23, 0.84], [0.30, 0.08, 0.76], [0.34, 0.01, 0.40], [0.41, 0.05, 0.22], [0.47, 0.11, 0.12]]
+  ], { tcx: 0.21, ttop: 0.42 });
+
+  G["o"] = makeGlyph(0.35, [
+    [[0.23, 0.33, 0.56], [0.14, 0.33, 0.76], [0.06, 0.24, 0.86], [0.05, 0.11, 0.82], [0.12, 0.02, 0.52], [0.22, 0.01, 0.36], [0.30, 0.10, 0.52], [0.32, 0.23, 0.68], [0.26, 0.32, 0.54], [0.17, 0.33, 0.20]]
+  ], { tcx: 0.19, ttop: 0.43 });
+
+  G["ô"] = makeGlyph(0.35, [...G["o"].strokes, ...DIACRITICS.hat(0.19, 0.41, 0.90)], { tcx: 0.20, ttop: 0.55, hasHat: true });
+  G["ơ"] = makeGlyph(0.35, [...G["o"].strokes, ...DIACRITICS.horn(0.30, 0.26, 0.92)], { tcx: 0.20, ttop: 0.44 });
+
+  G["p"] = makeGlyph(0.39, [
+    [[0.12, 0.35, 0.64], [0.14, 0.33, 0.84], [0.12, 0.12, 0.78], [0.09, -0.10, 0.68], [0.07, -0.26, 0.36], [0.05, -0.32, 0.14]],
+    [[0.04, 0.28, 0.22], [0.18, 0.34, 0.54], [0.32, 0.31, 0.78], [0.36, 0.18, 0.84], [0.29, 0.05, 0.62], [0.18, 0.02, 0.34], [0.11, 0.05, 0.16]]
+  ], { tcx: 0.21, ttop: 0.43 });
+
+  G["q"] = makeGlyph(0.39, [
+    [[0.28, 0.31, 0.38], [0.19, 0.34, 0.66], [0.09, 0.27, 0.78], [0.05, 0.14, 0.84], [0.09, 0.04, 0.60], [0.18, 0.02, 0.34], [0.27, 0.12, 0.20], [0.30, 0.26, 0.24]],
+    [[0.32, 0.33, 0.76], [0.30, 0.12, 0.82], [0.27, -0.10, 0.72], [0.25, -0.26, 0.42], [0.24, -0.32, 0.16]]
+  ], { tcx: 0.19, ttop: 0.43 });
+
+  G["r"] = makeGlyph(0.29, [
+    [[0.07, 0.30, 0.62], [0.10, 0.33, 0.82], [0.08, 0.17, 0.78], [0.08, 0.04, 0.54], [0.10, 0.03, 0.24], [0.16, 0.19, 0.18], [0.24, 0.31, 0.56], [0.32, 0.32, 0.42], [0.36, 0.28, 0.16]]
+  ], { tcx: 0.18, ttop: 0.42 });
+
+  G["s"] = makeGlyph(0.28, [
+    [[0.25, 0.29, 0.44], [0.19, 0.34, 0.70], [0.10, 0.30, 0.74], [0.09, 0.22, 0.62], [0.18, 0.16, 0.66], [0.26, 0.10, 0.82], [0.22, 0.02, 0.64], [0.12, 0.00, 0.38], [0.04, 0.04, 0.16]]
+  ], { tcx: 0.16, ttop: 0.43 });
+
+  G["t"] = makeGlyph(0.28, [
+    [[0.14, 0.52, 0.66], [0.16, 0.54, 0.84], [0.13, 0.32, 0.78], [0.11, 0.12, 0.74], [0.13, 0.02, 0.52], [0.21, 0.01, 0.32], [0.31, 0.08, 0.14]],
+    [[0.00, 0.34, 0.22], [0.14, 0.36, 0.60], [0.28, 0.38, 0.38], [0.35, 0.39, 0.14]]
+  ], { tcx: 0.15, ttop: 0.61 });
+
+  G["u"] = makeGlyph(0.39, [
+    [[0.07, 0.31, 0.68], [0.09, 0.32, 0.82], [0.07, 0.17, 0.80], [0.08, 0.05, 0.62], [0.15, 0.01, 0.34], [0.23, 0.09, 0.20], [0.29, 0.22, 0.20]],
+    [[0.31, 0.32, 0.72], [0.30, 0.17, 0.80], [0.30, 0.05, 0.60], [0.35, 0.01, 0.34], [0.43, 0.08, 0.14]]
+  ], { tcx: 0.20, ttop: 0.42 });
+
+  G["ư"] = makeGlyph(0.40, [...G["u"].strokes, ...DIACRITICS.horn(0.32, 0.26, 0.92)], { tcx: 0.20, ttop: 0.43 });
+
+  G["v"] = makeGlyph(0.34, [
+    [[0.06, 0.31, 0.64], [0.09, 0.33, 0.82], [0.11, 0.18, 0.80], [0.14, 0.04, 0.66], [0.18, 0.01, 0.36], [0.24, 0.13, 0.24], [0.30, 0.28, 0.44], [0.36, 0.32, 0.20]]
+  ], { tcx: 0.19, ttop: 0.42 });
+
+  G["x"] = makeGlyph(0.34, [
+    [[0.05, 0.31, 0.54], [0.12, 0.26, 0.76], [0.21, 0.14, 0.80], [0.29, 0.02, 0.56], [0.35, 0.04, 0.16]],
+    [[0.32, 0.32, 0.68], [0.22, 0.22, 0.58], [0.12, 0.10, 0.46], [0.04, 0.02, 0.18]]
+  ], { tcx: 0.18, ttop: 0.42 });
+
+  G["y"] = makeGlyph(0.39, [
+    [[0.07, 0.31, 0.66], [0.09, 0.33, 0.82], [0.08, 0.17, 0.80], [0.10, 0.05, 0.62], [0.17, 0.02, 0.34], [0.25, 0.11, 0.22], [0.30, 0.24, 0.24]],
+    [[0.33, 0.33, 0.76], [0.32, 0.15, 0.82], [0.29, -0.06, 0.76], [0.23, -0.22, 0.66], [0.11, -0.31, 0.48], [-0.04, -0.32, 0.28], [-0.15, -0.29, 0.12]]
+  ], { tcx: 0.20, ttop: 0.42 });
+
+  // --- 10 DIGITS (CALLIGRAPHIC BRUSH) ---
+  G["0"] = makeGlyph(0.46, [[[0.28, 0.62, 0.56], [0.17, 0.61, 0.78], [0.08, 0.45, 0.88], [0.07, 0.20, 0.82], [0.15, 0.03, 0.52], [0.29, 0.02, 0.38], [0.39, 0.18, 0.58], [0.41, 0.42, 0.72], [0.34, 0.60, 0.52], [0.24, 0.62, 0.22]]]);
+  G["1"] = makeGlyph(0.30, [[[0.06, 0.50, 0.32], [0.14, 0.58, 0.68], [0.18, 0.63, 0.88], [0.17, 0.40, 0.82], [0.16, 0.14, 0.74], [0.16, -0.02, 0.24]]]);
+  G["2"] = makeGlyph(0.44, [[[0.08, 0.52, 0.48], [0.19, 0.62, 0.72], [0.34, 0.60, 0.84], [0.39, 0.46, 0.80], [0.29, 0.28, 0.64], [0.12, 0.10, 0.54], [0.06, 0.03, 0.68], [0.24, 0.04, 0.62], [0.43, 0.06, 0.24]]]);
+  G["3"] = makeGlyph(0.44, [[[0.08, 0.56, 0.46], [0.24, 0.63, 0.70], [0.38, 0.55, 0.82], [0.32, 0.39, 0.58], [0.18, 0.34, 0.34], [0.34, 0.31, 0.66], [0.42, 0.18, 0.88], [0.33, 0.04, 0.72], [0.16, 0.01, 0.42], [0.05, 0.06, 0.18]]]);
+  G["4"] = makeGlyph(0.46, [[[0.30, 0.62, 0.66], [0.19, 0.44, 0.62], [0.06, 0.24, 0.56], [0.04, 0.21, 0.62], [0.26, 0.22, 0.58], [0.45, 0.23, 0.22]], [[0.32, 0.60, 0.84], [0.31, 0.34, 0.80], [0.30, 0.06, 0.64], [0.30, -0.04, 0.18]]]);
+  G["5"] = makeGlyph(0.44, [[[0.38, 0.60, 0.60], [0.22, 0.61, 0.62], [0.12, 0.58, 0.72], [0.10, 0.38, 0.68], [0.24, 0.37, 0.64], [0.39, 0.28, 0.84], [0.37, 0.10, 0.78], [0.22, 0.01, 0.48], [0.06, 0.04, 0.20]]]);
+  G["6"] = makeGlyph(0.44, [[[0.34, 0.62, 0.44], [0.20, 0.53, 0.68], [0.09, 0.32, 0.86], [0.08, 0.12, 0.80], [0.18, 0.01, 0.50], [0.34, 0.04, 0.52], [0.39, 0.19, 0.74], [0.30, 0.31, 0.56], [0.15, 0.29, 0.26]]]);
+  G["7"] = makeGlyph(0.42, [[[0.06, 0.58, 0.52], [0.22, 0.61, 0.66], [0.38, 0.61, 0.84], [0.31, 0.42, 0.78], [0.22, 0.18, 0.68], [0.15, -0.03, 0.22]]]);
+  G["8"] = makeGlyph(0.44, [[[0.26, 0.61, 0.52], [0.13, 0.56, 0.74], [0.13, 0.43, 0.66], [0.28, 0.32, 0.72], [0.39, 0.18, 0.86], [0.32, 0.03, 0.68], [0.14, 0.02, 0.46], [0.07, 0.16, 0.54], [0.20, 0.32, 0.44], [0.36, 0.46, 0.64], [0.34, 0.59, 0.54], [0.23, 0.62, 0.22]]]);
+  G["9"] = makeGlyph(0.44, [[[0.36, 0.46, 0.46], [0.27, 0.61, 0.74], [0.13, 0.56, 0.82], [0.08, 0.40, 0.76], [0.19, 0.31, 0.48], [0.33, 0.38, 0.56], [0.38, 0.50, 0.84], [0.34, 0.28, 0.78], [0.26, 0.04, 0.58], [0.18, -0.05, 0.18]]]);
+
+  // --- 5 VIETNAMESE TONES (TEARDROP-TAPERED · THANH CAO) ---
+  G["sắc"] = makeGlyph(0.28, [[[0.075, 0.072, 0.78], [0.025, 0.032, 0.64], [-0.025, -0.008, 0.40], [-0.070, -0.042, 0.14]]]);
+  G["huyền"] = makeGlyph(0.28, [[[-0.068, 0.072, 0.78], [-0.020, 0.032, 0.64], [0.028, -0.008, 0.40], [0.074, -0.042, 0.14]]]);
+  G["hỏi"] = makeGlyph(0.28, [[[-0.048, 0.068, 0.42], [0.004, 0.094, 0.68], [0.052, 0.072, 0.76], [0.044, 0.028, 0.58], [-0.002, -0.012, 0.44], [-0.014, -0.052, 0.24], [0.014, -0.072, 0.16]]]);
+  G["ngã"] = makeGlyph(0.32, [[[-0.095, 0.016, 0.22], [-0.048, 0.048, 0.64], [0.004, 0.018, 0.74], [0.054, -0.006, 0.62], [0.105, 0.034, 0.18]]]);
+  G["nặng"] = makeGlyph(0.20, [[[-0.014, 0.016, 0.56], [0.004, 0.000, 0.80], [0.018, -0.016, 0.30]]]);
+
+  return G;
+}
+
+// Build Ông Đồ Trẻ (Uyển Chuyển) by applying lyrical ~21° slant, extended graceful sweeps & dynamic contrast
+function buildOngDoTreDB(giaDB) {
+  const T = {};
+  const shear = 0.36; // ~20° graceful rightward calligraphic slant
+  for (const [key, g] of Object.entries(giaDB)) {
+    const isTone = ["sắc", "huyền", "hỏi", "ngã", "nặng"].includes(key);
+    const strokes = g.strokes.map((st, sIdx) => {
+      const n = st.length;
+      const mapped = st.map(([x, y, p], i) => {
+        const u = i / Math.max(1, n - 1);
+        let nx = x + (isTone ? y * 0.16 : y * shear);
+        let ny = y;
+        let np = Math.min(1.0, Math.max(0.08, Math.pow(p, 1.12) * 1.06));
+
+        // Lyrical sweeping extensions on signature Vietnamese Ông Đồ Trẻ letters
+        if (!isTone) {
+          if (key === "T" && sIdx === 0 && u > 0.5) {
+            nx += (u - 0.5) * 0.24;
+            ny += Math.sin((u - 0.5) * Math.PI) * 0.045;
+          }
+          if (key === "Đ" && sIdx === 2) {
+            nx += (u - 0.3) * 0.16;
+            ny += Math.sin(u * Math.PI * 1.2) * 0.024;
+          }
+          if ((key === "g" || key === "y") && sIdx === 1 && u > 0.45) {
+            const k = (u - 0.45) / 0.55;
+            nx -= k * 0.24;
+            ny -= Math.sin(k * Math.PI) * 0.05;
+          }
+          if ((key === "P" || key === "B" || key === "R") && sIdx === 1 && u < 0.65) {
+            ny += Math.sin(u * Math.PI) * 0.035;
+          }
+          if (key === "N" && sIdx === 1 && u < 0.25) {
+            ny += (0.25 - u) * 0.18;
+          }
+        }
+        return [nx, ny, np];
+      });
+      return mapped;
+    });
+    const newTcx = isTone ? 0 : (g.tcx + g.ttop * shear * 0.72);
+    T[key] = makeGlyph(g.advance * (isTone ? 1.0 : 1.04), strokes, {
+      tcx: newTcx,
+      ttop: g.ttop + (isTone ? 0 : 0.015),
+      hasHat: g.hasHat
+    });
+  }
+  return T;
+}
+
+const ONG_DO_GIA_DB = buildOngDoGiaDB();
+const ONG_DO_TRE_DB = buildOngDoTreDB(ONG_DO_GIA_DB);
+
+const ALL_STYLES = {
+  ong_do_gia: ONG_DO_GIA_DB,
+  ong_do_tre: ONG_DO_TRE_DB
+};
+
+const GROUPS = {
+  upper: ["A","Ă","Â","B","C","D","Đ","E","Ê","G","H","I","K","L","M","N","O","Ô","Ơ","P","Q","R","S","T","U","Ư","V","X","Y"],
+  lower: ["a","ă","â","b","c","d","đ","e","ê","g","h","i","k","l","m","n","o","ô","ơ","p","q","r","s","t","u","ư","v","x","y"],
+  digits: ["0","1","2","3","4","5","6","7","8","9"],
+  tones: ["sắc","huyền","hỏi","ngã","nặng"]
+};
+
+const TONE_MAP = {
+  "\u0301": "sắc",
+  "\u0300": "huyền",
+  "\u0309": "hỏi",
+  "\u0303": "ngã",
+  "\u0323": "nặng"
+};
+
+/* ============================================================================
+ * 2. APPLICATION STATE & DUAL OFFSCREEN BUFFERS (ZERO-BLOTCH INK WASH)
+ * ============================================================================ */
+const state = {
+  text: "An Nhiên",
+  tab: "upper",
+  styleMode: "ong_do_gia", // "ong_do_gia" | "ong_do_tre" | "local_ttf"
+  uploadedFontId: null,
+  uploadedFontName: "",
+  layoutMode: "dai_tu",    // "dai_tu" | "hoanh_phi" | "cau_doi"
+  theme: "paper",          // "paper" | "red" | "tech"
+  viewMode: "2d",          // "2d" | "3d" | "side"
+  centerX: 180,
+  centerY: -60,
+  writeAxis: "x",          // "x" | "y"
+  lineWrap: false,         // false = 1 dòng | true = xuống dòng
+  camYaw: 45.0 * Math.PI / 180,
+  camPitch: Math.atan(1 / Math.SQRT2),
+  camZoom: 1.0,
+  panX: 0,
+  panY: 0,
+  zoom2D: 1.0,
+  pan2DX: 0,
+  pan2DY: 0,
+  mouseTool: "rotate",     // "rotate" | "pan" | "cursor"
+  showGrid: true,
+  showBox3D: true,
+  showLegend: true,
+  usePersp3D: false,
+  hoverDataTip: null,
+  dragging: false,
+  panning: false,
+  lastMouseX: 0,
+  lastMouseY: 0,
+  inkGradPct: 90,          // Độ chuyển Đậm–Nhạt (0..120%)
+  deltaZ: 0,
+  deltaTilt: 0,
+  deltaYaw: 0,
+  speedScale: 1.0,
+  softness: 1.0,           // Độ mềm bó lông (higher = softer, lower = stiffer)
+  inkFlow: 1.0,
+  lagComp: true,
+  playing: true,
+  progress: 0.0,
+  cachedStrokes: [],
+  nominalTraj: [],
+  activeTraj: []
+};
+
+const paperCanvas = document.getElementById("paperCanvas");
+const pCtx = paperCanvas.getContext("2d");
+const penCanvas = document.getElementById("pen3dCanvas");
+const penCtx = penCanvas.getContext("2d");
+
+// Dual Offscreen Liquid Ink Buffers (Zero-Blotch Sumi-e Architecture)
+const haloBuf = document.createElement("canvas");
+const haloCtx = haloBuf.getContext("2d");
+const inkBuf = document.createElement("canvas");
+const inkCtx = inkBuf.getContext("2d");
+
+let paperW = 960, paperH = 480, paperDpr = 1;
+let penW = 290, penH = 196;
+
+// Subtle deterministic mulberry fibers (Giấy Dó mộc mạc — zero glitter)
+const DO_FIBERS = Array.from({ length: 115 }, (_, i) => ({
+  rx: ((i * 179.3 + 41) % 1000) / 1000,
+  ry: ((i * 103.7 + 73) % 1000) / 1000,
+  len: 12 + (i % 24),
+  ang: ((i % 11) - 5) * 0.13,
+  alpha: 0.055 + (i % 4) * 0.014
+}));
+
+// Organic 14-strand bristle distribution for fast Phi Bạch ONLY
+const N_STRANDS = 14;
+const PHI_BACH_STRANDS = Array.from({ length: N_STRANDS }, (_, k) => {
+  const baseU = (k / (N_STRANDS - 1)) * 2 - 1;
+  const jitter = Math.sin(k * 3.71) * 0.05;
+  const u = Math.max(-1, Math.min(1, baseU + jitter));
+  const absU = Math.abs(u);
+  return {
+    u,
+    absU,
+    phase: k * 2.31 + Math.cos(k * 1.7) * 1.1,
+    freq: 0.12 + (k % 5) * 0.035,
+    wFactor: 0.72 + 0.48 * (1 - absU * 0.6),
+    dryGate: 0.24 + 0.82 * Math.pow(absU, 1.12)
+  };
+});
+
+function showToast(msg) {
+  const el = document.getElementById("toastBox");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+function resizeCanvases() {
+  paperDpr = Math.min(2, window.devicePixelRatio || 1);
+  const pRect = paperCanvas.getBoundingClientRect();
+  if (pRect.width > 50 && pRect.height > 50) {
+    paperW = Math.round(pRect.width);
+    paperH = Math.round(pRect.height);
+    const pw = Math.round(paperW * paperDpr);
+    const ph = Math.round(paperH * paperDpr);
+    paperCanvas.width = pw;
+    paperCanvas.height = ph;
+    pCtx.setTransform(paperDpr, 0, 0, paperDpr, 0, 0);
+
+    haloBuf.width = pw;
+    haloBuf.height = ph;
+    haloCtx.setTransform(paperDpr, 0, 0, paperDpr, 0, 0);
+
+    inkBuf.width = pw;
+    inkBuf.height = ph;
+    inkCtx.setTransform(paperDpr, 0, 0, paperDpr, 0, 0);
+  }
+  const cRect = penCanvas.getBoundingClientRect();
+  if (cRect.width > 50 && cRect.height > 50) {
+    penW = Math.round(cRect.width);
+    penH = Math.round(cRect.height);
+    penCanvas.width = Math.round(penW * paperDpr);
+    penCanvas.height = Math.round(penH * paperDpr);
+    penCtx.setTransform(paperDpr, 0, 0, paperDpr, 0, 0);
+  }
+}
+
+/* ============================================================================
+ * 3. CHƯƠNG PHÁP VIỆT COMPOSER (VECTOR LIBRARY + LOCAL .TTF SKELETONIZER)
+ * ============================================================================ */
+function decomposeChar(ch, db) {
+  if (db[ch]) return [ch, null];
+  const nfd = ch.normalize("NFD");
+  let tone = null, kept = "";
+  for (const c of nfd) {
+    if (TONE_MAP[c]) tone = TONE_MAP[c];
+    else kept += c;
+  }
+  const base = kept.normalize("NFC");
+  if (db[base]) return [base, tone];
+  const upperBase = base.toUpperCase();
+  return [db[upperBase] ? upperBase : base, tone];
+}
+
+function getDaiTuNestFactor(c0Base, styleMode) {
+  if (c0Base === "T") return styleMode === "ong_do_tre" ? 0.62 : 0.56;
+  if (["P", "V", "Y"].includes(c0Base)) return 0.64;
+  if (["A", "Ă", "Â"].includes(c0Base)) return 0.86;
+  if (["D", "Đ", "B", "H", "N", "M", "R"].includes(c0Base)) return 0.84;
+  return 0.80;
+}
+
+function placeToneStrokes(db, baseGlyph, toneKey, cx, baseY, sc, emSize) {
+  const tg = db[toneKey];
+  if (!tg) return [];
+  const out = [];
+  let tx = cx + baseGlyph.tcx * sc * emSize;
+  let ty;
+  if (toneKey === "nặng") {
+    ty = baseY - 0.115 * sc * emSize;
+  } else {
+    // Clean non-colliding placement above vowel or offset gracefully above/beside hat
+    const extraH = baseGlyph.hasHat ? 0.045 : 0.025;
+    if (baseGlyph.hasHat && (toneKey === "sắc" || toneKey === "huyền")) {
+      tx += (toneKey === "sắc" ? 0.055 : -0.055) * sc * emSize;
+      ty = baseY + (baseGlyph.ttop - 0.01) * sc * emSize;
+    } else {
+      ty = baseY + (baseGlyph.ttop + extraH) * sc * emSize;
+    }
+  }
+  const tsc = sc * 0.96;
+  for (const st of tg.strokes) {
+    out.push(st.map(([x, y, p]) => [tx + x * tsc * emSize, ty + y * tsc * emSize, p]));
+  }
+  return out;
+}
+
+function layoutVectorWord(word, db, emSize, layoutMode) {
+  const strokes = [];
+  const chars = Array.from(word);
+
+  if (layoutMode === "dai_tu" && chars.length >= 2 && chars[0] !== chars[0].toLowerCase()) {
+    const [b0, t0] = decomposeChar(chars[0], db);
+    const g0 = db[b0];
+    if (g0) {
+      const sc0 = 1.32;
+      for (const st of g0.strokes) {
+        strokes.push(st.map(([x, y, p]) => [x * sc0 * emSize, y * sc0 * emSize, p]));
+      }
+      if (t0) strokes.push(...placeToneStrokes(db, g0, t0, 0, 0, sc0, emSize));
+
+      const nf = getDaiTuNestFactor(b0, state.styleMode);
+      let cx = g0.advance * nf * sc0 * emSize;
+      const nestY = -0.02 * emSize;
+      const scSub = 0.98;
+      for (let i = 1; i < chars.length; i++) {
+        const [b, tn] = decomposeChar(chars[i], db);
+        const g = db[b];
+        if (!g) { cx += emSize * 0.34; continue; }
+        for (const st of g.strokes) {
+          strokes.push(st.map(([x, y, p]) => [cx + x * scSub * emSize, nestY + y * scSub * emSize, p]));
+        }
+        if (tn) strokes.push(...placeToneStrokes(db, g, tn, cx, nestY, scSub, emSize));
+        cx += g.advance * scSub * emSize * 0.96 + 1.2;
+      }
+      return strokes;
+    }
+  }
+
+  let cx = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const [b, tn] = decomposeChar(ch, db);
+    const g = db[b];
+    if (!g) { cx += emSize * 0.36; continue; }
+    const sc = (i === 0 && ch !== ch.toLowerCase()) ? 1.12 : 1.0;
+    for (const st of g.strokes) {
+      strokes.push(st.map(([x, y, p]) => [cx + x * sc * emSize, y * sc * emSize, p]));
+    }
+    if (tn) strokes.push(...placeToneStrokes(db, g, tn, cx, 0, sc, emSize));
+    cx += g.advance * sc * emSize + 2.2;
+  }
+  return strokes;
+}
+
+function strokeBox(strokes) {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const st of strokes) {
+    for (const [x, y] of st) {
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  }
+  if (!isFinite(x0)) return { x0: 0, x1: 20, y0: 0, y1: 20 };
+  return { x0, x1, y0, y1 };
+}
+
+function composeVectorStrokes(text) {
+  const db = state.styleMode === "ong_do_tre" ? ALL_STYLES.ong_do_tre : ALL_STYLES.ong_do_gia;
+  const trimmed = (text || "An Nhiên").trim();
+  const emSize = 58.0;
+
+  // Single tone preview
+  if (db[trimmed.toLowerCase()] && ["sắc","huyền","hỏi","ngã","nặng"].includes(trimmed.toLowerCase())) {
+    return db[trimmed.toLowerCase()].strokes.map(st => st.map(([x, y, p]) => [x * emSize * 2.2, y * emSize * 2.2, p]));
+  }
+
+  const allStrokes = [];
+  const rawLines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let lines = [];
+  if (!state.lineWrap) {
+    lines = [rawLines.join(" ")];
+  } else if (rawLines.length > 1) {
+    lines = rawLines;
+  } else {
+    // Auto-wrap single line into clean 2-word calligraphy lines when "Xuống dòng" is ON
+    const wsAll = trimmed.split(/\s+/).filter(Boolean);
+    if (wsAll.length <= 1) lines = [trimmed];
+    else if (wsAll.length === 2) lines = [wsAll[0], wsAll[1]];
+    else {
+      for (let i = 0; i < wsAll.length; i += 2) lines.push(wsAll.slice(i, i + 2).join(" "));
+    }
+  }
+
+  if (state.layoutMode === "cau_doi") {
+    const words = trimmed.split(/\s+/).filter(Boolean);
+    let curY = 0;
+    for (const w of words) {
+      const ws = layoutVectorWord(w, db, emSize, "dai_tu");
+      const bb = strokeBox(ws);
+      const midX = 0.5 * (bb.x0 + bb.x1);
+      const shiftY = curY - bb.y1;
+      for (const st of ws) allStrokes.push(st.map(([x, y, p]) => [x - midX, y + shiftY, p]));
+      curY -= (bb.y1 - bb.y0) + emSize * 0.34;
+    }
+  } else {
+    let lineY = 0;
+    for (let li = 0; li < lines.length; li++) {
+      const words = lines[li].split(/\s+/).filter(Boolean);
+      const lineStrokes = [];
+      let curX = 0;
+      for (let wi = 0; wi < words.length; wi++) {
+        const ws = layoutVectorWord(words[wi], db, emSize, state.layoutMode);
+        const bb = strokeBox(ws);
+        const shiftX = curX - bb.x0;
+        const staggerY = (state.layoutMode === "dai_tu" && words.length === 2 && lines.length === 1)
+          ? (wi === 0 ? 0.04 * emSize : -0.06 * emSize)
+          : 0;
+        for (const st of ws) lineStrokes.push(st.map(([x, y, p]) => [x + shiftX, y + staggerY, p]));
+        curX += (bb.x1 - bb.x0) + emSize * (state.layoutMode === "dai_tu" ? 0.36 : 0.42);
+      }
+      const lbb = strokeBox(lineStrokes);
+      const lMidX = 0.5 * (lbb.x0 + lbb.x1);
+      const lShiftY = li === 0 ? 0 : (lineY - lbb.y1);
+      for (const st of lineStrokes) allStrokes.push(st.map(([x, y, p]) => [x - lMidX, y + lShiftY, p]));
+      lineY = (li === 0 ? lbb.y0 : (lineY - (lbb.y1 - lbb.y0))) - emSize * 0.36;
+    }
+  }
+
+  // Center around (0, 0), then rotate +90° if writing axis is along +Y
+  const bb = strokeBox(allStrokes);
+  const mx = 0.5 * (bb.x0 + bb.x1), my = 0.5 * (bb.y0 + bb.y1);
+  const centered = allStrokes.map(st => st.map(([x, y, p]) => [x - mx, y - my, p]));
+  if (state.writeAxis === "y") {
+    return centered.map(st => st.map(([x, y, p]) => [-y, x, p]));
+  }
+  return centered;
+}
+
+// --- LOCAL .TTF / .OTF FONT-TO-6DOF SKELETONIZER (EDT + Zhang-Suen + Chaikin) ---
+const offFontCanvas = document.createElement("canvas");
+const offFontCtx = offFontCanvas.getContext("2d", { willReadFrequently: true });
+
+function chaikinSmooth(pts, passes = 2) {
+  let cur = pts;
+  for (let pass = 0; pass < passes; pass++) {
+    if (cur.length < 3) break;
+    const nxt = [cur[0]];
+    for (let i = 0; i < cur.length - 1; i++) {
+      const a = cur[i], b = cur[i + 1];
+      nxt.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1], 0.75 * a[2] + 0.25 * b[2]]);
+      nxt.push([0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1], 0.25 * a[2] + 0.75 * b[2]]);
+    }
+    nxt.push(cur[cur.length - 1]);
+    cur = nxt;
+  }
+  return cur;
+}
+
+function rdpSimplify(pts, eps) {
+  if (pts.length <= 2) return pts;
+  const a = pts[0], b = pts[pts.length - 1];
+  const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1e-6;
+  let maxD = -1, idx = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const t = Math.max(0, Math.min(1, ((pts[i][0] - a[0]) * dx + (pts[i][1] - a[1]) * dy) / l2));
+    const d = Math.hypot(pts[i][0] - (a[0] + t * dx), pts[i][1] - (a[1] + t * dy));
+    if (d > maxD) { maxD = d; idx = i; }
+  }
+  if (maxD > eps) {
+    return rdpSimplify(pts.slice(0, idx + 1), eps).slice(0, -1).concat(rdpSimplify(pts.slice(idx), eps));
+  }
+  return [a, b];
+}
+
+function extractStrokesFromLocalFont(text, fontId, layoutMode) {
+  const trimmed = (text || "An Nhiên").trim();
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  const fontSpec = `400 108px "${fontId}", serif`;
+
+  let W = 820, H = 340, emPx = 104;
+  if (layoutMode === "cau_doi") {
+    const tokens = words.length > 1 ? words : Array.from(trimmed);
+    W = 380;
+    emPx = Math.max(54, Math.min(104, Math.floor(400 / Math.max(1.8, tokens.length * 0.95))));
+    const rowH = Math.round(emPx * 1.42);
+    H = Math.min(900, Math.max(280, tokens.length * rowH + 100));
+    offFontCanvas.width = W; offFontCanvas.height = H;
+    offFontCtx.fillStyle = "#000"; offFontCtx.fillRect(0, 0, W, H);
+    offFontCtx.fillStyle = "#FFF"; offFontCtx.textAlign = "center"; offFontCtx.textBaseline = "alphabetic";
+    let cy = 55 + Math.round(emPx * 0.92);
+    for (const tok of tokens) {
+      let sz = emPx;
+      offFontCtx.font = `400 ${sz}px "${fontId}", serif`;
+      while (offFontCtx.measureText(tok).width > W - 48 && sz > 32) {
+        sz -= 4; offFontCtx.font = `400 ${sz}px "${fontId}", serif`;
+      }
+      offFontCtx.fillText(tok, W * 0.5, cy);
+      cy += rowH;
+    }
+  } else {
+    emPx = layoutMode === "dai_tu" ? 116 : 108;
+    offFontCanvas.width = W; offFontCanvas.height = H;
+    offFontCtx.fillStyle = "#000"; offFontCtx.fillRect(0, 0, W, H);
+    offFontCtx.fillStyle = "#FFF"; offFontCtx.textAlign = "center"; offFontCtx.textBaseline = "alphabetic";
+    offFontCtx.font = `400 ${emPx}px "${fontId}", serif`;
+    while (offFontCtx.measureText(trimmed).width > W - 96 && emPx > 40) {
+      emPx -= 6; offFontCtx.font = `400 ${emPx}px "${fontId}", serif`;
+    }
+    offFontCtx.fillText(trimmed, W * 0.5, Math.round(H * 0.64));
+  }
+
+  const data = offFontCtx.getImageData(0, 0, W, H).data;
+  let bMinX = W, bMaxX = -1, bMinY = H, bMaxY = -1;
+  for (let y = 0; y < H; y++) {
+    const r = y * W;
+    for (let x = 0; x < W; x++) {
+      if (data[(r + x) * 4] > 76) {
+        if (x < bMinX) bMinX = x; if (x > bMaxX) bMaxX = x;
+        if (y < bMinY) bMinY = y; if (y > bMaxY) bMaxY = y;
+      }
+    }
+  }
+  if (bMaxX <= bMinX || bMaxY <= bMinY) return composeVectorStrokes(text);
+
+  const pad = 4;
+  const x0 = Math.max(0, bMinX - pad), y0 = Math.max(0, bMinY - pad);
+  const x1 = Math.min(W - 1, bMaxX + pad), y1 = Math.min(H - 1, bMaxY + pad);
+  const cw = x1 - x0 + 1, ch = y1 - y0 + 1, N = cw * ch;
+
+  const bin = new Uint8Array(N);
+  for (let y = 0; y < ch; y++) {
+    const sr = (y + y0) * W + x0, dr = y * cw;
+    for (let x = 0; x < cw; x++) if (data[(sr + x) * 4] > 76) bin[dr + x] = 1;
+  }
+
+  // 2-Pass Chamfer EDT
+  const dist = new Float32Array(N);
+  for (let i = 0; i < N; i++) dist[i] = bin[i] ? 1e6 : 0;
+  for (let y = 1; y < ch - 1; y++) {
+    const r = y * cw;
+    for (let x = 1; x < cw - 1; x++) {
+      const i = r + x; if (!bin[i]) continue;
+      let d = dist[i];
+      const d1 = dist[i - 1] + 1, d2 = dist[i - cw] + 1, d3 = dist[i - cw - 1] + 1.4142, d4 = dist[i - cw + 1] + 1.4142;
+      if (d1 < d) d = d1; if (d2 < d) d = d2; if (d3 < d) d = d3; if (d4 < d) d = d4;
+      dist[i] = d;
+    }
+  }
+  for (let y = ch - 2; y >= 1; y--) {
+    const r = y * cw;
+    for (let x = cw - 2; x >= 1; x--) {
+      const i = r + x; if (!bin[i]) continue;
+      let d = dist[i];
+      const d1 = dist[i + 1] + 1, d2 = dist[i + cw] + 1, d3 = dist[i + cw + 1] + 1.4142, d4 = dist[i + cw - 1] + 1.4142;
+      if (d1 < d) d = d1; if (d2 < d) d = d2; if (d3 < d) d = d3; if (d4 < d) d = d4;
+      dist[i] = d;
+    }
+  }
+
+  // Connected Components
+  const compId = new Int32Array(N), comps = [], queue = new Int32Array(N);
+  const dirs8 = [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,-1],[-1,1],[1,1]];
+  for (let i = 0; i < N; i++) {
+    if (!bin[i] || compId[i]) continue;
+    const cid = comps.length + 1;
+    let qh = 0, qt = 0, area = 0, sx = 0, sy = 0, cMinX = cw, cMaxX = 0, cMinY = ch, cMaxY = 0, maxR = 0, mRx = 0, mRy = 0;
+    queue[qt++] = i; compId[i] = cid;
+    while (qh < qt) {
+      const idx = queue[qh++], px = idx % cw, py = (idx / cw) | 0;
+      area++; sx += px; sy += py;
+      if (px < cMinX) cMinX = px; if (px > cMaxX) cMaxX = px;
+      if (py < cMinY) cMinY = py; if (py > cMaxY) cMaxY = py;
+      if (dist[idx] > maxR) { maxR = dist[idx]; mRx = px; mRy = py; }
+      for (let d = 0; d < 8; d++) {
+        const nx = px + dirs8[d][0], ny = py + dirs8[d][1];
+        if (nx <= 0 || nx >= cw - 1 || ny <= 0 || ny >= ch - 1) continue;
+        const ni = ny * cw + nx;
+        if (bin[ni] && !compId[ni]) { compId[ni] = cid; queue[qt++] = ni; }
+      }
+    }
+    comps.push({ cid, area, cx: sx / area, cy: sy / area, minX: cMinX, maxX: cMaxX, minY: cMinY, maxY: cMaxY, w: cMaxX - cMinX + 1, h: cMaxY - cMinY + 1, maxR, mRx, mRy });
+  }
+
+  // Zhang-Suen Thinning
+  const skel = new Uint8Array(bin), toDel = new Uint8Array(N);
+  let changed = true, iter = 0;
+  while (changed && iter < 46) {
+    changed = false; iter++;
+    for (let step = 0; step < 2; step++) {
+      toDel.fill(0);
+      for (let y = 1; y < ch - 1; y++) {
+        const r = y * cw;
+        for (let x = 1; x < cw - 1; x++) {
+          const i = r + x; if (!skel[i]) continue;
+          const p2 = skel[i - cw], p3 = skel[i - cw + 1], p4 = skel[i + 1], p5 = skel[i + cw + 1];
+          const p6 = skel[i + cw], p7 = skel[i + cw - 1], p8 = skel[i - 1], p9 = skel[i - cw - 1];
+          const B = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+          if (B < 2 || B > 6) continue;
+          let A = 0;
+          if (!p2 && p3) A++; if (!p3 && p4) A++; if (!p4 && p5) A++; if (!p5 && p6) A++;
+          if (!p6 && p7) A++; if (!p7 && p8) A++; if (!p8 && p9) A++; if (!p9 && p2) A++;
+          if (A !== 1) continue;
+          if (step === 0 ? (p2 * p4 * p6 === 0 && p4 * p6 * p8 === 0) : (p2 * p4 * p8 === 0 && p2 * p6 * p8 === 0)) {
+            toDel[i] = 1; changed = true;
+          }
+        }
+      }
+      for (let i = 0; i < N; i++) if (toDel[i]) skel[i] = 0;
+    }
+  }
+
+  const radii = [];
+  for (let i = 0; i < N; i++) if (skel[i]) radii.push(dist[i]);
+  radii.sort((a, b) => a - b);
+  const rRef = radii.length ? Math.max(2.6, radii[Math.floor(radii.length * 0.94)]) : 6.0;
+
+  const deg = (idx) => {
+    const px = idx % cw, py = (idx / cw) | 0; let c = 0;
+    for (let d = 0; d < 8; d++) {
+      const nx = px + dirs8[d][0], ny = py + dirs8[d][1];
+      if (nx > 0 && nx < cw - 1 && ny > 0 && ny < ch - 1 && skel[ny * cw + nx]) c++;
+    }
+    return c;
+  };
+
+  comps.sort((a, b) => {
+    if (layoutMode === "cau_doi") {
+      if (Math.abs(a.cy - b.cy) > emPx * 0.45) return a.cy - b.cy;
+      return a.minX - b.minX;
+    }
+    const ov = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+    if (ov > Math.max(1, Math.min(a.w, b.w)) * 0.35) return b.area - a.area;
+    return a.minX - b.minX;
+  });
+
+  const pxToMm = 58.0 / Math.max(40, emPx);
+  const visited = new Uint8Array(N), finalStrokes = [];
+
+  for (const comp of comps) {
+    if (comp.area < 8) continue;
+    if (comp.w <= 15 && comp.h <= 15 && comp.area < 160) {
+      const rn = Math.min(1, Math.max(0.32, comp.maxR / rRef));
+      const mx = comp.mRx * pxToMm, my = (ch - comp.mRy) * pxToMm, dm = Math.max(0.7, comp.maxR * pxToMm * 0.45);
+      finalStrokes.push([[mx - dm, my + dm, rn * 0.72], [mx, my, rn], [mx + dm, my - dm, rn * 0.45]]);
+      continue;
+    }
+    const ends = [], all = [];
+    for (let y = Math.max(1, comp.minY); y <= Math.min(ch - 2, comp.maxY); y++) {
+      const r = y * cw;
+      for (let x = Math.max(1, comp.minX); x <= Math.min(cw - 2, comp.maxX); x++) {
+        const idx = r + x;
+        if (skel[idx] && compId[idx] === comp.cid) {
+          if (deg(idx) === 1) ends.push([x, y]);
+          all.push([x, y]);
+        }
+      }
+    }
+    ends.sort((a, b) => (a[1] * 0.7 + a[0]) - (b[1] * 0.7 + b[0]));
+    all.sort((a, b) => (a[1] * 0.8 + a[0]) - (b[1] * 0.8 + b[0]));
+
+    const trace = (sx, sy) => {
+      if (visited[sy * cw + sx]) return;
+      const chain = []; let cx = sx, cy = sy, vx = 0, vy = 0;
+      while (true) {
+        const ci = cy * cw + cx; visited[ci] = 1;
+        chain.push([cx * pxToMm, (ch - cy) * pxToMm, Math.min(1, Math.max(0.10, dist[ci] / rRef))]);
+        let best = null, bs = -1e9;
+        for (let d = 0; d < 8; d++) {
+          const dx = dirs8[d][0], dy = dirs8[d][1], nx = cx + dx, ny = cy + dy;
+          if (nx <= 0 || nx >= cw - 1 || ny <= 0 || ny >= ch - 1) continue;
+          const ni = ny * cw + nx;
+          if (!skel[ni] || visited[ni] || compId[ni] !== comp.cid) continue;
+          const sl = (dx && dy) ? 1.414 : 1.0, vl = Math.hypot(vx, vy);
+          let sc = -sl * 0.25 + (vl > 0.1 ? ((dx * vx + dy * vy) / (sl * vl)) * 3.8 : (dy * 0.35 + dx * 0.25));
+          if (sc > bs) { bs = sc; best = [nx, ny, dx, dy]; }
+        }
+        if (!best) break;
+        vx = vx * 0.55 + best[2] * 0.45; vy = vy * 0.55 + best[3] * 0.45;
+        cx = best[0]; cy = best[1];
+      }
+      if (chain.length >= 3) {
+        const simp = rdpSimplify(chain, 0.42);
+        if (simp.length >= 2) finalStrokes.push(chaikinSmooth(simp, 2));
+      }
+    };
+    for (const [sx, sy] of ends) trace(sx, sy);
+    for (const [sx, sy] of all) trace(sx, sy);
+  }
+
+  const bb = strokeBox(finalStrokes);
+  const mx = 0.5 * (bb.x0 + bb.x1), my = 0.5 * (bb.y0 + bb.y1);
+  return finalStrokes.map(st => st.map(([x, y, p]) => [x - mx, y - my, p]));
+}
+
+/* ============================================================================
+ * 4. CATMULL-ROM SPLINE + SOFT POINTED-TIP TAPERING + 6-DOF BRUSH MECHANICS
+ * ============================================================================ */
+function catmullRomSample(pts, stepMm = 0.58) {
+  if (pts.length < 2) return pts.slice();
+  const ext = [
+    [2 * pts[0][0] - pts[1][0], 2 * pts[0][1] - pts[1][1], pts[0][2]],
+    ...pts,
+    [2 * pts[pts.length - 1][0] - pts[pts.length - 2][0], 2 * pts[pts.length - 1][1] - pts[pts.length - 2][1], pts[pts.length - 1][2]]
+  ];
+  const raw = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = ext[i], p1 = ext[i + 1], p2 = ext[i + 2], p3 = ext[i + 3];
+    const segDist = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const nSeg = Math.max(4, Math.ceil(segDist / stepMm));
+    for (let s = 0; s < nSeg; s++) {
+      const t = s / nSeg, t2 = t * t, t3 = t2 * t;
+      const fn = (a, b, c, d) => 0.5 * ((2 * b) + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      raw.push([
+        fn(p0[0], p1[0], p2[0], p3[0]),
+        fn(p0[1], p1[1], p2[1], p3[1]),
+        Math.max(0.05, Math.min(1.0, fn(p0[2], p1[2], p2[2], p3[2])))
+      ]);
+    }
+  }
+  raw.push(pts[pts.length - 1]);
+  return raw;
+}
+
+function evalElasticBrush(zDepthMm, tiltDeg, azRelDeg, speedMmS, softness, inkFlow, dipFactor, pEff, uStroke, inkGradAmt) {
+  const d = Math.max(0, -zDepthMm);
+  if (d <= 1e-6) {
+    return { contact: false, width: 0, a: 0, b: 0, lag: 0, tone: 0, ink: 0, dry: 0, bleed: 0, force: 0, bendDeg: 0, contactLen: 0 };
+  }
+  const L = 22.0;
+  const eta = Math.min(1.0, d / L);
+  const sqrtEta = Math.sqrt(eta);
+  const stiffness = 1.0 / Math.max(0.35, softness);
+  const cFlex = Math.sqrt(softness);
+
+  const cosBend = Math.max(0.15, 1.0 - eta * 2.60 * cFlex);
+  const bendDeg = Math.min(78.0, (Math.acos(cosBend) * 180 / Math.PI) + 0.35 * Math.abs(tiltDeg));
+  const contactLen = d * (1.35 + 0.85 * Math.sin(bendDeg * Math.PI / 180));
+
+  // Graceful pointed-tip footprint: slim needle tip at low depth, velvety swell at pressed bellies
+  const rBase = 0.16 + (4.20 - 0.16) * Math.tanh(2.05 * cFlex * Math.pow(eta, 0.88));
+  const alpha = Math.min(65, Math.abs(tiltDeg)) * Math.PI / 180;
+  let a = rBase * (1.18 + 1.25 * Math.tan(alpha) * Math.sqrt(cFlex));
+  let b = rBase / (1.0 + 0.28 * Math.sin(alpha));
+  if (b > a) [a, b] = [b, a];
+
+  const dpsi = azRelDeg * Math.PI / 180;
+  const wGeom = 2.0 * Math.sqrt((a * Math.sin(dpsi)) ** 2 + (b * Math.cos(dpsi)) ** 2);
+  const speedFactor = 0.68 + 0.32 / (1.0 + Math.pow(speedMmS / 118.0, 1.2));
+
+  // Subtle slow-speed rice-paper feathering
+  const bleed = Math.min(1.0, Math.max(0, inkFlow * (0.72 + 0.28 * sqrtEta) * Math.exp(-speedMmS / 11.2)));
+  const width = wGeom * speedFactor + 1.15 * bleed * (0.42 + 0.58 * sqrtEta);
+
+  // Kinematic elastic lag behind TCP
+  const lag = Math.min(0.56 * L, contactLen * 0.56 * (1.0 - Math.exp(-speedMmS / 22.0)));
+
+  // Ngũ Sắc Mặc Pháp: Tiêu -> Nùng -> Trọng -> Đạm -> Thanh
+  const rawTone = dipFactor * (0.36 + 0.64 * Math.pow(Math.max(0.01, pEff), 0.36)) * (1.0 - 0.35 * Math.pow(uStroke, 1.5));
+  const gradMix = Math.max(0, Math.min(1.2, inkGradAmt));
+  const toneShaded = Math.max(0.14, Math.min(1.0, (1.0 - gradMix * (1.0 - rawTone)) * (0.58 + 0.42 * inkFlow)));
+
+  // Speed attenuation for wet ink & organic Phi Bạch trigger (ONLY at high speed or low ink)
+  const ink = Math.min(1.0, Math.max(0.12, toneShaded / (1.0 + Math.pow(speedMmS / 112.0, 1.85))));
+  const speedDryGate = speedMmS > 72 ? Math.min(1.0, (speedMmS - 72) / 58.0) : 0;
+  const dry = Math.min(1.0, Math.max(0, (1.0 - ink / 0.88) * speedDryGate + (inkFlow < 0.55 ? (0.55 - inkFlow) * 0.85 : 0)));
+
+  // Normal contact force F_N (N)
+  const adverseTilt = Math.max(0, Math.sin((-tiltDeg) * Math.PI / 180));
+  const force = 0.40 * stiffness * Math.pow(d, 1.05) * (1.0 + 0.35 * adverseTilt);
+
+  return { contact: true, width, a, b, lag, tone: toneShaded, ink, dry, bleed, force, bendDeg, contactLen };
+}
+
+const DIP_RHYTHM = [1.0, 0.92, 0.84, 0.97, 0.80];
+
+const BRISTLE_LEN_MM = 28.0;
+
+function ferruleAxisUp(pitchDeg, yawDeg) {
+  const p = pitchDeg * Math.PI / 180;
+  const y = yawDeg * Math.PI / 180;
+  return [Math.sin(p) * Math.cos(y), Math.sin(p) * Math.sin(y), Math.cos(p)];
+}
+
+// Normalized natural calligraphy brush radius profile r(s)/r0 along arc s in [0, 1]:
+// Cylindrical clamped root at ferrule (0.86) -> full wet ink belly (1.08 at s=0.26) -> fine needle tip (0.05)
+function bristleProfileNorm(s) {
+  const sc = Math.max(0, Math.min(1, s));
+  if (sc < 0.26) {
+    return 0.86 + 0.22 * Math.sin((sc / 0.26) * Math.PI * 0.5);
+  }
+  return 1.08 * Math.pow(Math.max(0, (1.0 - sc) / 0.74), 1.25);
+}
+
+// Integrate vertical drop Z(sc) for tapered-stiffness elastica (EI(s) ~ r(s)^4)
+// Curvature weight kappa(u) ~ u^pRoot * (1-u)^0.78 / r(s)^1.65 guarantees:
+//   - Clamped root collinearity at ferrule (u = 0)
+//   - Peak bending in flexible mid-belly
+//   - Exact C^2 horizontal tangency (phi = pi/2, kappa = 0) at touchdown (u = 1) -> ZERO kink!
+function integrateTaperedZ(sc, phi0, phiEnd, softness, N = 24) {
+  const ds = sc / N;
+  const pRoot = Math.max(0.38, Math.min(1.25, 0.78 / Math.sqrt(Math.max(0.35, softness))));
+  let wSum = 0;
+  const weights = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const u = (i + 0.5) / N;
+    const s = (u * sc) / BRISTLE_LEN_MM;
+    const r = Math.max(0.18, bristleProfileNorm(s));
+    const w = Math.pow(u, pRoot) * Math.pow(1.0 - u, 0.78) / Math.pow(r, 1.65);
+    weights[i] = w;
+    wSum += w;
+  }
+  const invSum = wSum > 1e-9 ? 1.0 / wSum : 1.0 / N;
+  const dPhiTotal = Math.max(0, phiEnd - phi0);
+  let phi = phi0;
+  let zDrop = 0;
+  for (let i = 0; i < N; i++) {
+    const stepPhi = dPhiTotal * weights[i] * invSum;
+    zDrop += Math.cos(phi + 0.5 * stepPhi) * ds;
+    phi += stepPhi;
+  }
+  return zDrop;
+}
+
+// Single source of truth for 3D C^2 tapered inextensible elastica spine relative to Ferrule (0, 0, ferZ).
+// Supports: (1) Wet-bristle residual plasticity in air, (2) Light tip-kiss bending,
+// (3) Full C^2 tangent belly contact with curved trail following on turns, and (4) 3D elliptical flattening.
+function computeElasticaOffsets(ferZ, dirX, dirY, dirZ, dragX, dragY, contact, depth, softness = 1.0, opts = null) {
+  const L = BRISTLE_LEN_MM;
+  const N_SPINE = 32;
+  const ds = L / N_SPINE;
+  const pathCurv = opts && Number.isFinite(opts.pathCurv) ? opts.pathCurv : 0;
+  const plasticBend = opts && Number.isFinite(opts.plasticBend) ? opts.plasticBend : 0;
+  const plasticDirX = opts && Number.isFinite(opts.plasticDirX) ? opts.plasticDirX : dragX;
+  const plasticDirY = opts && Number.isFinite(opts.plasticDirY) ? opts.plasticDirY : dragY;
+
+  const dLen = Math.hypot(dragX, dragY);
+  const uDragX = dLen > 1e-6 ? dragX / dLen : 1;
+  const uDragY = dLen > 1e-6 ? dragY / dLen : 0;
+
+  const phi0 = Math.acos(Math.max(-1, Math.min(1, dirZ)));
+  const h0Len = Math.hypot(dirX, dirY);
+  const h0X = h0Len > 1e-5 ? -dirX / h0Len : uDragX;
+  const h0Y = h0Len > 1e-5 ? -dirY / h0Len : uDragY;
+
+  const localSpine = [[0, 0, ferZ]];
+  const localTangents = [[-dirX, -dirY, -dirZ]];
+
+  // Regime A: In air (no paper contact) — straight at rest, or graceful decaying wet plasticity on lift-off
+  if (!contact || depth < 0.02 || ferZ >= L * dirZ - 0.02) {
+    let px = 0, py = 0, pz = ferZ;
+    const pLen = Math.hypot(plasticDirX, plasticDirY) || 1;
+    const pdx = plasticDirX / pLen, pdy = plasticDirY / pLen;
+    for (let i = 1; i <= N_SPINE; i++) {
+      const s = i / N_SPINE;
+      let vx = -dirX, vy = -dirY, vz = -dirZ;
+      if (plasticBend > 0.006) {
+        const phi = Math.min(Math.PI * 0.48, phi0 + plasticBend * Math.pow(s, 1.85));
+        const wD = Math.pow(s, 0.9);
+        let hx = (1 - wD) * h0X * Math.max(0.15, Math.sin(phi0)) + wD * pdx * Math.max(0.25, Math.sin(phi));
+        let hy = (1 - wD) * h0Y * Math.max(0.15, Math.sin(phi0)) + wD * pdy * Math.max(0.25, Math.sin(phi));
+        const hn = Math.hypot(hx, hy) || 1;
+        hx /= hn; hy /= hn;
+        vx = Math.sin(phi) * hx;
+        vy = Math.sin(phi) * hy;
+        vz = -Math.cos(phi);
+      }
+      px += vx * ds;
+      py += vy * ds;
+      pz = Math.max(0.02, pz + vz * ds);
+      localSpine.push([px, py, pz]);
+      localTangents.push([vx, vy, vz]);
+    }
+    const tip = localSpine[N_SPINE];
+    return {
+      localSpine, localTangents,
+      hasTouch: false,
+      touchIdx: N_SPINE,
+      contactX: tip[0], contactY: tip[1],
+      touchX: tip[0], touchY: tip[1],
+      tipX: tip[0], tipY: tip[1],
+      contactLenMm: 0,
+      maxRadiusMm: 0,
+      bellySpanVec: [0, 0],
+      actualBendDeg: plasticBend * 180 / Math.PI,
+      lagMm: 0
+    };
+  }
+
+  // Solve exact boundary value problem for suspended arc sc and touchdown angle phiEnd
+  const HALF_PI = Math.PI * 0.5;
+  const maxZTangent = integrateTaperedZ(L, phi0, HALF_PI, softness, 24);
+  let sc, phiEnd;
+  if (ferZ >= maxZTangent) {
+    // Regime B: Light tip-kiss (Khởi bút / nét mảnh) — smooth progressive tip deflection
+    sc = L;
+    let lo = phi0, hi = HALF_PI;
+    for (let iter = 0; iter < 12; iter++) {
+      const mid = 0.5 * (lo + hi);
+      if (integrateTaperedZ(L, phi0, mid, softness, 20) > ferZ) lo = mid; else hi = mid;
+    }
+    phiEnd = 0.5 * (lo + hi);
+  } else {
+    // Regime C: Full C^2 horizontal tangent belly contact (Hành bút / Án bút)
+    phiEnd = HALF_PI;
+    let lo = Math.min(ferZ, L * 0.98), hi = L;
+    for (let iter = 0; iter < 12; iter++) {
+      const mid = 0.5 * (lo + hi);
+      if (integrateTaperedZ(mid, phi0, HALF_PI, softness, 20) < ferZ) lo = mid; else hi = mid;
+    }
+    sc = 0.5 * (lo + hi);
+  }
+
+  // Precompute cumulative normalized curvature integral along suspended arc [0..sc]
+  const M_LUT = 32;
+  const pRoot = Math.max(0.38, Math.min(1.25, 0.78 / Math.sqrt(Math.max(0.35, softness))));
+  const phiLUT = new Float64Array(M_LUT + 1);
+  phiLUT[0] = phi0;
+  let wTotal = 0;
+  const wArr = new Float64Array(M_LUT);
+  for (let i = 0; i < M_LUT; i++) {
+    const u = (i + 0.5) / M_LUT;
+    const sNorm = (u * sc) / L;
+    const r = Math.max(0.18, bristleProfileNorm(sNorm));
+    const w = Math.pow(u, pRoot) * Math.pow(1.0 - u, 0.78) / Math.pow(r, 1.65);
+    wArr[i] = w;
+    wTotal += w;
+  }
+  const dPhi = Math.max(0, phiEnd - phi0);
+  let accW = 0;
+  for (let i = 0; i < M_LUT; i++) {
+    accW += wArr[i];
+    phiLUT[i + 1] = phi0 + dPhi * (accW / (wTotal || 1));
+  }
+  const samplePhi = (uClamped) => {
+    const f = Math.max(0, Math.min(1, uClamped)) * M_LUT;
+    const idx = Math.min(M_LUT - 1, Math.floor(f));
+    const frac = f - idx;
+    return phiLUT[idx] * (1 - frac) + phiLUT[idx + 1] * frac;
+  };
+
+  // Integrate 3D spine with exact C^1 ferrule exit, C^2 paper tangency, and curved trail-following belly
+  let px = 0, py = 0, pz = ferZ;
+  let firstTouchIdx = -1;
+  let curDragX = uDragX, curDragY = uDragY;
+  const clampedCurv = Math.max(-0.085, Math.min(0.085, pathCurv));
+
+  for (let i = 1; i <= N_SPINE; i++) {
+    const arcMid = (i - 0.5) * ds;
+    const arcEnd = i * ds;
+    let vx, vy, vz;
+
+    if (arcMid < sc && pz > 0.03) {
+      const u = arcMid / Math.max(1e-4, sc);
+      const phi = samplePhi(u);
+      // Smooth azimuth twist from handle tilt (-dirX, -dirY) into paper friction drag (uDragX, uDragY)
+      const wTwist = u * u * (3 - 2 * u);
+      let hx = (1 - wTwist) * h0X * Math.max(0.08, Math.sin(phi0)) + wTwist * uDragX * Math.max(0.22, Math.sin(phi));
+      let hy = (1 - wTwist) * h0Y * Math.max(0.08, Math.sin(phi0)) + wTwist * uDragY * Math.max(0.22, Math.sin(phi));
+      const hn = Math.hypot(hx, hy) || 1;
+      hx /= hn; hy /= hn;
+      vx = Math.sin(phi) * hx;
+      vy = Math.sin(phi) * hy;
+      vz = -Math.cos(phi);
+
+      if (arcEnd >= sc || pz + vz * ds <= 0.03) {
+        const fracDown = Math.max(0, Math.min(1, pz / Math.max(1e-4, -vz * ds)));
+        px += vx * ds * fracDown + curDragX * ds * (1 - fracDown);
+        py += vy * ds * fracDown + curDragY * ds * (1 - fracDown);
+        pz = 0;
+        if (firstTouchIdx < 0) firstTouchIdx = i;
+        // Only align tangent to flat horizontal when in full-tangent belly regime (sc < L - 0.1)
+        if (sc < L - 0.1) {
+          vx = curDragX; vy = curDragY; vz = 0;
+        }
+      } else {
+        px += vx * ds;
+        py += vy * ds;
+        pz += vz * ds;
+      }
+    } else {
+      if (firstTouchIdx < 0) firstTouchIdx = i - 1;
+      // Flat contact belly glides on Z=0 and organically curves along recent stroke turn curvature
+      if (Math.abs(clampedCurv) > 1e-4) {
+        const dAng = Math.max(-0.11, Math.min(0.11, clampedCurv * ds * 0.55));
+        const ca = Math.cos(dAng), sa = Math.sin(dAng);
+        const nx = curDragX * ca - curDragY * sa;
+        const ny = curDragX * sa + curDragY * ca;
+        curDragX = nx; curDragY = ny;
+      }
+      vx = curDragX; vy = curDragY; vz = 0;
+      px += vx * ds;
+      py += vy * ds;
+      pz = 0;
+    }
+    localSpine.push([px, py, pz]);
+    localTangents.push([vx, vy, vz]);
+  }
+
+  const tip = localSpine[N_SPINE];
+  const touchIdx = firstTouchIdx >= 0 ? firstTouchIdx : N_SPINE;
+  const touch = localSpine[touchIdx];
+  const contactLenMm = Math.max(0, L - sc);
+
+  const cFlex = Math.sqrt(Math.max(0.4, softness));
+  const sTouch = touchIdx / N_SPINE;
+  const splay = 1.0 + Math.min(0.52, depth * 0.145 * cFlex);
+  const maxRadiusMm = Math.max(0.20, 3.60 * bristleProfileNorm(sTouch) * splay);
+
+  const contactX = firstTouchIdx >= 0 && firstTouchIdx < N_SPINE ? (0.58 * touch[0] + 0.42 * tip[0]) : tip[0];
+  const contactY = firstTouchIdx >= 0 && firstTouchIdx < N_SPINE ? (0.58 * touch[1] + 0.42 * tip[1]) : tip[1];
+  const lagMm = Math.hypot(contactX, contactY);
+  const actualBendDeg = Math.max(0, (phiEnd - phi0) * 180 / Math.PI);
+
+  return {
+    localSpine, localTangents,
+    hasTouch: true,
+    touchIdx,
+    contactX, contactY,
+    touchX: touch[0], touchY: touch[1],
+    tipX: tip[0], tipY: tip[1],
+    contactLenMm,
+    maxRadiusMm,
+    bellySpanVec: [tip[0] - touch[0], tip[1] - touch[1]],
+    actualBendDeg,
+    lagMm
+  };
+}
+
+function buildTrajectory(strokes, cfg) {
+  const samples = [];
+  let t = 0;
+  let totalArc = 0;
+  const baseV = 58.0 * cfg.speedScale;
+  const zMin = -0.18, zMax = -3.38;
+  let lastTipXY = null;
+  const compGain = cfg.lagComp ? 0.65 : 0.0;
+  let plasticBend = 0.0;
+  let plasticDirX = -1.0, plasticDirY = 0.0;
+
+  const pushAirSample = (tipX, tipY, zAir, pitch, yaw, sIdx, airStepDist = 3.5) => {
+    const [dx, dy, dz] = ferruleAxisUp(pitch, yaw);
+    // Wet-bristle elastic rebound in mid-air (Chu & Tai plasticity relaxation — visible graceful tip rebound)
+    const relaxLen = 24.0 * Math.sqrt(Math.max(0.4, cfg.softness));
+    plasticBend *= Math.exp(-Math.max(0.5, airStepDist) / relaxLen);
+    if (plasticBend < 0.006) plasticBend = 0;
+    const ferX = tipX + dx * BRISTLE_LEN_MM;
+    const ferY = tipY + dy * BRISTLE_LEN_MM;
+    const ferZ = zAir + dz * BRISTLE_LEN_MM;
+    samples.push({
+      t, arcLen: totalArc, uStroke: 0, pEff: 0,
+      x: ferX, y: ferY, z: ferZ,
+      inkX: tipX, inkY: tipY, depth: 0, zAir,
+      roll: 0, pitch, yaw,
+      tx: 1, ty: 0, trailX: -plasticDirX, trailY: -plasticDirY, v: 130, contact: false, width: 0, a: 0, b: 0, lag: 0,
+      tone: 0, ink: 0, dry: 0, bleed: 0, force: 0, bendDeg: plasticBend * 180 / Math.PI, contactLen: 0,
+      pathCurv: 0, plasticBend, plasticDirX, plasticDirY,
+      strokeIdx: sIdx
+    });
+  };
+
+  for (let sIdx = 0; sIdx < strokes.length; sIdx++) {
+    const dense = catmullRomSample(strokes[sIdx], 0.58);
+    if (dense.length < 2) continue;
+
+    // Precompute cumulative arc length u in [0, 1]
+    const cumArc = new Float32Array(dense.length);
+    for (let i = 1; i < dense.length; i++) {
+      cumArc[i] = cumArc[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]);
+    }
+    const strokeLen = Math.max(0.5, cumArc[dense.length - 1]);
+    const dipFactor = DIP_RHYTHM[sIdx % DIP_RHYTHM.length];
+
+    // Initial hover-approach before stroke 0 so at 0% (chưa viết) the brush is straight in mid-air
+    if (!lastTipXY) {
+      const sx = dense[0][0], sy = dense[0][1];
+      const initPitch = 8.0 + cfg.deltaTilt, initYaw = 35.0 + cfg.deltaYaw;
+      for (let k = 0; k < 7; k++) {
+        const u = k / 6;
+        const sCurve = u * u * u * (10 - 15 * u + 6 * u * u);
+        const zAir = 14.0 * (1 - sCurve) + 0.4;
+        t += 0.010;
+        pushAirSample(sx, sy, zAir, initPitch, initYaw, sIdx);
+      }
+    } else {
+      // Smooth minimum-jerk 3D air-lift transition between strokes
+      const sx = dense[0][0], sy = dense[0][1];
+      const airDist = Math.hypot(sx - lastTipXY[0], sy - lastTipXY[1]);
+      const nAir = Math.max(10, Math.min(20, Math.round(airDist / 4.5) + 8));
+      const peakZ = Math.min(18.0, 9.5 + airDist * 0.08);
+      const lastS = samples[samples.length - 1];
+      const startPitch = lastS ? lastS.pitch : (8.0 + cfg.deltaTilt);
+      const startYaw = lastS ? lastS.yaw : (35.0 + cfg.deltaYaw);
+      const endPitch = 8.0 + cfg.deltaTilt;
+      const endYaw = 35.0 + cfg.deltaYaw;
+      for (let k = 1; k <= nAir; k++) {
+        const u = k / (nAir + 1);
+        const sCurve = u * u * u * (10 - 15 * u + 6 * u * u);
+        const zAir = Math.max(0.5, peakZ * Math.pow(Math.sin(Math.PI * u), 1.35));
+        t += 0.009;
+        pushAirSample(
+          lastTipXY[0] + (sx - lastTipXY[0]) * sCurve,
+          lastTipXY[1] + (sy - lastTipXY[1]) * sCurve,
+          zAir,
+          startPitch + (endPitch - startPitch) * sCurve,
+          startYaw + (endYaw - startYaw) * sCurve,
+          sIdx,
+          Math.max(1.2, airDist / Math.max(1, nAir))
+        );
+      }
+    }
+
+    // Stateful human wrist (unwrapped Yaw, breathing Pitch, corner lift), ink reservoir & wet-bristle trailing
+    let strokeInkArea = 0;
+    let smTx = 0, smTy = -1;
+    let trailX = 0, trailY = -1;
+    let smPathCurv = 0;
+    let curYaw = 35.0 + cfg.deltaYaw;
+    if (dense.length >= 2) {
+      const dx0 = dense[1][0] - dense[0][0], dy0 = dense[1][1] - dense[0][1];
+      const n0 = Math.hypot(dx0, dy0) || 1;
+      smTx = dx0 / n0; smTy = dy0 / n0;
+      trailX = smTx; trailY = smTy;
+      // Align initial wrist yaw naturally with starting stroke direction (+28° ergonomic hand offset)
+      curYaw = Math.atan2(smTy, smTx) * 180 / Math.PI + 28.0 + cfg.deltaYaw;
+    }
+
+    for (let i = 0; i < dense.length; i++) {
+      const [xRaw, yRaw, pRaw] = dense[i];
+      const u = cumArc[i] / strokeLen;
+
+      // Natural entry plunge (Khởi bút) and exit lift-off (Thu bút / Xuất phong)
+      const taperIn = u < 0.09 ? Math.pow(u / 0.09, 0.55) : 1.0;
+      const taperOut = u > 0.80 ? Math.pow(Math.max(0, (1.0 - u) / 0.20), 0.78) : 1.0;
+      const pEff = Math.max(0.02, Math.pow(pRaw, 1.32) * taperIn * taperOut);
+
+      const prev = dense[Math.max(0, i - 1)];
+      const next = dense[Math.min(dense.length - 1, i + 1)];
+      const dx = next[0] - prev[0], dy = next[1] - prev[1];
+      const nrm = Math.hypot(dx, dy) || 1;
+      const tx = dx / nrm, ty = dy / nrm;
+      const segStep = i > 0 ? Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]) : 0.58;
+
+      // Corner curvature detection: real hand slows down & lifts slightly (Đề bút) to swivel wrist (Điều phong)
+      const dotPrev = Math.max(-1, Math.min(1, tx * smTx + ty * smTy));
+      const cornerAmt = Math.max(0, 1.0 - dotPrev); // 0 on straight, up to 2 on hairpin
+      const cornerSlow = 0.50 + 0.50 * Math.max(0, dotPrev);
+      const env = Math.sin(Math.PI * Math.min(1, Math.max(0.03, u)));
+      const v = Math.max(5.0, baseV * cornerSlow * (0.22 + 0.78 * Math.pow(env, 0.52)));
+
+      smTx = smTx * 0.78 + tx * 0.22;
+      smTy = smTy * 0.78 + ty * 0.22;
+      const smN = Math.hypot(smTx, smTy) || 1;
+      smTx /= smN; smTy /= smN;
+
+      // Expressive real-calligrapher 6-DOF wrist angles:
+      // - Yaw swivels smoothly to follow stroke direction (shortest-angle unwrap, no 360° flip!)
+      // - Pitch stands upright (4°–7° Trung phong) on thin lifted strokes, leans deeply (16°–26° Trắc phong) on bold strokes!
+      // - Roll subtly follows lateral hand motion
+      const tangDeg = Math.atan2(smTy, smTx) * 180 / Math.PI;
+      const targetYaw = tangDeg + 28.0 + cfg.deltaYaw;
+      let dYaw = ((targetYaw - curYaw + 540) % 360) - 180;
+      curYaw += dYaw * 0.22;
+      const yaw = curYaw;
+      const pitch = Math.max(-25, Math.min(42, 4.5 + 19.5 * pEff - cornerAmt * 5.0 + cfg.deltaTilt));
+      const roll = 7.5 * smTx * pEff - 4.5 * smTy * pEff;
+
+      // Expressive real vertical Án / Đề stroke:
+      // Thin strokes stay high near paper kiss (depth ~0.18mm -> ferZ ~21.3mm);
+      // Bold pressed strokes push ferrule visibly deep down (depth ~4.2mm -> ferZ ~9.5mm);
+      // Corners lift slightly (+0.45mm Đề bút) so wrist can rotate cleanly.
+      const cornerLift = Math.min(0.65, cornerAmt * 0.55);
+      const zVirtualDepth = (zMin + (zMax - zMin) * 1.18 * pEff) + cornerLift - cfg.deltaZ;
+
+      const st = evalElasticBrush(
+        zVirtualDepth, pitch, yaw - tangDeg, v,
+        cfg.softness, cfg.inkFlow, dipFactor, pEff, u, cfg.inkGradPct / 100.0
+      );
+
+      // Physical trailing vector relaxes smoothly along actual stroke path
+      const relaxAlpha = Math.min(0.45, segStep / Math.max(2.0, st.contactLen * 0.80 + 1.4));
+      trailX = trailX * (1 - relaxAlpha) + tx * relaxAlpha;
+      trailY = trailY * (1 - relaxAlpha) + ty * relaxAlpha;
+      const trN = Math.hypot(trailX, trailY) || 1;
+      trailX /= trN; trailY /= trN;
+
+      const [axX, axY, axZ] = ferruleAxisUp(pitch, yaw);
+      const depth = st.contact ? Math.max(0, -zVirtualDepth) : 0;
+      // Real physical TCP = Ferrule (cổ bút — điểm tiếp nối giữa thân và bó lông)
+      let ferX, ferY, ferZ, inkX = xRaw, inkY = yRaw;
+      let physContact = false;
+      let physWidth = 0, physTone = 0, physDry = 0, physContactLen = 0;
+      let touchX = xRaw, touchY = yRaw, tipX = xRaw, tipY = yRaw, bellyR = 0.2;
+
+      // Signed stroke curvature (rad/mm) so flat contact belly curves organically along loops & hooks
+      const crossTurn = smTx * ty - smTy * tx;
+      const dotTurn = Math.max(-1, Math.min(1, smTx * tx + smTy * ty));
+      const instCurv = Math.atan2(crossTurn, dotTurn) / Math.max(0.6, segStep);
+      smPathCurv = smPathCurv * 0.72 + Math.max(-0.085, Math.min(0.085, instCurv)) * 0.28;
+      let physBendDeg = st.bendDeg, physLag = st.lag;
+
+      if (st.contact) {
+        // Expressive calligraphy Án/Đề vertical range: 25.5mm (hair-thin Đề bút) -> 16.5mm (Hành bút) -> 10.0mm (deep Án bút)
+        const effAxisLen = Math.max(10.0, BRISTLE_LEN_MM - Math.pow(depth, 0.96) * 4.35);
+        ferZ = Math.max(9.2, axZ * effAxisLen);
+        const el = computeElasticaOffsets(ferZ, axX, axY, axZ, -trailX, -trailY, true, depth, cfg.softness, {
+          pathCurv: -smPathCurv, plasticBend, plasticDirX, plasticDirY
+        });
+        physBendDeg = el.actualBendDeg;
+        physLag = el.lagMm;
+        if (el.hasTouch) {
+          const targetPlastic = Math.min(0.44, (0.14 + 0.26 * Math.min(1.0, el.contactLenMm / 10.0)) * Math.sqrt(Math.max(0.4, cfg.softness)));
+          plasticBend = plasticBend * 0.72 + targetPlastic * 0.28;
+          plasticDirX = -trailX;
+          plasticDirY = -trailY;
+        }
+        physContact = el.hasTouch;
+        if (physContact) {
+          if (cfg.lagComp) {
+            ferX = xRaw - el.contactX;
+            ferY = yRaw - el.contactY;
+            inkX = xRaw;
+            inkY = yRaw;
+          } else {
+            ferX = xRaw + axX * BRISTLE_LEN_MM;
+            ferY = yRaw + axY * BRISTLE_LEN_MM;
+            inkX = ferX + el.contactX;
+            inkY = ferY + el.contactY;
+          }
+          touchX = ferX + el.touchX;
+          touchY = ferY + el.touchY;
+          tipX = ferX + el.tipX;
+          tipY = ferY + el.tipY;
+          physContactLen = el.contactLenMm;
+          bellyR = el.maxRadiusMm;
+
+          // TRUE PHYSICAL WIDTH: 100% from touching bristle belly diameter + directional side-tilt projection!
+          const nxM = -ty, nyM = tx;
+          const bellyCrossProj = Math.abs(el.bellySpanVec[0] * nxM + el.bellySpanVec[1] * nyM);
+          const tiltCrossProj = Math.abs(axX * nxM + axY * nyM) * (1.4 + el.contactLenMm * 0.34);
+          const speedThin = 0.76 + 0.24 / (1.0 + Math.pow(v / 92.0, 1.25));
+          physWidth = (2.0 * bellyR + 0.65 * bellyCrossProj + 0.50 * tiltCrossProj) * speedThin + 0.85 * st.bleed;
+
+          // TRUE PHYSICAL DARKNESS (Ngũ Sắc Mặc Pháp): wide dynamic contrast directly driven by
+          // actual ferrule Z press (pressRatio), contact belly area, speed dwell, tilt & ink depletion!
+          const pressRatio = Math.min(1.0, Math.max(0.0, (BRISTLE_LEN_MM * axZ - ferZ) / (BRISTLE_LEN_MM * 0.46)));
+          const dwellWet = Math.min(1.18, Math.max(0.35, 1.32 / (1.0 + Math.pow(v / 115.0, 1.35))));
+          const tiltMod = 1.0 - 0.16 * Math.min(1.0, Math.abs(pitch - 12) / 35.0);
+          strokeInkArea += physWidth * segStep;
+          // Ink depletes noticeably along long strokes (Tiêu/Nùng -> Trọng -> Đạm -> Thanh)
+          const reservoir = Math.max(0.20, dipFactor * Math.exp(-strokeInkArea / (420.0 * Math.max(0.40, cfg.inkFlow))));
+          const rawPhysTone = Math.min(1.0, Math.max(0.05, reservoir * (0.08 + 1.08 * Math.pow(pressRatio, 0.78)) * dwellWet * tiltMod));
+          const gradAmt = Math.max(0, Math.min(1.2, cfg.inkGradPct / 100.0));
+          // gradAmt=0 -> uniform dark; gradAmt=0.9..1.2 -> vivid deep black to misty pale gray!
+          physTone = Math.max(0.08, Math.min(1.0, (1.0 - gradAmt * (1.0 - rawPhysTone)) * (0.48 + 0.56 * cfg.inkFlow)));
+          const speedDryGate = v > 65 ? Math.min(1.0, (v - 65) / 52.0) : 0;
+          physDry = Math.min(1.0, Math.max(0, (1.0 - physTone * 0.92) * speedDryGate + (cfg.inkFlow < 0.55 ? (0.55 - cfg.inkFlow) * 0.85 : 0)));
+        } else {
+          ferX = xRaw + axX * BRISTLE_LEN_MM;
+          ferY = yRaw + axY * BRISTLE_LEN_MM;
+        }
+      } else {
+        const zAir = Math.max(0.5, zVirtualDepth);
+        ferX = xRaw + axX * BRISTLE_LEN_MM;
+        ferY = yRaw + axY * BRISTLE_LEN_MM;
+        ferZ = zAir + axZ * BRISTLE_LEN_MM;
+      }
+
+      totalArc += segStep;
+      t += (segStep / Math.max(v, 8.0)) || 0.007;
+
+      samples.push({
+        t, arcLen: totalArc, uStroke: u, pEff,
+        x: ferX, y: ferY, z: ferZ,
+        inkX, inkY, touchX, touchY, tipX, tipY, bellyR,
+        depth, zAir: physContact ? 0 : Math.max(0.5, zVirtualDepth),
+        roll, pitch, yaw, tx, ty, trailX, trailY, v,
+        contact: physContact, width: physWidth, a: st.a, b: st.b, lag: physLag,
+        tone: physTone, ink: physTone, dry: physDry, bleed: st.bleed, force: st.force,
+        bendDeg: physBendDeg, contactLen: physContactLen,
+        pathCurv: -smPathCurv, plasticBend, plasticDirX, plasticDirY, strokeIdx: sIdx
+      });
+    }
+    const endS = samples[samples.length - 1];
+    lastTipXY = [endS.inkX, endS.inkY];
+  }
+
+  // Final clean air-lift after last stroke so at 100% (viết xong) the brush lifts off straight
+  if (lastTipXY && samples.length > 0) {
+    const lastS = samples[samples.length - 1];
+    for (let k = 1; k <= 7; k++) {
+      const u = k / 7;
+      const sCurve = u * u * u * (10 - 15 * u + 6 * u * u);
+      t += 0.010;
+      pushAirSample(lastTipXY[0], lastTipXY[1], 0.5 + 13.5 * sCurve, lastS.pitch, lastS.yaw, lastS.strokeIdx);
+    }
+  }
+  return samples;
+}
+
+/* ============================================================================
+ * 5. DUAL-BUFFER ZERO-BLOTCH LIQUID SUMI-E INK WASH & PAPER RENDERER
+ * ============================================================================ */
+function toneToSumiRGB(tone, overForce) {
+  if (overForce) return [220, 38, 86];
+  // Smooth mapping: tone 1.0 -> velvety sumi-e black (17, 15, 14)
+  // tone 0.16 -> smoky silver-charcoal (142, 134, 123)
+  const k = Math.max(0, Math.min(1, (tone - 0.08) / 0.90));
+  const kc = Math.pow(k, 0.88);
+  if (state.theme === "paper") {
+    const r = Math.round(196 + (12 - 196) * kc);
+    const g = Math.round(188 + (11 - 188) * kc);
+    const b = Math.round(176 + (10 - 176) * kc);
+    return [r, g, b];
+  } else if (state.theme === "red") {
+    // Deep warm charcoal-black to smoky dark bronze-charcoal on Giấy Điều Đỏ
+    const r = Math.round(92 + (12 - 92) * k);
+    const g = Math.round(28 + (10 - 28) * k);
+    const b = Math.round(24 + (10 - 24) * k);
+    return [r, g, b];
+  } else {
+    // Clean luminous technical gradient on dark viewport
+    const r = Math.round(110 + (244 - 110) * k);
+    const g = Math.round(150 + (248 - 150) * k);
+    const b = Math.round(190 + (252 - 190) * k);
+    return [r, g, b];
+  }
+}
+
+function drawDanhChuongSeal(ctx, x, y, size, theme) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (theme === "red") {
+    ctx.fillStyle = "rgba(155, 24, 20, 0.92)";
+    ctx.fillRect(-size / 2, -size / 2, size, size);
+    ctx.strokeStyle = "rgba(222, 180, 96, 0.88)";
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(-size / 2, -size / 2, size, size);
+    ctx.lineWidth = 0.7;
+    ctx.strokeRect(-size / 2 + 2.5, -size / 2 + 2.5, size - 5, size - 5);
+    ctx.fillStyle = "rgba(248, 224, 168, 0.94)";
+  } else {
+    ctx.fillStyle = "rgba(181, 38, 32, 0.88)";
+    ctx.fillRect(-size / 2, -size / 2, size, size);
+    ctx.strokeStyle = "rgba(250, 246, 238, 0.92)";
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(-size / 2 + 2.2, -size / 2 + 2.2, size - 4.4, size - 4.4);
+    ctx.fillStyle = "#FAF6EE";
+  }
+  ctx.font = `700 ${Math.round(size * 0.28)}px serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("THƯ", 0, -size * 0.16);
+  ctx.fillText("PHÁP", 0, size * 0.18);
+  ctx.restore();
+}
+
+function renderPaperBackground(w, h) {
+  if (state.theme === "paper") {
+    // Authentic Giấy Dó Trắng Ngà (#FAF6EE -> #ECE2CE), generous breathing space
+    const grad = pCtx.createRadialGradient(w * 0.5, h * 0.46, 30, w * 0.5, h * 0.5, w * 0.74);
+    grad.addColorStop(0, "#FAF6EE");
+    grad.addColorStop(0.68, "#F3EBDC");
+    grad.addColorStop(1, "#ECE2CE");
+    pCtx.fillStyle = grad;
+    pCtx.fillRect(0, 0, w, h);
+
+    // Subtle organic mulberry fibers (mộc mạc, NO glitter)
+    for (const f of DO_FIBERS) {
+      const fx = f.rx * w, fy = f.ry * h;
+      pCtx.strokeStyle = `rgba(132, 112, 86, ${f.alpha.toFixed(3)})`;
+      pCtx.lineWidth = 0.85;
+      pCtx.beginPath();
+      pCtx.moveTo(fx, fy);
+      pCtx.lineTo(fx + Math.cos(f.ang) * f.len, fy + Math.sin(f.ang) * f.len);
+      pCtx.stroke();
+    }
+
+    // Thin traditional mounted scroll border
+    pCtx.strokeStyle = "rgba(132, 108, 78, 0.28)";
+    pCtx.lineWidth = 1.2;
+    pCtx.strokeRect(14, 14, w - 28, h - 28);
+    pCtx.strokeStyle = "rgba(132, 108, 78, 0.12)";
+    pCtx.lineWidth = 0.75;
+    pCtx.strokeRect(18, 18, w - 36, h - 36);
+
+    drawDanhChuongSeal(pCtx, w - 46, h - 46, 34, "paper");
+  } else if (state.theme === "red") {
+    const grad = pCtx.createRadialGradient(w * 0.5, h * 0.46, 25, w * 0.5, h * 0.5, w * 0.74);
+    grad.addColorStop(0, "#A6231D");
+    grad.addColorStop(0.7, "#8B1B16");
+    grad.addColorStop(1, "#6A1310");
+    pCtx.fillStyle = grad;
+    pCtx.fillRect(0, 0, w, h);
+
+    for (const f of DO_FIBERS) {
+      const fx = f.rx * w, fy = f.ry * h;
+      pCtx.strokeStyle = "rgba(42, 7, 6, 0.11)";
+      pCtx.lineWidth = 0.85;
+      pCtx.beginPath();
+      pCtx.moveTo(fx, fy);
+      pCtx.lineTo(fx + Math.cos(f.ang) * f.len, fy + Math.sin(f.ang) * f.len);
+      pCtx.stroke();
+    }
+    pCtx.strokeStyle = "rgba(222, 180, 96, 0.34)";
+    pCtx.lineWidth = 1.3;
+    pCtx.strokeRect(14, 14, w - 28, h - 28);
+    drawDanhChuongSeal(pCtx, w - 46, h - 46, 34, "red");
+  } else {
+    pCtx.fillStyle = "#0B111E";
+    pCtx.fillRect(0, 0, w, h);
+  }
+}
+
+function drawTechnicalGrid2D(b, map2D, w, h) {
+  const isTech = state.theme === "tech";
+  if (!isTech && !state.showGrid) return;
+  pCtx.save();
+  const x0 = Math.floor(b.minX / 10) * 10, x1 = Math.ceil(b.maxX / 10) * 10;
+  const y0 = Math.floor(b.minY / 10) * 10, y1 = Math.ceil(b.maxY / 10) * 10;
+  for (let gx = x0; gx <= x1; gx += 10) {
+    const [px] = map2D(gx, 0);
+    if (px < 0 || px > w) continue;
+    const maj = gx % 50 === 0;
+    pCtx.strokeStyle = maj ? "rgba(56, 189, 248, 0.22)" : "rgba(51, 65, 85, 0.30)";
+    pCtx.lineWidth = maj ? 1.0 : 0.65;
+    pCtx.beginPath(); pCtx.moveTo(px, 0); pCtx.lineTo(px, h); pCtx.stroke();
+    if (maj) {
+      pCtx.fillStyle = "rgba(148, 163, 184, 0.65)";
+      pCtx.font = "10px monospace";
+      pCtx.fillText(`${(state.centerX + gx).toFixed(0)}`, px + 3, h - 6);
+    }
+  }
+  for (let gy = y0; gy <= y1; gy += 10) {
+    const [, py] = map2D(0, gy);
+    if (py < 0 || py > h) continue;
+    const maj = gy % 50 === 0;
+    pCtx.strokeStyle = maj ? "rgba(56, 189, 248, 0.22)" : "rgba(51, 65, 85, 0.30)";
+    pCtx.lineWidth = maj ? 1.0 : 0.65;
+    pCtx.beginPath(); pCtx.moveTo(0, py); pCtx.lineTo(w, py); pCtx.stroke();
+    if (maj) {
+      pCtx.fillStyle = "rgba(148, 163, 184, 0.65)";
+      pCtx.font = "10px monospace";
+      pCtx.fillText(`${(state.centerY + gy).toFixed(0)}`, 6, py - 3);
+    }
+  }
+  pCtx.restore();
+}
+
+// Render 2D Zero-Blotch Liquid Sumi-e Ink Wash onto haloBuf + inkBuf, then composite onto paperCanvas
+function renderLiquidSumi2D(traj, count, map2D, scale) {
+  const w = paperW, h = paperH;
+  const isPaperLike = state.theme === "paper" || state.theme === "red";
+
+  // 1) Prepare offscreen buffers
+  haloCtx.clearRect(0, 0, w, h);
+  inkCtx.save();
+  inkCtx.globalCompositeOperation = "source-over";
+  if (state.theme === "paper") {
+    inkCtx.fillStyle = "#FAF6EE";
+    inkCtx.fillRect(0, 0, w, h);
+    inkCtx.globalCompositeOperation = "darken"; // ZERO-BLOTCH liquid sumi-e compositing!
+  } else if (state.theme === "red") {
+    inkCtx.fillStyle = "#9E201B";
+    inkCtx.fillRect(0, 0, w, h);
+    inkCtx.globalCompositeOperation = "darken";
+  } else {
+    inkCtx.clearRect(0, 0, w, h);
+    inkCtx.globalCompositeOperation = "lighter";
+  }
+
+  haloCtx.lineCap = "round";
+  haloCtx.lineJoin = "round";
+  inkCtx.lineCap = "round";
+  inkCtx.lineJoin = "round";
+
+  for (let i = 1; i < count; i++) {
+    const s0 = traj[i - 1], s1 = traj[i];
+    if (!s0.contact || !s1.contact || s1.strokeIdx !== s0.strokeIdx) continue;
+    if (s1.width <= 0.03) continue;
+
+    const x0 = s0.inkX, y0 = s0.inkY;
+    const x1 = s1.inkX, y1 = s1.inkY;
+    const [cx0, cy0] = map2D(x0, y0);
+    const [cx1, cy1] = map2D(x1, y1);
+
+    const w0 = Math.max(0.55, s0.width * scale * 0.62);
+    const w1 = Math.max(0.55, s1.width * scale * 0.62);
+    const wMid = 0.5 * (w0 + w1);
+
+    // Subtle ink-bleed halo around heavy pressed segments or slow wet brushwork
+    if (isPaperLike && (s1.pEff > 0.45 || s1.bleed > 0.22)) {
+      haloCtx.strokeStyle = state.theme === "paper"
+        ? `rgba(85, 76, 66, ${(0.085 + s1.bleed * 0.09).toFixed(3)})`
+        : `rgba(34, 8, 6, ${(0.11 + s1.bleed * 0.09).toFixed(3)})`;
+      haloCtx.lineWidth = wMid * (1.28 + s1.bleed * 0.35);
+      haloCtx.beginPath();
+      haloCtx.moveTo(cx0, cy0);
+      haloCtx.lineTo(cx1, cy1);
+      haloCtx.stroke();
+    }
+
+    const [r, g, b] = toneToSumiRGB(s1.tone, s1.force > 1.75);
+    const colSolid = isPaperLike
+      ? `rgb(${r}, ${g}, ${b})`
+      : `rgba(${r}, ${g}, ${b}, ${Math.max(0.28, Math.min(0.95, s1.tone)).toFixed(3)})`;
+
+    // Solid silky sumi wash vs high-speed 14-strand organic Phi Bạch (stamped directly by real contact footprint)
+    if (s1.dry <= 0.28 || wMid < 2.4) {
+      inkCtx.strokeStyle = colSolid;
+      inkCtx.lineWidth = wMid;
+      inkCtx.beginPath();
+      inkCtx.moveTo(cx0, cy0);
+      inkCtx.lineTo(cx1, cy1);
+      inkCtx.stroke();
+      if (s1.contactLen > 0.6) {
+        const [tx0, ty0] = map2D(s1.touchX, s1.touchY);
+        const [pxT, pyT] = map2D(s1.tipX, s1.tipY);
+        const bW = Math.max(0.5, s1.bellyR * 1.45 * scale);
+        inkCtx.lineWidth = bW;
+        inkCtx.beginPath(); inkCtx.moveTo(tx0, ty0); inkCtx.lineTo(cx1, cy1); inkCtx.stroke();
+        inkCtx.lineWidth = Math.max(0.4, bW * 0.34);
+        inkCtx.beginPath(); inkCtx.moveTo(cx1, cy1); inkCtx.lineTo(pxT, pyT); inkCtx.stroke();
+      }
+    } else {
+      const dx = cx1 - cx0, dy = cy1 - cy0;
+      const segLen = Math.hypot(dx, dy) || 0.001;
+      const nx = -dy / segLen, ny = dx / segLen;
+      const half0 = w0 * 0.5, half1 = w1 * 0.5;
+      const baseSw = Math.max(0.55, (wMid / N_STRANDS) * 1.38);
+
+      // Soft inner core
+      const coreScale = Math.max(0, 0.48 - s1.dry * 0.55);
+      if (coreScale > 0.10) {
+        inkCtx.strokeStyle = colSolid;
+        inkCtx.lineWidth = wMid * coreScale;
+        inkCtx.beginPath();
+        inkCtx.moveTo(cx0, cy0);
+        inkCtx.lineTo(cx1, cy1);
+        inkCtx.stroke();
+      }
+
+      for (let k = 0; k < N_STRANDS; k++) {
+        const br = PHI_BACH_STRANDS[k];
+        const streakDry = s1.dry * br.dryGate;
+        const wave = 0.5 + 0.5 * Math.sin(s1.arcLen * br.freq + br.phase);
+        if (streakDry > 0.24 && wave < streakDry * 0.88) continue;
+
+        const strandTone = Math.max(0.18, s1.tone * (1.0 - 0.30 * streakDry));
+        const [sr, sg, sb] = toneToSumiRGB(strandTone, s1.force > 1.75);
+        inkCtx.strokeStyle = isPaperLike ? `rgb(${sr}, ${sg}, ${sb})` : `rgba(${sr}, ${sg}, ${sb}, 0.72)`;
+        inkCtx.lineWidth = baseSw * br.wFactor;
+        inkCtx.beginPath();
+        inkCtx.moveTo(cx0 + nx * (br.u * half0), cy0 + ny * (br.u * half0));
+        inkCtx.lineTo(cx1 + nx * (br.u * half1), cy1 + ny * (br.u * half1));
+        inkCtx.stroke();
+      }
+    }
+  }
+  inkCtx.restore();
+
+  // 2) Composite soft halo buffer onto paper
+  if (isPaperLike) {
+    pCtx.save();
+    pCtx.filter = "blur(2.2px)";
+    pCtx.globalAlpha = 0.34;
+    pCtx.drawImage(haloBuf, 0, 0, w, h);
+    pCtx.restore();
+
+    // 3) Composite liquid sumi-e ink buffer with multiply + micro-softness blur(0.35px)
+    pCtx.save();
+    pCtx.globalCompositeOperation = "multiply";
+    pCtx.filter = "blur(0.35px)";
+    pCtx.drawImage(inkBuf, 0, 0, w, h);
+    pCtx.restore();
+  } else {
+    pCtx.save();
+    pCtx.drawImage(inkBuf, 0, 0, w, h);
+    pCtx.restore();
+  }
+}
+
+function drawGhost2D(traj, map2D, scale) {
+  pCtx.save();
+  pCtx.lineCap = "round";
+  pCtx.strokeStyle = state.theme === "paper"
+    ? "rgba(181, 38, 32, 0.13)"
+    : (state.theme === "red" ? "rgba(255, 240, 200, 0.15)" : "rgba(56, 189, 248, 0.16)");
+  for (let i = 1; i < traj.length; i++) {
+    const s0 = traj[i - 1], s1 = traj[i];
+    if (!s0.contact || !s1.contact || s1.strokeIdx !== s0.strokeIdx) continue;
+    const [cx0, cy0] = map2D(s0.inkX, s0.inkY);
+    const [cx1, cy1] = map2D(s1.inkX, s1.inkY);
+    pCtx.lineWidth = Math.max(0.6, s1.width * scale * 0.56);
+    pCtx.beginPath(); pCtx.moveTo(cx0, cy0); pCtx.lineTo(cx1, cy1); pCtx.stroke();
+  }
+  pCtx.restore();
+}
+
+/* ============================================================================
+ * 6. 2D PAPER & 3D ORBIT / SIDE VIEWPORT RENDERERS
+ * ============================================================================ */
+function getBounds(traj) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const s of traj) {
+    const bx = s.inkX ?? s.x, by = s.inkY ?? s.y;
+    if (bx < minX) minX = bx; if (bx > maxX) maxX = bx;
+    if (by < minY) minY = by; if (by > maxY) maxY = by;
+  }
+  if (!isFinite(minX)) return { minX: -50, maxX: 50, minY: -30, maxY: 30 };
+  // Generous breathing space (lưu bạch)
+  return { minX: minX - 20, maxX: maxX + 22, minY: minY - 18, maxY: maxY + 18 };
+}
+
+function project3D(x, y, z, cx0, cy0, scale3d, w, h, zAspect = 1.0, zMid = 25, scx = null, scy = null) {
+  // Gentle natural 3D perspective (camDist=1150 kills reverse-perspective illusion) or pure Orthographic
+  const dx = x - cx0, dy = y - cy0, dz = (z - zMid) * zAspect;
+  const ca = Math.cos(state.camYaw), sa = Math.sin(state.camYaw);
+  const ce = Math.cos(state.camPitch), se = Math.sin(state.camPitch);
+  const xr = dx * ca - dy * sa;
+  const yr = dx * sa + dy * ca;
+  const sx = xr;
+  const sy = yr * se + dz * ce;
+  const depth = -yr * ce + dz * se; // larger depth = closer to camera
+  const zf = state.camZoom;
+  const persp = state.usePersp3D ? (1150 / Math.max(420, 1150 - depth)) : 1.0;
+  const ox = scx !== null ? scx : (w * 0.50);
+  const oy = scy !== null ? scy : (h * 0.50);
+  return [ox + state.panX + sx * scale3d * zf * persp, oy + state.panY - sy * scale3d * zf * persp, zf * persp, depth];
+}
+
+function render3DScene() {
+  const w = paperW, h = paperH;
+  // Clean Đồ họa 3D-inspired dark engineering canvas
+  pCtx.fillStyle = "#0B111E";
+  pCtx.fillRect(0, 0, w, h);
+
+  const b = getBounds(state.nominalTraj.length ? state.nominalTraj : state.activeTraj);
+  const rawXMin = Math.floor((b.minX - 10) / 20) * 20;
+  const rawXMax = Math.ceil((b.maxX + 10) / 20) * 20;
+  const rawYMin = Math.floor((b.minY - 10) / 20) * 20;
+  const rawYMax = Math.ceil((b.maxY + 10) / 20) * 20;
+  // Equal-sided square CAD worktable (spanX === spanY) so both horizontal edges are 100% equal & symmetric at ±30°!
+  const halfSpan = Math.ceil((Math.max(80, rawXMax - rawXMin, rawYMax - rawYMin) * 0.5) / 20) * 20;
+  const cx0 = Math.round(((rawXMin + rawXMax) * 0.5) / 20) * 20;
+  const cy0 = Math.round(((rawYMin + rawYMax) * 0.5) / 20) * 20;
+  const xMin = cx0 - halfSpan, xMax = cx0 + halfSpan;
+  const yMin = cy0 - halfSpan, yMax = cy0 + halfSpan;
+  const zMax = 60; // 0..60 mm vertical Z cage
+  const spanX = xMax - xMin, spanY = yMax - yMin;
+  // True isotropic 1:1:1 CAD scale (SolidWorks standard): 1mm X == 1mm Y == 1mm Z
+  // At Isometric (-45°, 35.264°), all 3 axes form exact 120° angles with identical foreshortening (sqrt(2/3))!
+  const zAspect = 1.0;
+  const zMid = zMax * 0.5;
+  const rawPts = [];
+  for (const bx of [xMin, xMax]) for (const by of [yMin, yMax]) for (const bz of [0, zMax]) {
+    const ca = Math.cos(state.camYaw), sa = Math.sin(state.camYaw);
+    const ce = Math.cos(state.camPitch), se = Math.sin(state.camPitch);
+    const xr = (bx - cx0) * ca - (by - cy0) * sa;
+    const yr = (bx - cx0) * sa + (by - cy0) * ca;
+    rawPts.push([xr, yr * se + (bz - zMid) * zAspect * ce]);
+  }
+  const rMinX = Math.min(...rawPts.map(p => p[0])), rMaxX = Math.max(...rawPts.map(p => p[0]));
+  const rMinY = Math.min(...rawPts.map(p => p[1])), rMaxY = Math.max(...rawPts.map(p => p[1]));
+  const rxSpan = Math.max(40, rMaxX - rMinX);
+  const rySpan = Math.max(40, rMaxY - rMinY);
+  // Strict safe margins so all 8 box corners + X/Y/Z tick labels ALWAYS stay 100% inside canvas
+  const padL = 82, padR = 82, padT = 66, padB = 64;
+  const availW = Math.max(180, w - padL - padR);
+  const availH = Math.max(160, h - padT - padB);
+  const scale3d = Math.min(availW / rxSpan, availH / rySpan);
+  const boxMidX = padL + availW * 0.5;
+  const boxMidY = padT + availH * 0.5;
+  const scx = boxMidX - 0.5 * (rMinX + rMaxX) * scale3d * state.camZoom;
+  const scy = boxMidY + 0.5 * (rMinY + rMaxY) * scale3d * state.camZoom;
+  const P = (x, y, z) => project3D(x, y, z, cx0, cy0, scale3d, w, h, zAspect, zMid, scx, scy);
+
+  // Exact camera-depth back-wall selection (guaranteed mathematically accurate at EVERY Az/El!)
+  const dYmin = P(cx0, yMin, zMax * 0.5)[3];
+  const dYmax = P(cx0, yMax, zMax * 0.5)[3];
+  const backY = dYmin < dYmax ? yMin : yMax;
+  const frontY = backY === yMin ? yMax : yMin;
+
+  const dXmin = P(xMin, cy0, zMax * 0.5)[3];
+  const dXmax = P(xMax, cy0, zMax * 0.5)[3];
+  const backX = dXmin < dXmax ? xMin : xMax;
+  const frontX = backX === xMin ? xMax : xMin;
+
+  const drawQuad = (pts, fill, stroke, lw = 1) => {
+    pCtx.beginPath();
+    pCtx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) pCtx.lineTo(pts[i][0], pts[i][1]);
+    pCtx.closePath();
+    if (fill) { pCtx.fillStyle = fill; pCtx.fill(); }
+    if (stroke) { pCtx.strokeStyle = stroke; pCtx.lineWidth = lw; pCtx.stroke(); }
+  };
+
+  pCtx.save();
+
+  const tickStepX = spanX > 180 ? 40 : 20;
+  const tickStepY = spanY > 140 ? 40 : 20;
+
+  // 1) Crisp 3-Plane Engineering Axes Box (XY floor + 2 true back walls XZ & YZ — zero crossing front wires!)
+  //    Hide any wall viewed nearly edge-on (|sin(yaw)| < 0.03 or |cos(yaw)| < 0.03) so it never smears.
+  const showWallXZ = Math.abs(Math.cos(state.camYaw)) > 0.03;
+  const showWallYZ = Math.abs(Math.sin(state.camYaw)) > 0.03;
+  if (state.showBox3D) {
+    if (showWallXZ) {
+      drawQuad([P(xMin, backY, 0), P(xMax, backY, 0), P(xMax, backY, zMax), P(xMin, backY, zMax)],
+        "rgba(241, 245, 249, 0.045)", "rgba(148, 163, 184, 0.52)", 1.1);
+    }
+    if (showWallYZ) {
+      drawQuad([P(backX, yMin, 0), P(backX, yMax, 0), P(backX, yMax, zMax), P(backX, yMin, zMax)],
+        "rgba(241, 245, 249, 0.025)", "rgba(148, 163, 184, 0.52)", 1.1);
+    }
+  }
+  if (state.showBox3D && state.showGrid) {
+    pCtx.strokeStyle = "rgba(148, 163, 184, 0.20)";
+    pCtx.lineWidth = 0.75;
+    for (let gz = 10; gz <= zMax; gz += 10) {
+      if (showWallXZ) {
+        const a1 = P(xMin, backY, gz), b1 = P(xMax, backY, gz);
+        pCtx.beginPath(); pCtx.moveTo(a1[0], a1[1]); pCtx.lineTo(b1[0], b1[1]); pCtx.stroke();
+      }
+      if (showWallYZ) {
+        const a2 = P(backX, yMin, gz), b2 = P(backX, yMax, gz);
+        pCtx.beginPath(); pCtx.moveTo(a2[0], a2[1]); pCtx.lineTo(b2[0], b2[1]); pCtx.stroke();
+      }
+    }
+    if (showWallXZ) {
+      for (let gx = xMin; gx <= xMax; gx += tickStepX) {
+        const a = P(gx, backY, 0), c = P(gx, backY, zMax);
+        pCtx.beginPath(); pCtx.moveTo(a[0], a[1]); pCtx.lineTo(c[0], c[1]); pCtx.stroke();
+      }
+    }
+    if (showWallYZ) {
+      for (let gy = yMin; gy <= yMax; gy += tickStepY) {
+        const a = P(backX, gy, 0), c = P(backX, gy, zMax);
+        pCtx.beginPath(); pCtx.moveTo(a[0], a[1]); pCtx.lineTo(c[0], c[1]); pCtx.stroke();
+      }
+    }
+  }
+
+  // 2) Paper floor plane (Z = 0) with clean grid (semi-transparent when orbiting underneath El < 0)
+  const fromBelow = Math.sin(state.camPitch) < 0;
+  const floorFill = fromBelow
+    ? (state.theme === "paper" ? "rgba(245, 239, 225, 0.72)" : (state.theme === "red" ? "rgba(142, 27, 23, 0.72)" : "rgba(15, 23, 42, 0.72)"))
+    : (state.theme === "paper" ? "#F5EFE1" : (state.theme === "red" ? "#8E1B17" : "#0F172A"));
+  const floorStroke = state.theme === "paper" ? "#B8A689" : (state.theme === "red" ? "#C99A48" : "#475569");
+  drawQuad([P(xMin, yMin, 0), P(xMax, yMin, 0), P(xMax, yMax, 0), P(xMin, yMax, 0)], floorFill, floorStroke, 1.5);
+
+  if (state.showGrid) {
+    pCtx.strokeStyle = state.theme === "paper" ? "rgba(132, 110, 82, 0.16)" : (state.theme === "red" ? "rgba(240, 200, 130, 0.14)" : "rgba(56, 189, 248, 0.16)");
+    pCtx.lineWidth = 0.8;
+    for (let gx = xMin; gx <= xMax; gx += tickStepX) {
+      const a = P(gx, yMin, 0), c = P(gx, yMax, 0);
+      pCtx.beginPath(); pCtx.moveTo(a[0], a[1]); pCtx.lineTo(c[0], c[1]); pCtx.stroke();
+    }
+    for (let gy = yMin; gy <= yMax; gy += tickStepY) {
+      const a = P(xMin, gy, 0), c = P(xMax, gy, 0);
+      pCtx.beginPath(); pCtx.moveTo(a[0], a[1]); pCtx.lineTo(c[0], c[1]); pCtx.stroke();
+    }
+  }
+
+  // 3) Clean Outer Axis Ticks & Labels — strictly perpendicular to each edge, zero corner collision!
+  const edgeNormalOut = (pA, pB, pCenter) => {
+    const ex = pB[0] - pA[0], ey = pB[1] - pA[1];
+    const el = Math.hypot(ex, ey) || 1;
+    let nx = -ey / el, ny = ex / el;
+    const mx = 0.5 * (pA[0] + pB[0]) - pCenter[0], my = 0.5 * (pA[1] + pB[1]) - pCenter[1];
+    if (nx * mx + ny * my < 0) { nx = -nx; ny = -ny; }
+    return [nx, ny];
+  };
+  const boxCenter2D = P(cx0, cy0, 0);
+
+  // X ticks along frontY edge (skip corner points that collide with Z/Y axes)
+  const xA = P(xMin, frontY, 0), xB = P(xMax, frontY, 0);
+  const [xNx, xNy] = edgeNormalOut(xA, xB, boxCenter2D);
+  pCtx.font = "10px ui-monospace, Consolas, monospace";
+  pCtx.textAlign = "center"; pCtx.textBaseline = "middle";
+  for (let gx = xMin + tickStepX; gx < xMax; gx += tickStepX) {
+    const pt = P(gx, frontY, 0);
+    pCtx.strokeStyle = "rgba(148,163,184,0.65)"; pCtx.lineWidth = 1;
+    pCtx.beginPath(); pCtx.moveTo(pt[0], pt[1]); pCtx.lineTo(pt[0] + xNx * 5, pt[1] + xNy * 5); pCtx.stroke();
+    pCtx.fillStyle = "#CBD5E1";
+    pCtx.fillText(`${(state.centerX + gx).toFixed(0)}`, pt[0] + xNx * 16, pt[1] + xNy * 16);
+  }
+  const xMid = P(cx0, frontY, 0);
+  pCtx.fillStyle = "#F8FAFC"; pCtx.font = "bold 11px ui-monospace, Consolas, monospace";
+  pCtx.fillText("X (mm)", Math.max(36, Math.min(w - 36, xMid[0] + xNx * 34)), Math.min(h - 12, xMid[1] + xNy * 34));
+
+  // Y ticks along frontX edge (skip corner endpoints)
+  const yA = P(frontX, yMin, 0), yB = P(frontX, yMax, 0);
+  const [yNx, yNy] = edgeNormalOut(yA, yB, boxCenter2D);
+  pCtx.font = "10px ui-monospace, Consolas, monospace";
+  for (let gy = yMin + tickStepY; gy < yMax; gy += tickStepY) {
+    const pt = P(frontX, gy, 0);
+    pCtx.strokeStyle = "rgba(148,163,184,0.65)"; pCtx.lineWidth = 1;
+    pCtx.beginPath(); pCtx.moveTo(pt[0], pt[1]); pCtx.lineTo(pt[0] + yNx * 5, pt[1] + yNy * 5); pCtx.stroke();
+    pCtx.fillStyle = "#CBD5E1";
+    pCtx.fillText(`${(state.centerY + gy).toFixed(0)}`, pt[0] + yNx * 20, pt[1] + yNy * 20);
+  }
+  const yMid = P(frontX, cy0, 0);
+  pCtx.fillStyle = "#F8FAFC"; pCtx.font = "bold 11px ui-monospace, Consolas, monospace";
+  pCtx.fillText("Y (mm)", Math.max(36, Math.min(w - 36, yMid[0] + yNx * 44)), Math.max(18, Math.min(h - 14, yMid[1] + yNy * 44)));
+
+  // Z ticks along the OUTERMOST LEFT vertical edge of the 4 box corners (strictly inside margin)
+  const vCorners = [[xMin, yMin], [xMax, yMin], [xMax, yMax], [xMin, yMax]];
+  let zEdge = vCorners[0], minScreenX = Infinity;
+  for (const [vx, vy] of vCorners) {
+    const sx = P(vx, vy, 0)[0];
+    if (sx < minScreenX) { minScreenX = sx; zEdge = [vx, vy]; }
+  }
+  pCtx.strokeStyle = "rgba(56, 189, 248, 0.78)"; pCtx.lineWidth = 1.4;
+  const zBot = P(zEdge[0], zEdge[1], 0), zTop = P(zEdge[0], zEdge[1], zMax);
+  pCtx.beginPath(); pCtx.moveTo(zBot[0], zBot[1]); pCtx.lineTo(zTop[0], zTop[1]); pCtx.stroke();
+  pCtx.font = "10px ui-monospace, Consolas, monospace"; pCtx.fillStyle = "#38BDF8";
+  pCtx.textAlign = "right"; pCtx.textBaseline = "middle";
+  for (let gz = 0; gz <= zMax; gz += 10) {
+    const pt = P(zEdge[0], zEdge[1], gz);
+    pCtx.beginPath(); pCtx.moveTo(pt[0], pt[1]); pCtx.lineTo(pt[0] - 5, pt[1]); pCtx.stroke();
+    pCtx.fillText(`${gz}`, pt[0] - 8, pt[1]);
+  }
+  pCtx.font = "bold 11px ui-monospace, Consolas, monospace";
+  pCtx.textAlign = "center";
+  pCtx.fillText("Z (mm)", Math.max(26, zTop[0] - 6), Math.max(16, zTop[1] - 14));
+  pCtx.textAlign = "left"; pCtx.textBaseline = "alphabetic";
+
+  if (state.theme !== "tech") {
+    const sp = P(xMax - 12, yMin + 12, 0);
+    drawDanhChuongSeal(pCtx, sp[0], sp[1], 20, state.theme);
+  }
+
+  const count = Math.max(1, Math.floor(state.activeTraj.length * state.progress));
+  if (document.getElementById("chkGhost").checked) {
+    pCtx.strokeStyle = state.theme === "tech" ? "rgba(56,189,248,0.16)" : "rgba(181,38,32,0.13)";
+    pCtx.lineCap = "round";
+    for (let i = 1; i < state.nominalTraj.length; i++) {
+      const s0 = state.nominalTraj[i - 1], s1 = state.nominalTraj[i];
+      if (!s0.contact || !s1.contact || s1.strokeIdx !== s0.strokeIdx) continue;
+      const p0 = P(s0.inkX, s0.inkY, 0);
+      const p1 = P(s1.inkX, s1.inkY, 0);
+      pCtx.lineWidth = Math.max(0.6, s1.width * scale3d * p1[2] * 0.54);
+      pCtx.beginPath(); pCtx.moveTo(p0[0], p0[1]); pCtx.lineTo(p1[0], p1[1]); pCtx.stroke();
+    }
+  }
+
+  // Render 3D ink directly from the real physical bristle contact footprint (belly touch -> pointed tip on Z=0)
+  const isPaperLike = state.theme === "paper" || state.theme === "red";
+  pCtx.lineCap = "round";
+  for (let i = 1; i < count; i++) {
+    const s0 = state.activeTraj[i - 1], s1 = state.activeTraj[i];
+    if (!s0.contact || !s1.contact || s1.strokeIdx !== s0.strokeIdx) continue;
+    const p0 = P(s0.inkX, s0.inkY, 0);
+    const p1 = P(s1.inkX, s1.inkY, 0);
+    const wPx = Math.max(0.55, s1.width * scale3d * p1[2] * 0.60);
+    const [r, g, b] = toneToSumiRGB(s1.tone, s1.force > 1.75);
+    const col = isPaperLike
+      ? `rgb(${r}, ${g}, ${b})`
+      : `rgba(${r}, ${g}, ${b}, ${Math.max(0.3, s1.tone).toFixed(2)})`;
+    pCtx.strokeStyle = col;
+    pCtx.lineWidth = wPx;
+    pCtx.beginPath(); pCtx.moveTo(p0[0], p0[1]); pCtx.lineTo(p1[0], p1[1]); pCtx.stroke();
+
+    // Stamp directional wet bristle belly -> pointed tip footprint on paper so tilt/yaw/lift visibly shape every mark
+    if (s1.contactLen > 0.6) {
+      const pTouch = P(s1.touchX, s1.touchY, 0);
+      const pTip2 = P(s1.tipX, s1.tipY, 0);
+      const bellyW = Math.max(0.5, s1.bellyR * 1.45 * scale3d * p1[2]);
+      pCtx.lineWidth = bellyW;
+      pCtx.beginPath(); pCtx.moveTo(pTouch[0], pTouch[1]); pCtx.lineTo(p1[0], p1[1]); pCtx.stroke();
+      pCtx.lineWidth = Math.max(0.45, bellyW * 0.36);
+      pCtx.beginPath(); pCtx.moveTo(p1[0], p1[1]); pCtx.lineTo(pTip2[0], pTip2[1]); pCtx.stroke();
+    }
+  }
+
+  if (document.getElementById("chkCenterline").checked) {
+    pCtx.strokeStyle = state.theme === "tech" ? "rgba(74, 222, 128, 0.8)" : "rgba(2, 132, 199, 0.78)";
+    pCtx.lineWidth = 1.15;
+    pCtx.beginPath();
+    let down = false;
+    for (let i = 0; i < count; i++) {
+      const s = state.activeTraj[i];
+      const pt = P(s.inkX, s.inkY, 0.2);
+      if (s.contact) { if (!down) { pCtx.moveTo(pt[0], pt[1]); down = true; } else pCtx.lineTo(pt[0], pt[1]); }
+      else down = false;
+    }
+    pCtx.stroke();
+  }
+
+  if (document.getElementById("chkAirPath").checked) {
+    for (let i = 1; i < count; i++) {
+      const s0 = state.activeTraj[i - 1], s1 = state.activeTraj[i];
+      const p0 = P(s0.x, s0.y, s0.z), p1 = P(s1.x, s1.y, s1.z);
+      if (!s1.contact || !s0.contact) {
+        pCtx.strokeStyle = "rgba(74, 222, 128, 0.62)";
+        pCtx.lineWidth = 1.3;
+        pCtx.setLineDash([4, 4]);
+      } else {
+        pCtx.strokeStyle = "rgba(56, 189, 248, 0.34)";
+        pCtx.lineWidth = 0.95;
+        pCtx.setLineDash([]);
+      }
+      pCtx.beginPath(); pCtx.moveTo(p0[0], p0[1]); pCtx.lineTo(p1[0], p1[1]); pCtx.stroke();
+    }
+    pCtx.setLineDash([]);
+  }
+
+  // Animated 3D Bamboo Brush + Tangent-Integrated Elastica (TCP = Ferrule cur.x, cur.y, cur.z)
+  const cur = state.activeTraj[Math.min(count - 1, state.activeTraj.length - 1)];
+  if (cur) {
+    const [dirX, dirY, dirZ] = ferruleAxisUp(cur.pitch, cur.yaw);
+    const d = cur.contact ? cur.depth : 0;
+    const L = BRISTLE_LEN_MM, handleLen = 62.0;
+
+    // Exact rigid Ferrule (TCP) & Bamboo Handle top
+    const fX = cur.x, fY = cur.y, ferZ = cur.z;
+    const topX = fX + dirX * handleLen, topY = fY + dirY * handleLen, topZ = ferZ + dirZ * handleLen;
+
+    // Exact same C^2 tapered elastica solver used in buildTrajectory -> 0.000 mm mismatch with painted ink!
+    const trX = cur.trailX ?? cur.tx ?? 1;
+    const trY = cur.trailY ?? cur.ty ?? 0;
+    const el3 = computeElasticaOffsets(ferZ, dirX, dirY, dirZ, -trX, -trY, cur.contact, d, state.softness, {
+      pathCurv: cur.pathCurv || 0,
+      plasticBend: cur.plasticBend || 0,
+      plasticDirX: cur.plasticDirX ?? -trX,
+      plasticDirY: cur.plasticDirY ?? -trY
+    });
+    const spine3 = el3.localSpine.map(([ox, oy, oz]) => [fX + ox, fY + oy, oz]);
+    const tang3 = el3.localTangents;
+
+    // Project spine & handle to 2D screen coordinates
+    const pSpine = spine3.map(([sx, sy, sz]) => P(sx, sy, sz));
+    const pFer = pSpine[0];
+    const pTip = pSpine[pSpine.length - 1];
+    const pTop = P(topX, topY, topZ);
+    const pShadowTop = P(topX, topY, 0);
+    const pShadowFer = P(fX, fY, 0);
+
+    // Soft cast shadow on paper
+    pCtx.save();
+    pCtx.strokeStyle = "rgba(0,0,0,0.12)";
+    pCtx.lineCap = "round";
+    pCtx.lineWidth = 4.6;
+    pCtx.beginPath();
+    pCtx.moveTo(pTip[0], pTip[1]);
+    pCtx.lineTo(pShadowFer[0], pShadowFer[1]);
+    pCtx.lineTo(pShadowTop[0], pShadowTop[1]);
+    pCtx.stroke();
+    pCtx.restore();
+
+    // True 3D Volumetric Elliptical Cross-Section Surface (flattens & splays laterally on Z=0, NEVER pokes below paper!)
+    const leftEdge = [], rightEdge = [];
+    const strandPts = Array.from({ length: 7 }, () => []);
+    const cFlex3 = Math.sqrt(Math.max(0.4, state.softness));
+    const pressFactor3 = cur.contact ? Math.min(1.25, Math.max(0.18, d / 2.2)) : 0;
+
+    // Compute scale in pixels-per-mm at ferrule for ferrule collar sizing
+    const pFerOffset = P(fX + 3.6, fY, ferZ);
+    const pxPerMm3D = Math.max(0.55, Math.hypot(pFerOffset[0] - pFer[0], pFerOffset[1] - pFer[1]) / 3.6);
+    const baseR = Math.max(2.6, 3.55 * pxPerMm3D);
+
+    let prevSnx = 0, prevSny = 0;
+    for (let i = 0; i < spine3.length; i++) {
+      const s = i / (spine3.length - 1);
+      const [sx, sy, sz] = spine3[i];
+      const [tx3, ty3, tz3] = tang3[i];
+
+      // 3D orthonormal frame: B = horizontal lateral axis (parallel to paper), N = in-plane upward normal
+      let bx = -ty3, by = tx3, bz = 0;
+      const bLen = Math.hypot(bx, by);
+      if (bLen > 1e-4) {
+        bx /= bLen; by /= bLen;
+      } else {
+        bx = -trY; by = trX;
+        const bn = Math.hypot(bx, by) || 1;
+        bx /= bn; by /= bn;
+      }
+      // N = B x T (points upward / away from paper when T glides along paper)
+      let nx3 = by * tz3 - bz * ty3;
+      let ny3 = bz * tx3 - bx * tz3;
+      let nz3 = bx * ty3 - by * tx3;
+      const nLen3 = Math.hypot(nx3, ny3, nz3) || 1;
+      nx3 /= nLen3; ny3 /= nLen3; nz3 /= nLen3;
+      if (nz3 < 0) { nx3 = -nx3; ny3 = -ny3; nz3 = -nz3; }
+
+      // Volume-preserving elliptical flattening on contact belly
+      const r0 = Math.max(0.16, 3.55 * bristleProfileNorm(s));
+      const wFlat = cur.contact ? Math.max(0, Math.min(1, 1.0 - sz / Math.max(0.8, r0 * 1.35))) : 0;
+      const rLat = r0 * (1.0 + (0.34 + 0.24 * cFlex3) * wFlat * pressFactor3);
+      const rNorm = r0 * (1.0 - 0.72 * wFlat);
+      const cz = Math.max(sz, rNorm * 0.85 + 0.05);
+
+      // Screen-space spine tangent to identify true projected left/right silhouette extremes
+      const prevS = pSpine[Math.max(0, i - 1)];
+      const nextS = pSpine[Math.min(pSpine.length - 1, i + 1)];
+      const sdx = nextS[0] - prevS[0], sdy = nextS[1] - prevS[1];
+      const sLen = Math.hypot(sdx, sdy);
+      let snx = sLen > 0.25 ? -sdy / sLen : (prevSnx || 1);
+      let sny = sLen > 0.25 ? sdx / sLen : (prevSny || 0);
+      if (i > 0 && (snx * prevSnx + sny * prevSny) < 0) {
+        snx = -snx; sny = -sny;
+      }
+      prevSnx = snx; prevSny = sny;
+
+      let minProj = Infinity, maxProj = -Infinity;
+      let bestL = pSpine[i], bestR = pSpine[i];
+      const N_RING = 10;
+      for (let k = 0; k < N_RING; k++) {
+        const ang = (k / N_RING) * Math.PI * 2;
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        const wx = sx + rLat * ca * bx + rNorm * sa * nx3;
+        const wy = sy + rLat * ca * by + rNorm * sa * ny3;
+        const wz = Math.max(0.04, cz + rLat * ca * bz + rNorm * sa * nz3);
+        const pp = P(wx, wy, wz);
+        const dot = (pp[0] - pSpine[i][0]) * snx + (pp[1] - pSpine[i][1]) * sny;
+        if (dot > maxProj) { maxProj = dot; bestL = pp; }
+        if (dot < minProj) { minProj = dot; bestR = pp; }
+      }
+      leftEdge.push([bestL[0], bestL[1]]);
+      rightEdge.push([bestR[0], bestR[1]]);
+
+      // 7 true 3D hair fibers distributed across the visible upper/lateral surface of the tuft
+      for (let k = 0; k < 7; k++) {
+        const frac = (k - 3) / 3.2; // -0.94..+0.94
+        const ang = frac * Math.PI * 0.46;
+        const ca = Math.sin(ang), sa = Math.cos(ang);
+        const wx = sx + rLat * ca * bx + rNorm * sa * nx3;
+        const wy = sy + rLat * ca * by + rNorm * sa * ny3;
+        const wz = Math.max(0.05, cz + rLat * ca * bz + rNorm * sa * nz3);
+        const pp = P(wx, wy, wz);
+        strandPts[k].push([pp[0], pp[1]]);
+      }
+    }
+
+    // Subtle wet contact footprint highlight on paper plane Z=0.05 beneath touching belly
+    if (cur.contact && el3.contactLenMm > 0.3 && el3.touchIdx < spine3.length - 1) {
+      pCtx.save();
+      pCtx.strokeStyle = cur.force > 1.75 ? "rgba(244,63,94,0.38)" : "rgba(56,189,248,0.28)";
+      pCtx.lineWidth = Math.max(1.2, baseR * 0.35);
+      pCtx.lineCap = "round";
+      pCtx.beginPath();
+      for (let i = el3.touchIdx; i < pSpine.length; i++) {
+        if (i === el3.touchIdx) pCtx.moveTo(pSpine[i][0], pSpine[i][1]);
+        else pCtx.lineTo(pSpine[i][0], pSpine[i][1]);
+      }
+      pCtx.stroke();
+      pCtx.restore();
+    }
+
+    // Filled realistic wet calligraphy brush body (gradient from dry root to glossy ink-soaked tip)
+    const hairGrad = pCtx.createLinearGradient(pFer[0], pFer[1], pTip[0], pTip[1]);
+    if (cur.force > 1.75) {
+      hairGrad.addColorStop(0, "#7F1D1D");
+      hairGrad.addColorStop(0.55, "#DC2626");
+      hairGrad.addColorStop(1, "#F43F5E");
+    } else if (state.theme === "tech") {
+      hairGrad.addColorStop(0, "#E2E8F0");
+      hairGrad.addColorStop(0.36, "#64748B");
+      hairGrad.addColorStop(0.72, "#1E293B");
+      hairGrad.addColorStop(1, "#090D16");
+    } else {
+      // Natural goat/wolf hair gradient: warm cream-tan near ferrule root -> ink-soaked glossy black tip
+      hairGrad.addColorStop(0, "#DFCBB2");
+      hairGrad.addColorStop(0.28, "#8F7860");
+      hairGrad.addColorStop(0.62, "#2A221C");
+      hairGrad.addColorStop(1, "#090807");
+    }
+    pCtx.fillStyle = hairGrad;
+    pCtx.beginPath();
+    pCtx.moveTo(leftEdge[0][0], leftEdge[0][1]);
+    for (let i = 1; i < leftEdge.length; i++) pCtx.lineTo(leftEdge[i][0], leftEdge[i][1]);
+    for (let i = rightEdge.length - 1; i >= 0; i--) pCtx.lineTo(rightEdge[i][0], rightEdge[i][1]);
+    pCtx.closePath();
+    pCtx.fill();
+
+    // Crisp rim outline so the curved 3D hair silhouette stands out clearly even over dark ink
+    pCtx.strokeStyle = cur.force > 1.75 ? "rgba(254,202,202,0.58)" : "rgba(226,210,188,0.48)";
+    pCtx.lineWidth = 0.85;
+    pCtx.stroke();
+
+    // 7 true 3D surface hair strands following the elastica twist & belly flattening
+    for (let k = 0; k < 7; k++) {
+      const pts = strandPts[k];
+      const isHighlight = (k === 3 || k === 4);
+      pCtx.strokeStyle = cur.force > 1.75
+        ? "rgba(254,202,202,0.34)"
+        : (isHighlight ? "rgba(255,255,255,0.22)" : "rgba(148,163,184,0.14)");
+      pCtx.lineWidth = isHighlight ? 1.0 : 0.75;
+      pCtx.beginPath();
+      for (let i = 0; i < pts.length; i++) {
+        if (i === 0) pCtx.moveTo(pts[i][0], pts[i][1]); else pCtx.lineTo(pts[i][0], pts[i][1]);
+      }
+      pCtx.stroke();
+    }
+
+    // Metallic/blue ferrule collar & warm bamboo handle seamlessly continuing root tangent
+    const pCollarEnd = [pFer[0] + (pTop[0] - pFer[0]) * 0.12, pFer[1] + (pTop[1] - pFer[1]) * 0.12];
+    pCtx.lineCap = "round";
+    pCtx.strokeStyle = "#38BDF8";
+    pCtx.lineWidth = Math.max(6.5, baseR * 2.05);
+    pCtx.beginPath();
+    pCtx.moveTo(pFer[0], pFer[1]);
+    pCtx.lineTo(pCollarEnd[0], pCollarEnd[1]);
+    pCtx.stroke();
+
+    pCtx.strokeStyle = "#D4A96A";
+    pCtx.lineWidth = Math.max(6.0, baseR * 1.9);
+    pCtx.beginPath();
+    pCtx.moveTo(pCollarEnd[0], pCollarEnd[1]);
+    pCtx.lineTo(pTop[0], pTop[1]);
+    pCtx.stroke();
+
+    // Đồ họa 3D stem3-style vertical plumb line from Ferrule TCP (x,y,z) to paper Z=0 with live Z badge
+    const pFerFloor = P(fX, fY, 0);
+    pCtx.save();
+    pCtx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+    pCtx.lineWidth = 1.1;
+    pCtx.setLineDash([3, 3]);
+    pCtx.beginPath(); pCtx.moveTo(pFer[0], pFer[1]); pCtx.lineTo(pFerFloor[0], pFerFloor[1]); pCtx.stroke();
+    pCtx.setLineDash([]);
+    pCtx.fillStyle = "#38BDF8";
+    pCtx.beginPath(); pCtx.arc(pFer[0], pFer[1], 3.0, 0, Math.PI * 2); pCtx.fill();
+    pCtx.font = "bold 10px ui-monospace, Consolas, monospace";
+    pCtx.fillStyle = "rgba(11, 16, 27, 0.84)";
+    const zLbl = `Z=${ferZ.toFixed(1)}mm`;
+    const tw = pCtx.measureText(zLbl).width + 8;
+    pCtx.fillRect(pFer[0] + 7, pFer[1] - 10, tw, 15);
+    pCtx.fillStyle = "#38BDF8";
+    pCtx.fillText(zLbl, pFer[0] + 11, pFer[1] + 1);
+    pCtx.restore();
+
+    updatePoseHUD(cur, Math.min(count - 1, state.activeTraj.length - 1));
+    drawElasticBrushCrossSection(cur);
+  }
+
+  // Đồ họa 3D-style Top-Right Legend Box (toggleable)
+  if (state.showLegend) {
+    const legW = 152, legH = 54, legX = w - legW - 10, legY = 10;
+    pCtx.fillStyle = "rgba(11, 16, 27, 0.84)";
+    pCtx.strokeStyle = "rgba(148, 163, 184, 0.38)";
+    pCtx.lineWidth = 1;
+    pCtx.fillRect(legX, legY, legW, legH);
+    pCtx.strokeRect(legX, legY, legW, legH);
+    pCtx.font = "10px ui-monospace, Consolas, monospace";
+    const drawLegRow = (rowIdx, col, dashed, label) => {
+      const ry = legY + 14 + rowIdx * 15;
+      pCtx.strokeStyle = col; pCtx.lineWidth = 2;
+      if (dashed) pCtx.setLineDash([4, 3]); else pCtx.setLineDash([]);
+      pCtx.beginPath(); pCtx.moveTo(legX + 8, ry - 3); pCtx.lineTo(legX + 26, ry - 3); pCtx.stroke();
+      pCtx.setLineDash([]);
+      pCtx.fillStyle = "#E2E8F0";
+      pCtx.fillText(label, legX + 32, ry);
+    };
+    drawLegRow(0, "#38BDF8", false, "TCP Cổ bút (Viết)");
+    drawLegRow(1, "#4ADE80", true,  "TCP Nhấc bút (Air)");
+    drawLegRow(2, "#D4A96A", false, "Vết mực trên Z=0");
+  }
+
+  // Đồ họa 3D 3D RGB Orientation Triad (bottom-left)
+  const triCx = 40, triCy = h - 54, triLen = 22;
+  const ca = Math.cos(state.camYaw), sa = Math.sin(state.camYaw);
+  const ce = Math.cos(state.camPitch), se = Math.sin(state.camPitch);
+  const projTri = (vx, vy, vz) => {
+    const xr = vx * ca - vy * sa, yr = vx * sa + vy * ca;
+    return [triCx + xr * triLen, triCy - (yr * se + vz * ce) * triLen];
+  };
+  const drawTriAxis = (vx, vy, vz, col, lbl) => {
+    const [ex, ey] = projTri(vx, vy, vz);
+    pCtx.strokeStyle = col; pCtx.lineWidth = 2;
+    pCtx.beginPath(); pCtx.moveTo(triCx, triCy); pCtx.lineTo(ex, ey); pCtx.stroke();
+    pCtx.fillStyle = col; pCtx.font = "bold 9.5px ui-monospace, Consolas, monospace";
+    pCtx.fillText(lbl, ex + 2, ey + 3);
+  };
+  drawTriAxis(1, 0, 0, "#F43F5E", "X");
+  drawTriAxis(0, 1, 0, "#4ADE80", "Y");
+  drawTriAxis(0, 0, 1, "#38BDF8", "Z");
+
+  // Đồ họa 3D Az/El bottom-left indicator
+  const wrapDeg = rad => {
+    let d = ((rad * 180 / Math.PI) % 360 + 540) % 360 - 180;
+    return d.toFixed(0);
+  };
+  // SolidWorks-style Live 3D Isometric Triad (X=Red, Y=Green, Z=Blue; exact 120°-120°-120° at Iso!)
+  {
+    const tx0 = 54, ty0 = h - 62, tLen = 26;
+    const caT = Math.cos(state.camYaw), saT = Math.sin(state.camYaw);
+    const ceT = Math.cos(state.camPitch), seT = Math.sin(state.camPitch);
+    const axes3 = [
+      { label: "X", col: "#F87171", dx: caT,  dy: saT * seT,  dz: -saT * ceT },
+      { label: "Y", col: "#4ADE80", dx: -saT, dy: caT * seT,  dz: -caT * ceT },
+      { label: "Z", col: "#38BDF8", dx: 0,    dy: ceT,        dz: seT }
+    ].sort((a, b) => a.dz - b.dz);
+    pCtx.save();
+    pCtx.fillStyle = "rgba(11,17,30,0.72)";
+    pCtx.strokeStyle = "rgba(148,163,184,0.28)";
+    pCtx.lineWidth = 1;
+    pCtx.beginPath(); pCtx.arc(tx0, ty0, tLen + 12, 0, Math.PI * 2); pCtx.fill(); pCtx.stroke();
+    for (const ax of axes3) {
+      const ex = tx0 + ax.dx * tLen;
+      const ey = ty0 - ax.dy * tLen;
+      pCtx.strokeStyle = ax.col;
+      pCtx.lineWidth = 2.0;
+      pCtx.lineCap = "round";
+      pCtx.beginPath(); pCtx.moveTo(tx0, ty0); pCtx.lineTo(ex, ey); pCtx.stroke();
+      pCtx.fillStyle = ax.col;
+      pCtx.font = "700 10px 'JetBrains Mono', monospace";
+      pCtx.textAlign = "center";
+      pCtx.textBaseline = "middle";
+      pCtx.fillText(ax.label, tx0 + ax.dx * (tLen + 8), ty0 - ax.dy * (tLen + 8));
+    }
+    pCtx.fillStyle = "#E2E8F0";
+    pCtx.beginPath(); pCtx.arc(tx0, ty0, 2.3, 0, Math.PI * 2); pCtx.fill();
+    pCtx.restore();
+  }
+  const azDeg = wrapDeg(state.camYaw);
+  const elDeg = wrapDeg(state.camPitch);
+  pCtx.fillStyle = "rgba(11, 16, 27, 0.78)";
+  pCtx.fillRect(10, h - 24, 186, 17);
+  pCtx.fillStyle = "#94A3B8";
+  pCtx.font = "10px ui-monospace, Consolas, monospace";
+  pCtx.fillText(`Az: ${azDeg}°  El: ${elDeg}°  Zoom: ${state.camZoom.toFixed(2)}x`, 15, h - 12);
+
+  // Đồ họa 3D Data Cursor Tooltip (when mouseTool === "cursor")
+  if (state.mouseTool === "cursor" && state.hoverDataTip) {
+    drawDataTip(pCtx, state.hoverDataTip, w, h);
+  }
+
+  pCtx.restore();
+}
+
+function renderAll() {
+  if (state.viewMode !== "2d") {
+    render3DScene();
+    return;
+  }
+  const w = paperW, h = paperH;
+  renderPaperBackground(w, h);
+
+  const b = getBounds(state.nominalTraj.length ? state.nominalTraj : state.activeTraj);
+  const spanX = Math.max(24, b.maxX - b.minX);
+  const spanY = Math.max(24, b.maxY - b.minY);
+  const baseScale = Math.min((w - 130) / spanX, (h - 96) / spanY);
+  const scale = baseScale * state.zoom2D;
+  const midX = 0.5 * (b.minX + b.maxX), midY = 0.5 * (b.minY + b.maxY);
+  const map2D = (x, y) => [
+    w * 0.50 + state.pan2DX + (x - midX) * scale,
+    h * 0.50 + state.pan2DY - (y - midY) * scale
+  ];
+
+  if (state.showGrid) drawTechnicalGrid2D(b, map2D, w, h);
+
+  if (document.getElementById("chkGhost").checked) {
+    drawGhost2D(state.nominalTraj, map2D, scale);
+  }
+
+  const count = Math.max(1, Math.floor(state.activeTraj.length * state.progress));
+  renderLiquidSumi2D(state.activeTraj, count, map2D, scale);
+
+  if (document.getElementById("chkCenterline").checked) {
+    pCtx.strokeStyle = state.theme === "tech" ? "rgba(74, 222, 128, 0.78)" : "rgba(2, 132, 199, 0.72)";
+    pCtx.lineWidth = 1.15;
+    pCtx.beginPath();
+    let down = false;
+    for (let i = 0; i < count; i++) {
+      const s = state.activeTraj[i];
+      const [px, py] = map2D(s.x, s.y);
+      if (s.contact) { if (!down) { pCtx.moveTo(px, py); down = true; } else pCtx.lineTo(px, py); }
+      else down = false;
+    }
+    pCtx.stroke();
+  }
+
+  const cur = state.activeTraj[Math.min(count - 1, state.activeTraj.length - 1)];
+  if (cur) {
+    if (state.progress < 0.999) {
+      const [tx, ty] = map2D(cur.inkX, cur.inkY);
+      pCtx.strokeStyle = cur.contact ? "#B52620" : "#16A34A";
+      pCtx.lineWidth = 1.8;
+      pCtx.beginPath(); pCtx.arc(tx, ty, 4.8, 0, Math.PI * 2); pCtx.stroke();
+    }
+    updatePoseHUD(cur, Math.min(count - 1, state.activeTraj.length - 1));
+    drawElasticBrushCrossSection(cur);
+  }
+  if (state.mouseTool === "cursor" && state.hoverDataTip) {
+    drawDataTip(pCtx, state.hoverDataTip, w, h);
+  }
+}
+
+function drawDataTip(ctx, tip, w, h) {
+  ctx.save();
+  const lines = [
+    `X: ${(state.centerX + tip.s.x).toFixed(2)} mm`,
+    `Y: ${(state.centerY + tip.s.y).toFixed(2)} mm`,
+    `Z: ${tip.s.z.toFixed(2)} mm`,
+    `W: ${tip.s.width.toFixed(2)} mm | P: ${tip.s.pitch.toFixed(1)}°`
+  ];
+  ctx.font = "10.5px ui-monospace, Consolas, monospace";
+  const bw = Math.max(...lines.map(l => ctx.measureText(l).width)) + 16;
+  const bh = lines.length * 14 + 10;
+  const bx = tip.px + 12 + bw > w ? tip.px - bw - 12 : tip.px + 12;
+  const by = tip.py - bh - 10 < 6 ? tip.py + 12 : tip.py - bh - 10;
+  ctx.fillStyle = "rgba(15, 23, 42, 0.94)";
+  ctx.strokeStyle = "#FBBF24";
+  ctx.lineWidth = 1.2;
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeRect(bx, by, bw, bh);
+  ctx.fillStyle = "#FEF08A";
+  lines.forEach((l, idx) => ctx.fillText(l, bx + 8, by + 14 + idx * 14));
+  ctx.fillStyle = "#FBBF24";
+  ctx.beginPath(); ctx.arc(tip.px, tip.py, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+/* ============================================================================
+ * 7. LIVE 3D 9-BRISTLE CROSS-SECTION, TELEMETRY, CHARTS & DIAGNOSTICS
+ * ============================================================================ */
+function drawElasticBrushCrossSection(sample) {
+  const w = penW, h = penH;
+  penCtx.clearRect(0, 0, w, h);
+
+  const paperY = h * 0.80;
+  penCtx.fillStyle = state.theme === "paper" ? "#26211A" : (state.theme === "red" ? "#3B1311" : "#111A2E");
+  penCtx.fillRect(0, paperY, w, h - paperY);
+  penCtx.strokeStyle = "#D4A96A";
+  penCtx.lineWidth = 1.4;
+  penCtx.beginPath(); penCtx.moveTo(12, paperY); penCtx.lineTo(w - 12, paperY); penCtx.stroke();
+
+  if (!sample) return;
+  const cx = w * 0.56;
+  const tiltRad = Math.max(-35, Math.min(45, sample.pitch)) * Math.PI / 180;
+  const d = sample.contact ? sample.depth : 0;
+  const liftPx = sample.contact ? 0 : Math.min(30, (sample.zAir || 0) * 1.65);
+
+  const pxPerMm = 2.75; // 22 mm bristle = 60.5 px
+  const bristleLenPx = BRISTLE_LEN_MM * pxPerMm;
+  const handleLenPx = 74;
+  // Unit axis pointing UP the handle: (axX, axY) = (+sin, -cos)
+  const axX = Math.sin(tiltRad), axY = -Math.cos(tiltRad);
+  const ferHeightPx = sample.contact ? Math.max(11, sample.z * pxPerMm) : (bristleLenPx * Math.cos(tiltRad) + liftPx);
+
+  // Ferrule TCP position in cross-section
+  const ferruleX = cx + 16;
+  const ferruleY = (paperY - 1) - ferHeightPx;
+  const handleTopX = ferruleX + axX * handleLenPx;
+  const handleTopY = ferruleY + axY * handleLenPx;
+
+  // Unified C^2 tapered-stiffness elastica solver (100% identical physics to 3D viewport!)
+  // Motion is RIGHT (+X), so drag direction on paper is STRICTLY LEFT (-1, 0)
+  const dirX2 = Math.sin(tiltRad), dirZ2 = Math.cos(tiltRad);
+  const ferZmm = sample.contact ? Math.max(4.5, sample.z) : (BRISTLE_LEN_MM * dirZ2 + (sample.zAir || 0));
+  const el2 = computeElasticaOffsets(ferZmm, dirX2, 0, dirZ2, -1, 0, sample.contact, d, state.softness, {
+    plasticBend: sample.plasticBend || 0,
+    plasticDirX: -1,
+    plasticDirY: 0
+  });
+
+  const floorY = paperY - 1.0;
+  const spine2 = el2.localSpine.map(([ox, _oy, oz]) => [
+    ferruleX + ox * pxPerMm,
+    Math.min(floorY, floorY - oz * pxPerMm)
+  ]);
+  const touchX = ferruleX + el2.touchX * pxPerMm;
+  const tipX = ferruleX + el2.tipX * pxPerMm;
+
+  // Compute physically compressed cross-section silhouette (flattens smoothly onto paperY with ZERO penetration)
+  const leftE = [], rightE = [];
+  const baseR2 = 3.55 * pxPerMm * 0.56;
+  for (let i = 0; i < spine2.length; i++) {
+    const s = i / (spine2.length - 1);
+    const oz = el2.localSpine[i][2];
+    const prev = spine2[Math.max(0, i - 1)];
+    const next = spine2[Math.min(spine2.length - 1, i + 1)];
+    const dx = next[0] - prev[0], dy = next[1] - prev[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len, ny = dx / len;
+    const r0 = Math.max(0.45, baseR2 * bristleProfileNorm(s));
+    const wFlat = sample.contact ? Math.max(0, Math.min(1, 1.0 - oz / Math.max(0.8, 3.55 * bristleProfileNorm(s) * 1.35))) : 0;
+    // Vertical side-view thickness squashes to 32% when belly lies flat on paper
+    const rNormPx = Math.max(0.55, r0 * (1.0 - 0.68 * wFlat));
+    const cy = Math.min(floorY - rNormPx * 0.65, spine2[i][1]);
+    leftE.push([spine2[i][0] + nx * rNormPx, Math.min(floorY, cy + ny * rNormPx)]);
+    rightE.push([spine2[i][0] - nx * rNormPx, Math.min(floorY, cy - ny * rNormPx)]);
+  }
+
+  // Filled realistic wet calligraphy brush hair
+  const g2 = penCtx.createLinearGradient(ferruleX, ferruleY, tipX, paperY);
+  if (sample.force > 1.75) {
+    g2.addColorStop(0, "#991B1B"); g2.addColorStop(1, "#F43F5E");
+  } else {
+    g2.addColorStop(0, "#DFCBB2"); g2.addColorStop(0.32, "#8F7860"); g2.addColorStop(0.68, "#2A221C"); g2.addColorStop(1, "#0B0908");
+  }
+  penCtx.fillStyle = g2;
+  penCtx.beginPath();
+  penCtx.moveTo(leftE[0][0], leftE[0][1]);
+  for (let i = 1; i < leftE.length; i++) penCtx.lineTo(leftE[i][0], leftE[i][1]);
+  for (let i = rightE.length - 1; i >= 0; i--) penCtx.lineTo(rightE[i][0], rightE[i][1]);
+  penCtx.closePath();
+  penCtx.fill();
+
+  // Internal fine bristle flow strands following exact C^2 elastica curvature
+  for (let k = -3; k <= 3; k++) {
+    const frac = k / 3.6;
+    penCtx.strokeStyle = sample.force > 1.75
+      ? "rgba(254,202,202,0.45)"
+      : (Math.abs(k) <= 1 ? "rgba(248,250,252,0.34)" : "rgba(148,163,184,0.22)");
+    penCtx.lineWidth = 0.95;
+    penCtx.beginPath();
+    for (let i = 0; i < spine2.length; i++) {
+      const mx = 0.5 * (leftE[i][0] + rightE[i][0]) + frac * 0.5 * (leftE[i][0] - rightE[i][0]);
+      const my = 0.5 * (leftE[i][1] + rightE[i][1]) + frac * 0.5 * (leftE[i][1] - rightE[i][1]);
+      if (i === 0) penCtx.moveTo(mx, my); else penCtx.lineTo(mx, my);
+    }
+    penCtx.stroke();
+  }
+
+  // Handle & ferrule drawn cleanly over the root
+  penCtx.strokeStyle = "#D4A96A";
+  penCtx.lineWidth = 10.5;
+  penCtx.lineCap = "round";
+  penCtx.beginPath(); penCtx.moveTo(ferruleX, ferruleY); penCtx.lineTo(handleTopX, handleTopY); penCtx.stroke();
+
+  penCtx.strokeStyle = "#38BDF8";
+  penCtx.lineWidth = 11.5;
+  penCtx.beginPath();
+  penCtx.moveTo(ferruleX, ferruleY);
+  penCtx.lineTo(ferruleX + axX * 9, ferruleY + axY * 9);
+  penCtx.stroke();
+
+  // Highlight flat contact belly on paper
+  if (sample.contact && sample.contactLen > 0.2) {
+    penCtx.strokeStyle = sample.force > 1.75 ? "#F43F5E" : "#4ADE80";
+    penCtx.lineWidth = 3.5;
+    penCtx.beginPath();
+    penCtx.moveTo(Math.max(12, tipX), paperY);
+    penCtx.lineTo(Math.min(w - 14, touchX), paperY);
+    penCtx.stroke();
+  }
+
+  penCtx.fillStyle = "#CBD5E1";
+  penCtx.font = "11px monospace";
+  const posture = !sample.contact
+    ? "THU BÚT / HỒI PHONG"
+    : (sample.bendDeg < 18 ? "ĐỀ BÚT THANH (Nhọn ngọn)" : (sample.bendDeg < 45 ? "TRUNG PHONG (Mềm mại)" : "ÁN BÚT SÂU (Bụng mực đậm)"));
+  penCtx.fillText(posture, 10, 18);
+  penCtx.fillStyle = "#38BDF8";
+  penCtx.fillText(`Cong: ${sample.bendDeg.toFixed(1)}° | Ấn: ${d.toFixed(2)}mm | Áp: ${sample.contactLen.toFixed(1)}mm`, 10, 34);
+  penCtx.fillStyle = "#94A3B8";
+  penCtx.fillText("Hướng hành bút → (lông kéo trễ về trái ←)", 10, h - 10);
+}
+
+function updatePoseHUD(cur, curIdx = -1) {
+  document.getElementById("pX").textContent = (state.centerX + cur.x).toFixed(1);
+  document.getElementById("pY").textContent = (state.centerY + cur.y).toFixed(1);
+  document.getElementById("pZ").textContent = cur.z.toFixed(2);
+  document.getElementById("pBend").textContent = `${cur.bendDeg.toFixed(1)}°`;
+  document.getElementById("pRoll").textContent = cur.roll.toFixed(1);
+  document.getElementById("pPitch").textContent = cur.pitch.toFixed(1);
+  document.getElementById("pYaw").textContent = cur.yaw.toFixed(1);
+  document.getElementById("pClen").textContent = `${cur.contactLen.toFixed(1)} mm`;
+  if (curIdx >= 0) renderLiveCharts(curIdx, cur);
+}
+
+function drawMiniChart(id, values, color, minV, maxV, curIdx = -1) {
+  const c = document.getElementById(id);
+  const ctx = c.getContext("2d");
+  const w = c.width, h = c.height;
+  ctx.clearRect(0, 0, w, h);
+  if (!values.length) return;
+  const n = values.length;
+  const span = Math.max(1e-5, maxV - minV);
+  const mapX = i => (i / Math.max(1, n - 1)) * w;
+  const mapY = v => Math.max(3, Math.min(h - 3, h - 4 - ((v - minV) / span) * (h - 8)));
+
+  // Reference midline
+  ctx.strokeStyle = "#1E293B";
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+
+  const step = Math.max(1, Math.floor(n / w));
+  const splitIdx = curIdx >= 0 ? Math.min(n - 1, curIdx) : n - 1;
+
+  // 1) Full background preview (dimmed)
+  ctx.save();
+  ctx.globalAlpha = curIdx >= 0 ? 0.24 : 1.0;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  for (let i = 0; i < n; i += step) {
+    const x = mapX(i), y = mapY(values[i]);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  // 2) Active played segment (bright) + live playhead vertical bar & glowing dot
+  if (curIdx >= 0) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.85;
+    ctx.beginPath();
+    for (let i = 0; i <= splitIdx; i += step) {
+      const x = mapX(i), y = mapY(values[i]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    const cx = mapX(splitIdx), cy = mapY(values[splitIdx]);
+    ctx.lineTo(cx, cy);
+    ctx.stroke();
+
+    // Vertical cursor line
+    ctx.strokeStyle = "rgba(248, 250, 252, 0.55)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, h); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Current sample dot
+    ctx.fillStyle = "#F8FAFC";
+    ctx.beginPath(); ctx.arc(cx, cy, 3.2, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
+}
+
+function renderLiveCharts(curIdx, cur) {
+  const cd = state.chartData;
+  if (!cd || !cd.zs.length) return;
+  drawMiniChart("chZ", cd.zs, "#38BDF8", 5.0, 46.0, curIdx);
+  drawMiniChart("chB", cd.bs, "#FBBF24", 0, 80, curIdx);
+  drawMiniChart("chW", cd.ws, "#4ADE80", 0, 11, curIdx);
+  drawMiniChart("chI", cd.ts, "#D4A96A", 0, 1.05, curIdx);
+
+  if (cur) {
+    document.getElementById("chZVal").textContent = `${cur.z.toFixed(2)} mm${cur.contact ? "" : " (Nhấc)"}`;
+    document.getElementById("chBVal").textContent = cur.contact ? `${cur.bendDeg.toFixed(1)}°` : "0.0° (Thẳng)";
+    document.getElementById("chWVal").textContent = cur.contact ? `${cur.width.toFixed(2)} mm` : "0.00 mm";
+    document.getElementById("chIVal").textContent = cur.contact ? `${(cur.tone * 100).toFixed(0)}%` : "0%";
+  }
+}
+
+function computeQualityScore(nom, act, maxForce, ratio, avgTone) {
+  if (!act.length || ratio <= 0) return 0;
+  const mean = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+  const nomW = mean(nom.map(s => s.width)), actW = mean(act.map(s => s.width));
+  const wErr = nomW > 0 ? Math.abs(actW - nomW) / nomW : 0;
+  const contactCov = nom.length > 0 ? Math.min(1.0, act.length / nom.length) : 0;
+  const forcePen = maxForce > 1.75 ? (maxForce - 1.75) * 48 : 0;
+  const ratioScore = Math.min(26, (ratio / 4.2) * 26);
+  const inkScore = Math.min(24, avgTone * 28);
+  const geomScore = Math.max(0, 35 * (1 - wErr * 1.4) * contactCov);
+  const postureScore = Math.max(0, 15 - Math.abs(state.deltaTilt) * 0.45 - Math.abs(state.deltaYaw) * 0.25);
+  return Math.max(0, Math.min(100, ratioScore + inkScore + geomScore + postureScore - forcePen));
+}
+
+function updateMetricsAndCharts() {
+  const nom = state.nominalTraj.filter(s => s.contact);
+  const act = state.activeTraj.filter(s => s.contact);
+  const mean = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+
+  const nomW = mean(nom.map(s => s.width)), actW = mean(act.map(s => s.width));
+  const pctW = nomW > 0 ? ((actW - nomW) / nomW) * 100 : 0;
+  const minW = act.length ? Math.min(...act.map(s => s.width)) : 0;
+  const maxW = act.length ? Math.max(...act.map(s => s.width)) : 0;
+  const ratio = minW > 0.04 ? maxW / minW : 0;
+  const avgBend = mean(act.map(s => s.bendDeg));
+  const avgLag = mean(act.map(s => s.lag));
+  const avgTone = mean(act.map(s => s.tone));
+  const maxForce = act.length ? Math.max(...act.map(s => s.force)) : 0;
+  const qScore = computeQualityScore(nom, act, maxForce, ratio, avgTone);
+
+  document.getElementById("mWidth").textContent = `${actW.toFixed(2)} mm (${pctW >= 0 ? "+" : ""}${pctW.toFixed(0)}%)`;
+  document.getElementById("mRatio").textContent = ratio > 0 ? `${ratio.toFixed(1)}x` : "ĐỨT NÉT";
+  document.getElementById("mBend").textContent = `${avgBend.toFixed(1)}°`;
+  document.getElementById("mLag").textContent = `${avgLag.toFixed(2)} mm`;
+  document.getElementById("mForce").textContent = `${maxForce.toFixed(2)} N`;
+  const qEl = document.getElementById("mScore");
+  qEl.textContent = `${qScore.toFixed(1)} / 100`;
+  qEl.style.color = qScore >= 85 ? "var(--ok)" : (qScore >= 65 ? "var(--warn)" : "var(--err)");
+
+  const alerts = [];
+  if (maxForce > 1.75) alerts.push({ cls: "err", msg: `QUÁ LỰC / RÁCH GIẤY DÓ: Lực ấn ${maxForce.toFixed(2)} N > 1.75 N` });
+  if (state.deltaZ <= -0.55 || act.length < nom.length * 0.85) alerts.push({ cls: "err", msg: "ĐỨT NÉT THANH: Đề bút quá cao, ngọn bút rời mặt giấy" });
+  if (state.speedScale > 1.55 || mean(act.map(s => s.dry)) > 0.28) alerts.push({ cls: "warn", msg: "PHI BẠCH LƯỚT NHANH: Tốc độ cao tách 14 sợi lông khô tự nhiên" });
+  if (state.speedScale < 0.62 || mean(act.map(s => s.bleed)) > 0.36) alerts.push({ cls: "warn", msg: "MỰC NÙNG THẤM GIẤY: Kéo chậm tạo viền loang thủy mặc mềm" });
+  if (ratio > 0 && ratio < 2.2) alerts.push({ cls: "warn", msg: `THIẾU ĐỘ TƯƠNG PHẢN ĐẬM–THANH: ${ratio.toFixed(1)}x` });
+  if (!alerts.length) {
+    alerts.push({ cls: "ok", msg: `THANH CAO CHUẨN 6-DOF (${qScore.toFixed(0)}/100): Nhập–xuất phong mềm mại, đậm–nhạt hài hòa, lực ${maxForce.toFixed(2)} N an toàn` });
+  }
+  document.getElementById("alertsBox").innerHTML = alerts.map(a => `<div class="alert ${a.cls}">${a.msg}</div>`).join("");
+
+  const full = state.activeTraj;
+  state.chartData = {
+    zs: full.map(s => s.z),
+    bs: full.map(s => s.contact ? s.bendDeg : 0),
+    ws: full.map(s => s.contact ? s.width : 0),
+    ts: full.map(s => s.contact ? s.tone : 0)
+  };
+  const curIdx = Math.max(0, Math.min(full.length - 1, Math.floor(full.length * state.progress) - 1));
+  renderLiveCharts(curIdx, full[curIdx]);
+}
+
+/* ============================================================================
+ * 8. PIPELINE ORCHESTRATION, AUTO-OPTIMIZER & EXPORTERS
+ * ============================================================================ */
+function updateStatusPill() {
+  const styleLbl = state.styleMode === "ong_do_gia"
+    ? "Ông Đồ Già (Thanh Cao)"
+    : (state.styleMode === "ong_do_tre" ? "Ông Đồ Trẻ (Uyển Chuyển)" : `Font .TTF: ${state.uploadedFontName}`);
+  const layoutLbl = state.layoutMode === "dai_tu" ? "Đại Tự" : (state.layoutMode === "cau_doi" ? "Câu Đối Dọc" : "Hoành Phi");
+  document.getElementById("statusPill").textContent = `${styleLbl} · ${layoutLbl} · Mặc sắc ${state.inkGradPct}% · ${state.cachedStrokes.length} nét`;
+}
+
+function recomputeAll(resetAnim = true) {
+  if (state.styleMode === "local_ttf" && state.uploadedFontId) {
+    state.cachedStrokes = extractStrokesFromLocalFont(state.text, state.uploadedFontId, state.layoutMode);
+  } else {
+    state.cachedStrokes = composeVectorStrokes(state.text);
+  }
+  updateStatusPill();
+  rebuildPhysics(resetAnim);
+}
+
+function rebuildPhysics(resetAnim = false) {
+  const strokes = state.cachedStrokes;
+  state.nominalTraj = buildTrajectory(strokes, {
+    deltaZ: 0, deltaTilt: 0, deltaYaw: 0, speedScale: 1.0, softness: 1.0, inkFlow: 1.0, inkGradPct: 90, lagComp: true
+  });
+  state.activeTraj = buildTrajectory(strokes, {
+    deltaZ: state.deltaZ, deltaTilt: state.deltaTilt, deltaYaw: state.deltaYaw,
+    speedScale: state.speedScale, softness: state.softness, inkFlow: state.inkFlow,
+    inkGradPct: state.inkGradPct, lagComp: state.lagComp
+  });
+  if (resetAnim) {
+    state.progress = 0.0;
+    state.playing = true;
+    document.getElementById("btnPlay").textContent = "Tạm dừng";
+  }
+  updateStatusPill();
+  updateMetricsAndCharts();
+  renderAll();
+}
+
+function syncSlidersUI() {
+  document.getElementById("slGrad").value = state.inkGradPct;
+  document.getElementById("slZ").value = state.deltaZ;
+  document.getElementById("slTilt").value = state.deltaTilt;
+  document.getElementById("slYaw").value = state.deltaYaw;
+  document.getElementById("slSpeed").value = state.speedScale;
+  document.getElementById("slStiff").value = state.softness;
+  document.getElementById("slInk").value = state.inkFlow;
+
+  document.getElementById("valGrad").textContent = `${state.inkGradPct}%`;
+  document.getElementById("valZ").textContent = `${state.deltaZ >= 0 ? "+" : ""}${state.deltaZ.toFixed(2)} mm`;
+  document.getElementById("valTilt").textContent = `${state.deltaTilt >= 0 ? "+" : ""}${state.deltaTilt.toFixed(1)}°`;
+  document.getElementById("valYaw").textContent = `${state.deltaYaw >= 0 ? "+" : ""}${state.deltaYaw.toFixed(0)}°`;
+  document.getElementById("valSpeed").textContent = `${state.speedScale.toFixed(2)}x (${(58 * state.speedScale).toFixed(0)} mm/s)`;
+  document.getElementById("valStiff").textContent = state.softness.toFixed(2);
+  document.getElementById("valInk").textContent = state.inkFlow.toFixed(2);
+}
+
+function renderGlyphPicker() {
+  const grid = document.getElementById("glyphGrid");
+  grid.innerHTML = GROUPS[state.tab].map(k => `<button data-glyph="${k}">${k}</button>`).join("");
+  grid.querySelectorAll("button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.text = btn.dataset.glyph;
+      document.getElementById("textInput").value = state.text;
+      recomputeAll(true);
+    });
+  });
+}
+
+function setActiveGroup(ids, activeId) {
+  ids.forEach(id => document.getElementById(id).classList.remove("active"));
+  if (activeId) document.getElementById(activeId).classList.add("active");
+}
+
+function runAutoOptimizer() {
+  const strokes = state.cachedStrokes;
+  if (!strokes.length) return;
+  const nom = state.nominalTraj.filter(s => s.contact);
+  let bestScore = -1, bestCfg = { deltaZ: 0, deltaTilt: 0, deltaYaw: 0, speedScale: 1.0 };
+
+  for (const dz of [-0.15, -0.05, 0, 0.10, 0.20]) {
+    for (const dt of [-3, 0, 3]) {
+      for (const sp of [0.85, 0.95, 1.05]) {
+        const cand = buildTrajectory(strokes, {
+          deltaZ: dz, deltaTilt: dt, deltaYaw: 0, speedScale: sp,
+          softness: state.softness, inkFlow: state.inkFlow, inkGradPct: state.inkGradPct, lagComp: true
+        }).filter(s => s.contact);
+        if (!cand.length) continue;
+        const minW = Math.min(...cand.map(s => s.width)), maxW = Math.max(...cand.map(s => s.width));
+        const ratio = minW > 0.04 ? maxW / minW : 0;
+        const avgTone = cand.reduce((a, b) => a + b.tone, 0) / cand.length;
+        const maxForce = Math.max(...cand.map(s => s.force));
+        const sc = computeQualityScore(nom, cand, maxForce, ratio, avgTone);
+        if (sc > bestScore) { bestScore = sc; bestCfg = { deltaZ: dz, deltaTilt: dt, deltaYaw: 0, speedScale: sp }; }
+      }
+    }
+  }
+  Object.assign(state, bestCfg);
+  state.lagComp = true;
+  document.getElementById("chkLagComp").checked = true;
+  syncSlidersUI();
+  rebuildPhysics(false);
+  showToast(`Tối ưu 6-DOF "${state.text}": ΔZ=${bestCfg.deltaZ >= 0 ? "+" : ""}${bestCfg.deltaZ}mm, ΔPitch=${bestCfg.deltaTilt}°, v=${bestCfg.speedScale}x (${bestScore.toFixed(1)}/100)`);
+}
+
+// Header style, layout & theme buttons
+document.getElementById("btnStyleGia").addEventListener("click", () => {
+  state.styleMode = "ong_do_gia";
+  setActiveGroup(["btnStyleGia", "btnStyleTre", "lblUploadTtf"], "btnStyleGia");
+  recomputeAll(true);
+});
+document.getElementById("btnStyleTre").addEventListener("click", () => {
+  state.styleMode = "ong_do_tre";
+  setActiveGroup(["btnStyleGia", "btnStyleTre", "lblUploadTtf"], "btnStyleTre");
+  recomputeAll(true);
+});
+document.getElementById("ttfUpload").addEventListener("change", async e => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const fid = "LocalVN_" + Date.now();
+    const face = new FontFace(fid, buf);
+    await face.load();
+    document.fonts.add(face);
+    state.uploadedFontId = fid;
+    state.uploadedFontName = file.name.replace(/\.(ttf|otf|woff2?)$/i, "");
+    state.styleMode = "local_ttf";
+    setActiveGroup(["btnStyleGia", "btnStyleTre", "lblUploadTtf"], "lblUploadTtf");
+    recomputeAll(true);
+    showToast(`Đã nạp font "${file.name}" và dựng quỹ đạo 6-DOF Ngũ Sắc Mặc Pháp!`);
+  } catch (err) {
+    showToast("Không đọc được file font. Vui lòng chọn file .ttf hoặc .otf hợp lệ.");
+  }
+});
+
+document.getElementById("btnLayoutDaiTu").addEventListener("click", () => {
+  state.layoutMode = "dai_tu";
+  setActiveGroup(["btnLayoutDaiTu", "btnLayoutHoanhPhi", "btnLayoutCauDoi"], "btnLayoutDaiTu");
+  recomputeAll(true);
+});
+document.getElementById("btnLayoutHoanhPhi").addEventListener("click", () => {
+  state.layoutMode = "hoanh_phi";
+  setActiveGroup(["btnLayoutDaiTu", "btnLayoutHoanhPhi", "btnLayoutCauDoi"], "btnLayoutHoanhPhi");
+  recomputeAll(true);
+});
+document.getElementById("btnLayoutCauDoi").addEventListener("click", () => {
+  state.layoutMode = "cau_doi";
+  setActiveGroup(["btnLayoutDaiTu", "btnLayoutHoanhPhi", "btnLayoutCauDoi"], "btnLayoutCauDoi");
+  recomputeAll(true);
+});
+
+document.getElementById("btnThemePaper").addEventListener("click", () => {
+  state.theme = "paper";
+  setActiveGroup(["btnThemePaper", "btnThemeRed", "btnThemeTech"], "btnThemePaper");
+  renderAll();
+});
+document.getElementById("btnThemeRed").addEventListener("click", () => {
+  state.theme = "red";
+  setActiveGroup(["btnThemePaper", "btnThemeRed", "btnThemeTech"], "btnThemeRed");
+  renderAll();
+});
+document.getElementById("btnThemeTech").addEventListener("click", () => {
+  state.theme = "tech";
+  setActiveGroup(["btnThemePaper", "btnThemeRed", "btnThemeTech"], "btnThemeTech");
+  renderAll();
+});
+
+function setViewMode(mode, btnId) {
+  state.viewMode = mode; state.panX = 0; state.panY = 0;
+  setActiveGroup(["btnView2D", "btnView3D", "btnViewSide"], btnId);
+  const camBar = document.getElementById("cam3dBar");
+  if (camBar) camBar.classList.toggle("show", mode !== "2d");
+  if (mode === "3d") {
+    // Đồ họa 3D default 3D view(-37.5, 30)
+    state.camYaw = 45.0 * Math.PI / 180;
+    state.camPitch = Math.atan(1 / Math.SQRT2);
+    state.camZoom = 1.0;
+  } else if (mode === "side") {
+    state.camYaw = 0.0;
+    state.camPitch = 14.0 * Math.PI / 180;
+    state.camZoom = 1.0;
+  }
+  renderAll();
+}
+document.getElementById("btnCamIso").addEventListener("click", () => {
+  state.camYaw = 45.0 * Math.PI / 180; state.camPitch = Math.atan(1 / Math.SQRT2); state.camZoom = 1.0; state.panX = 0; state.panY = 0; renderAll();
+});
+document.getElementById("btnCamXY").addEventListener("click", () => {
+  state.camYaw = 0; state.camPitch = 1.5707; state.camZoom = 1.0; state.panX = 0; state.panY = 0; renderAll();
+});
+document.getElementById("btnCamXZ").addEventListener("click", () => {
+  state.camYaw = 0; state.camPitch = 0.02; state.camZoom = 1.0; state.panX = 0; state.panY = 0; renderAll();
+});
+document.getElementById("btnCamYZ").addEventListener("click", () => {
+  state.camYaw = Math.PI / 2; state.camPitch = 0.02; state.camZoom = 1.0; state.panX = 0; state.panY = 0; renderAll();
+});
+document.getElementById("btnCamReset").addEventListener("click", () => {
+  setViewMode("3d", "btnView3D");
+});
+paperCanvas.addEventListener("dblclick", () => {
+  if (state.viewMode !== "2d") { setViewMode("3d", "btnView3D"); }
+});
+document.getElementById("btnView2D").addEventListener("click", () => setViewMode("2d", "btnView2D"));
+document.getElementById("btnView3D").addEventListener("click", () => setViewMode("3d", "btnView3D"));
+document.getElementById("btnViewSide").addEventListener("click", () => setViewMode("side", "btnViewSide"));
+
+document.getElementById("chkAirPath").addEventListener("change", renderAll);
+document.getElementById("chkGhost").addEventListener("change", renderAll);
+document.getElementById("chkCenterline").addEventListener("change", renderAll);
+document.getElementById("chkLagComp").addEventListener("change", e => { state.lagComp = e.target.checked; rebuildPhysics(false); });
+
+// Tabs, presets & text input
+document.querySelectorAll(".tabs button").forEach(b => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".tabs button").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    state.tab = b.dataset.tab;
+    renderGlyphPicker();
+  });
+});
+document.querySelectorAll(".preset-words button").forEach(b => {
+  b.addEventListener("click", () => {
+    state.text = b.dataset.word;
+    document.getElementById("textInput").value = state.text;
+    recomputeAll(true);
+  });
+});
+document.getElementById("btnApplyText").addEventListener("click", () => {
+  state.text = document.getElementById("textInput").value.trim() || "An Nhiên";
+  recomputeAll(true);
+});
+document.getElementById("textInput").addEventListener("keydown", e => {
+  if (e.key === "Enter" && (!state.lineWrap || e.ctrlKey)) {
+    e.preventDefault();
+    state.text = e.target.value.trim() || "An Nhiên";
+    recomputeAll(true);
+  }
+});
+
+// 7 Sliders
+const bindSlider = (id, key) => {
+  document.getElementById(id).addEventListener("input", e => {
+    state[key] = parseFloat(e.target.value);
+    syncSlidersUI();
+    rebuildPhysics(false);
+  });
+};
+bindSlider("slGrad", "inkGradPct");
+bindSlider("slZ", "deltaZ");
+bindSlider("slTilt", "deltaTilt");
+bindSlider("slYaw", "deltaYaw");
+bindSlider("slSpeed", "speedScale");
+bindSlider("slStiff", "softness");
+bindSlider("slInk", "inkFlow");
+
+// 6 Brushwork Scenarios
+const PRESETS = {
+  thanh_cao:   { inkGradPct: 90,  deltaZ: 0.0,   deltaTilt: 0,  deltaYaw: 0, speedScale: 1.0,  softness: 1.05, inkFlow: 1.00 },
+  tram_hung:   { inkGradPct: 65,  deltaZ: 0.65,  deltaTilt: 2,  deltaYaw: 0, speedScale: 0.78, softness: 1.25, inkFlow: 1.25 },
+  thanh_thoat: { inkGradPct: 108, deltaZ: -0.40, deltaTilt: -2, deltaYaw: 0, speedScale: 1.18, softness: 0.85, inkFlow: 0.90 },
+  trac_phong:  { inkGradPct: 92,  deltaZ: 0.05,  deltaTilt: 14, deltaYaw: 8, speedScale: 1.00, softness: 1.05, inkFlow: 1.00 },
+  phi_bach:    { inkGradPct: 112, deltaZ: -0.10, deltaTilt: 4,  deltaYaw: 0, speedScale: 2.00, softness: 0.95, inkFlow: 0.78 },
+  muc_nung:    { inkGradPct: 52,  deltaZ: 0.25,  deltaTilt: 0,  deltaYaw: 0, speedScale: 0.45, softness: 1.15, inkFlow: 1.40 }
+};
+document.querySelectorAll(".presets-fault button").forEach(b => {
+  b.addEventListener("click", () => {
+    Object.assign(state, PRESETS[b.dataset.preset]);
+    syncSlidersUI();
+    rebuildPhysics(false);
+  });
+});
+document.getElementById("btnReset").addEventListener("click", () => {
+  Object.assign(state, PRESETS.thanh_cao);
+  syncSlidersUI();
+  rebuildPhysics(false);
+});
+document.getElementById("btnAutoOpt").addEventListener("click", runAutoOptimizer);
+
+// Playback
+document.getElementById("btnPlay").addEventListener("click", () => {
+  if (state.progress >= 0.999) state.progress = 0;
+  state.playing = !state.playing;
+  document.getElementById("btnPlay").textContent = state.playing ? "Tạm dừng" : "Chạy tiếp";
+});
+document.getElementById("btnReplay").addEventListener("click", () => {
+  state.progress = 0; state.playing = true;
+  document.getElementById("btnPlay").textContent = "Tạm dừng";
+});
+document.getElementById("slTime").addEventListener("input", e => {
+  state.playing = false; document.getElementById("btnPlay").textContent = "Chạy tiếp";
+  state.progress = parseInt(e.target.value, 10) / 1000;
+  document.getElementById("valTime").textContent = `${Math.round(state.progress * 100)}%`;
+  renderAll();
+});
+
+// Allow clicking or dragging directly on any of the 4 mini charts to scrub playback
+["chZ", "chB", "chW", "chI"].forEach(id => {
+  const cEl = document.getElementById(id);
+  let scrubbing = false;
+  const scrubAt = clientX => {
+    const rect = cEl.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    state.playing = false;
+    document.getElementById("btnPlay").textContent = "Chạy tiếp";
+    state.progress = frac;
+    document.getElementById("slTime").value = Math.round(frac * 1000);
+    document.getElementById("valTime").textContent = `${Math.round(frac * 100)}%`;
+    renderAll();
+  };
+  cEl.addEventListener("mousedown", e => { scrubbing = true; scrubAt(e.clientX); });
+  window.addEventListener("mousemove", e => { if (scrubbing) scrubAt(e.clientX); });
+  window.addEventListener("mouseup", () => { scrubbing = false; });
+});
+
+// New Inputs: Paper Center (X0, Y0), Writing Axis (+X / +Y), Line Wrap (1 line / Multi-line)
+document.getElementById("inpCenterX").addEventListener("input", e => {
+  const v = parseFloat(e.target.value);
+  if (isFinite(v)) { state.centerX = v; renderAll(); }
+});
+document.getElementById("inpCenterY").addEventListener("input", e => {
+  const v = parseFloat(e.target.value);
+  if (isFinite(v)) { state.centerY = v; renderAll(); }
+});
+document.getElementById("btnAxisX").addEventListener("click", () => {
+  state.writeAxis = "x"; setActiveGroup(["btnAxisX", "btnAxisY"], "btnAxisX"); recomputeAll(true);
+});
+document.getElementById("btnAxisY").addEventListener("click", () => {
+  state.writeAxis = "y"; setActiveGroup(["btnAxisX", "btnAxisY"], "btnAxisY"); recomputeAll(true);
+});
+document.getElementById("btnWrapOff").addEventListener("click", () => {
+  state.lineWrap = false; setActiveGroup(["btnWrapOff", "btnWrapOn"], "btnWrapOff"); recomputeAll(true);
+});
+document.getElementById("btnWrapOn").addEventListener("click", () => {
+  state.lineWrap = true; setActiveGroup(["btnWrapOff", "btnWrapOn"], "btnWrapOn"); recomputeAll(true);
+});
+
+// Unified Đồ họa 3D 2D/3D Plot Toolbar Controls
+document.getElementById("btnZoomIn").addEventListener("click", () => {
+  if (state.viewMode === "2d") state.zoom2D = Math.min(3.5, state.zoom2D * 1.18);
+  else state.camZoom = Math.min(3.0, state.camZoom * 1.18);
+  renderAll();
+});
+document.getElementById("btnZoomOut").addEventListener("click", () => {
+  if (state.viewMode === "2d") state.zoom2D = Math.max(0.45, state.zoom2D * 0.85);
+  else state.camZoom = Math.max(0.45, state.camZoom * 0.85);
+  renderAll();
+});
+const setMouseTool = (tool, btnId) => {
+  state.mouseTool = tool;
+  state.hoverDataTip = null;
+  setActiveGroup(["btnModeRotate", "btnModePan", "btnModeCursor"], btnId);
+  paperCanvas.style.cursor = tool === "cursor" ? "crosshair" : (tool === "pan" ? "move" : "grab");
+  renderAll();
+};
+document.getElementById("btnModeRotate").addEventListener("click", () => setMouseTool("rotate", "btnModeRotate"));
+document.getElementById("btnModePan").addEventListener("click", () => setMouseTool("pan", "btnModePan"));
+document.getElementById("btnModeCursor").addEventListener("click", () => setMouseTool("cursor", "btnModeCursor"));
+document.getElementById("btnToggleGrid").addEventListener("click", e => {
+  state.showGrid = !state.showGrid; e.currentTarget.classList.toggle("active", state.showGrid); renderAll();
+});
+document.getElementById("btnToggleBox").addEventListener("click", e => {
+  state.showBox3D = !state.showBox3D; e.currentTarget.classList.toggle("active", state.showBox3D); renderAll();
+});
+document.getElementById("btnTogglePersp").addEventListener("click", e => {
+  state.usePersp3D = !state.usePersp3D;
+  e.currentTarget.classList.toggle("active", state.usePersp3D);
+  e.currentTarget.textContent = state.usePersp3D ? "Phối cảnh" : "Trực giao";
+  renderAll();
+});
+document.getElementById("btnToggleLegend").addEventListener("click", e => {
+  state.showLegend = !state.showLegend; e.currentTarget.classList.toggle("active", state.showLegend); renderAll();
+});
+document.getElementById("btnSavePng").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = paperCanvas.toDataURL("image/png");
+  a.download = `thuphap_6dof_${state.viewMode}_${state.text.replace(/\s+/g, "_")}.png`;
+  a.click();
+  showToast("Đã lưu ảnh đồ thị PNG!");
+});
+document.getElementById("btnResetView").addEventListener("click", () => {
+  if (state.viewMode === "2d") { state.zoom2D = 1.0; state.pan2DX = 0; state.pan2DY = 0; renderAll(); }
+  else setViewMode("3d", "btnView3D");
+});
+
+// Unified 2D/3D Mouse Orbit, Pan, Zoom & Đồ họa 3D Data Cursor
+paperCanvas.addEventListener("mousedown", e => {
+  if (state.mouseTool === "cursor") return;
+  if (state.viewMode === "2d" || e.shiftKey || state.mouseTool === "pan") state.panning = true;
+  else state.dragging = true;
+  state.lastMouseX = e.clientX; state.lastMouseY = e.clientY;
+});
+window.addEventListener("mouseup", () => { state.dragging = false; state.panning = false; });
+paperCanvas.addEventListener("mousemove", e => {
+  if (state.mouseTool === "cursor" && state.activeTraj.length) {
+    const rect = paperCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const b = getBounds(state.nominalTraj.length ? state.nominalTraj : state.activeTraj);
+    const xMin = Math.floor((b.minX - 10) / 20) * 20, xMax = Math.ceil((b.maxX + 10) / 20) * 20;
+    const yMin = Math.floor((b.minY - 10) / 20) * 20, yMax = Math.ceil((b.maxY + 10) / 20) * 20;
+    const cx0 = 0.5 * (xMin + xMax), cy0 = 0.5 * (yMin + yMax);
+    const spanX = Math.max(60, xMax - xMin), spanY = Math.max(45, yMax - yMin);
+    const scale3d = Math.min((paperW * 0.66) / Math.hypot(spanX, spanY), (paperH * 0.62) / Math.max(spanY * 0.72 + 40 * 1.45, 70));
+    const baseScale = Math.min((paperW - 130) / Math.max(24, b.maxX - b.minX), (paperH - 96) / Math.max(24, b.maxY - b.minY)) * state.zoom2D;
+    const midX = 0.5 * (b.minX + b.maxX), midY = 0.5 * (b.minY + b.maxY);
+
+    let best = null, bestD = 26;
+    const step = Math.max(1, Math.floor(state.activeTraj.length / 400));
+    for (let i = 0; i < state.activeTraj.length; i += step) {
+      const s = state.activeTraj[i];
+      const pt = state.viewMode === "2d"
+        ? [paperW * 0.50 + state.pan2DX + (s.inkX - midX) * baseScale, paperH * 0.50 + state.pan2DY - (s.inkY - midY) * baseScale]
+        : project3D(s.x, s.y, s.z, cx0, cy0, scale3d, paperW, paperH, 1.0);
+      const dist = Math.hypot(pt[0] - mx, pt[1] - my);
+      if (dist < bestD) { bestD = dist; best = { px: pt[0], py: pt[1], s }; }
+    }
+    state.hoverDataTip = best;
+    renderAll();
+  }
+});
+window.addEventListener("mousemove", e => {
+  if (!state.dragging && !state.panning) return;
+  const dx = e.clientX - state.lastMouseX, dy = e.clientY - state.lastMouseY;
+  state.lastMouseX = e.clientX; state.lastMouseY = e.clientY;
+  if (state.viewMode === "2d") {
+    state.pan2DX += dx; state.pan2DY += dy;
+  } else if (state.panning) {
+    state.panX += dx; state.panY += dy;
+  } else {
+    state.camYaw += dx * 0.008;
+    state.camPitch += dy * 0.008;
+  }
+  renderAll();
+});
+paperCanvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const fac = e.deltaY > 0 ? 0.92 : 1.08;
+  if (state.viewMode === "2d") state.zoom2D = Math.max(0.45, Math.min(3.5, state.zoom2D * fac));
+  else state.camZoom = Math.max(0.45, Math.min(3.0, state.camZoom * fac));
+  renderAll();
+}, { passive: false });
+
+paperCanvas.addEventListener("touchstart", e => {
+  if (state.viewMode === "2d" || e.touches.length !== 1) return;
+  state.dragging = true;
+  state.lastMouseX = e.touches[0].clientX; state.lastMouseY = e.touches[0].clientY;
+}, { passive: true });
+paperCanvas.addEventListener("touchmove", e => {
+  if (!state.dragging || state.viewMode === "2d" || e.touches.length !== 1) return;
+  const dx = e.touches[0].clientX - state.lastMouseX, dy = e.touches[0].clientY - state.lastMouseY;
+  state.lastMouseX = e.touches[0].clientX; state.lastMouseY = e.touches[0].clientY;
+  state.camYaw += dx * 0.008;
+  state.camPitch += dy * 0.008;
+  renderAll();
+}, { passive: true });
+paperCanvas.addEventListener("touchend", () => { state.dragging = false; });
+
+// CSV 6-DOF Export
+document.getElementById("btnExportCsv").addEventListener("click", () => {
+  const rows = ["t_s,x_ferrule_mm,y_ferrule_mm,z_ferrule_mm,roll_deg,pitch_deg,yaw_deg,bend_angle_deg,contact_len_mm,speed_mm_s,width_mm,ink_tone,dry_brush,force_n,in_contact"];
+  for (const s of state.activeTraj) {
+    rows.push([
+      s.t.toFixed(4), (state.centerX + s.x).toFixed(3), (state.centerY + s.y).toFixed(3), s.z.toFixed(3),
+      s.roll.toFixed(2), s.pitch.toFixed(2), s.yaw.toFixed(2),
+      s.bendDeg.toFixed(2), s.contactLen.toFixed(2),
+      s.v.toFixed(2), s.width.toFixed(3), s.tone.toFixed(3), s.dry.toFixed(3), s.force.toFixed(3), s.contact ? 1 : 0
+    ].join(","));
+  }
+  const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `thuphap_thanhcao_6dof_${state.text.replace(/\s+/g, "_")}.csv`;
+  a.click();
+  showToast("Đã xuất tệp quỹ đạo 6-DOF CSV!");
+});
+
+// Euler ZYX -> ABB Quaternion
+function eulerDegToQuat(rollDeg, pitchDeg, yawDeg) {
+  const r = rollDeg * Math.PI / 360;
+  const p = (180 - pitchDeg) * Math.PI / 360;
+  const y = yawDeg * Math.PI / 360;
+  const cr = Math.cos(r), sr = Math.sin(r), cp = Math.cos(p), sp = Math.sin(p), cy = Math.cos(y), sy = Math.sin(y);
+  return [
+    cr * cp * cy + sr * sp * sy,
+    sr * cp * cy - cr * sp * sy,
+    cr * sp * cy + sr * cp * sy,
+    cr * cp * sy - sr * sp * cy
+  ];
+}
+
+// ABB RAPID (.mod) Export
+document.getElementById("btnExportRapid").addEventListener("click", () => {
+  const lines = [
+    "MODULE N3ON_ThuPhap_ThanhCao_6DOF",
+    `  ! Text: "${state.text}" | Style: ${state.styleMode} | Layout: ${state.layoutMode} | MacSac: ${state.inkGradPct}%`,
+    "  PERS tooldata tBrush := [TRUE, [[0,0,145],[1,0,0,0]], [0.35,[0,0,65],[1,0,0,0],0,0,0]];",
+    "  PERS wobjdata wPaper := [FALSE, TRUE, \"\", [[420,-120,180],[1,0,0,0]], [[0,0,0],[1,0,0,0]]];",
+    "  PROC WriteCalligraphy()"
+  ];
+  const step = Math.max(1, Math.floor(state.activeTraj.length / 520));
+  for (let i = 0; i < state.activeTraj.length; i += step) {
+    const s = state.activeTraj[i];
+    const [q1, q2, q3, q4] = eulerDegToQuat(s.roll, s.pitch, s.yaw);
+    const spd = Math.max(10, Math.round(s.v));
+    const zone = s.contact ? "z1" : "z5";
+    lines.push(
+      `    MoveL [[${(state.centerX + s.x).toFixed(2)},${(state.centerY + s.y).toFixed(2)},${s.z.toFixed(2)}],[${q1.toFixed(5)},${q2.toFixed(5)},${q3.toFixed(5)},${q4.toFixed(5)}],[0,0,0,0],[9E9,9E9,9E9,9E9,9E9,9E9]], [v${spd},${spd},500,500], ${zone}, tBrush\\WObj:=wPaper;`
+    );
+  }
+  lines.push("  ENDPROC", "ENDMODULE");
+  const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `N3ON_ABB_ThanhCao_${state.text.replace(/\s+/g, "_")}.mod`;
+  a.click();
+  showToast("Đã xuất chương trình robot ABB RAPID (.mod)!");
+});
+
+// Smooth 60fps Animation Loop
+function animate() {
+  if (state.playing && state.activeTraj.length > 0) {
+    state.progress += 0.0062 * Math.max(0.5, state.speedScale);
+    if (state.progress >= 1.0) {
+      state.progress = 1.0;
+      state.playing = false;
+      document.getElementById("btnPlay").textContent = "Viết lại";
+    }
+    document.getElementById("slTime").value = Math.round(state.progress * 1000);
+    document.getElementById("valTime").textContent = `${Math.round(state.progress * 100)}%`;
+    renderAll();
+  }
+  requestAnimationFrame(animate);
+}
+
+window.addEventListener("resize", () => {
+  resizeCanvases();
+  renderAll();
+});
+
+window.onload = () => {
+  resizeCanvases();
+  renderGlyphPicker();
+  syncSlidersUI();
+  recomputeAll(true);
+  requestAnimationFrame(animate);
+};
+</script>
+</body>
+</html>

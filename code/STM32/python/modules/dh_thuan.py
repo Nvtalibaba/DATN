@@ -953,7 +953,7 @@ def manipulability_gradient_batch(Q_rad, out=None, workspace=None):
     ws = workspace if workspace is not None and workspace.get('N', 0) >= N and ('z' in workspace) else create_kinematics_workspace(N, with_jacobian=True)
     J = jacobian_batch(Q_arr, workspace=ws)
     w = yoshikawa_manipulability_batch(Q_arr, J_batch=J)
-    z = ws['z']
+    z = ws['z'][:, :N, :]
     J_v = J[:, :3, :]
     J_w = J[:, 3:, :]
     J_inv = np.linalg.pinv(J)

@@ -41,6 +41,28 @@ MOTOR_PULSES_PER_REV = 400.0
 INV_MOTOR_PULSES_PER_REV = 1.0 / MOTOR_PULSES_PER_REV
 FIRMWARE_MAX_MOTOR_RPS = FIRMWARE_MAX_STEP_HZ / MOTOR_PULSES_PER_REV
 FIRMWARE_MAX_MOTOR_ACCEL_RPS2 = FIRMWARE_MAX_ACCEL_HZ_S / MOTOR_PULSES_PER_REV
+GEAR_RATIOS = (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)
+SUPPORTED_MOTOR_PPR = (400.0, 4000.0)
+SAFE_MOTOR_RPS_45V = (9.0, 8.5, 9.5, 10.0, 10.0, 6.0)
+SAFE_MOTOR_ACCEL_RPS2_45V = (25.0, 20.0, 22.0, 30.0, 30.0, 25.0)
+ROBOT_TOTAL_MASS_KG = 19.072
+CAD_LINK_MASSES_KG = (4.777, 1.084, 4.962, 2.450, 1.089, 0.085)
+JOINT_REF_INERTIA_KGM2 = (0.0169, 0.4302, 0.5180, 0.0523, 0.0212, 0.000028)
+GEARBOX_TORQUE_LIMITS_NM = (22.5, 128.0, 110.0, 41.5, 26.5, 0.85)
+HARMONIC_F_NOM_HZ = 16.60
+HARMONIC_ZETA = 0.035
+PVT_MAX_STEP_HZ = 200000.0
+PVT_SLOT_US = 2.5
+PVT_VEL_SCALE = 0.16
+
+
+def steps_per_degree_for_ppr(ppr=MOTOR_PULSES_PER_REV):
+    """Trả về bộ 6 hệ số STEP/độ theo độ phân giải vi bước động cơ (400 hoặc 4000 PPR)."""
+    ppr_val = float(ppr)
+    if not math.isfinite(ppr_val) or ppr_val <= 0.0:
+        raise ValueError(f"ppr phải là số dương hữu hạn, nhận được {ppr!r}")
+    factor = ppr_val / 360.0
+    return tuple(ratio * factor for ratio in GEAR_RATIOS)
 E_SHOULDER_MM = D_MM[1] + D_MM[2]
 E_SHOULDER_SQ_MM2 = E_SHOULDER_MM * E_SHOULDER_MM
 ABS_E_SHOULDER_MM = abs(E_SHOULDER_MM)
@@ -84,12 +106,12 @@ Q_MIN_TOL_DO = tuple(x - 1e-12 for x in Q_MIN_DO)
 Q_MAX_TOL_DO = tuple(x + 1e-12 for x in Q_MAX_DO)
 Q_MIN_TOL_RAD = tuple(x - 1e-12 for x in Q_MIN_RAD)
 Q_MAX_TOL_RAD = tuple(x + 1e-12 for x in Q_MAX_RAD)
-HOME_WRIST_X_MM = A1_BASE_OFFSET_MM
+HOME_WRIST_X_MM = A1_BASE_OFFSET_MM + D4_FOREARM_MM
 HOME_WRIST_Y_MM = 0.0
-HOME_WRIST_Z_MM = D1_BASE_HEIGHT_MM + A2_UPPER_ARM_MM + D4_FOREARM_MM
-HOME_TCP_X_MM = A1_BASE_OFFSET_MM + D6_TCP_OFFSET_MM
+HOME_WRIST_Z_MM = D1_BASE_HEIGHT_MM + A2_UPPER_ARM_MM
+HOME_TCP_X_MM = HOME_WRIST_X_MM
 HOME_TCP_Y_MM = 0.0
-HOME_TCP_Z_MM = HOME_WRIST_Z_MM
+HOME_TCP_Z_MM = HOME_WRIST_Z_MM - D6_TCP_OFFSET_MM
 HOME_WRIST_POS_MM = (HOME_WRIST_X_MM, HOME_WRIST_Y_MM, HOME_WRIST_Z_MM)
 HOME_TCP_POS_MM = (HOME_TCP_X_MM, HOME_TCP_Y_MM, HOME_TCP_Z_MM)
 HOME_WRIST_DIST_SQ_MM2 = HOME_WRIST_X_MM * HOME_WRIST_X_MM + HOME_WRIST_Y_MM * HOME_WRIST_Y_MM + HOME_WRIST_Z_MM * HOME_WRIST_Z_MM
@@ -141,6 +163,25 @@ def kiem_tra(_isfinite=math.isfinite, _len=len, _any=any, _all=all, _zip=zip, _i
         raise ValueError("Công thức IK trong dh_nghich.py chỉ hỗ trợ alpha=(90,0,90,-90,90,0), a3..a6=0 và d5=0; cần sửa công thức IK nếu đổi các thông số này")
     if A_MM[1] <= 0 or L_FOREARM_MM <= 0 or R_WRIST_MAX_MM <= R_WRIST_MIN_MM:
         raise ValueError("Công thức IK yêu cầu a2 > 0 và chiều dài cẳng tay > 0")
+    if _tuple(Q_HOME_DO) == (0.0, 90.0, 0.0, 0.0, -90.0, 0.0):
+        r00, r01, r02, p0 = (1.0, 0.0, 0.0, 0.0)
+        r10, r11, r12, p1 = (0.0, 1.0, 0.0, 0.0)
+        r20, r21, r22, p2 = (0.0, 0.0, 1.0, 0.0)
+        p_w = None
+        for idx, (ca, sa, a_v, d_v) in enumerate(DH_STEP_PARAMS_STD):
+            c, s = (Q_HOME_COS[idx], Q_HOME_SIN[idx])
+            m01, m02, m03 = (-s * ca, s * sa, a_v * c)
+            m11, m12, m13 = (c * ca, -c * sa, a_v * s)
+            p0 = r00 * m03 + r01 * m13 + r02 * d_v + p0
+            p1 = r10 * m03 + r11 * m13 + r12 * d_v + p1
+            p2 = r20 * m03 + r21 * m13 + r22 * d_v + p2
+            r00, r01, r02 = (r00 * c + r01 * s, r00 * m01 + r01 * m11 + r02 * sa, r00 * m02 + r01 * m12 + r02 * ca)
+            r10, r11, r12 = (r10 * c + r11 * s, r10 * m01 + r11 * m11 + r12 * sa, r10 * m02 + r11 * m12 + r12 * ca)
+            r20, r21, r22 = (r20 * c + r21 * s, r20 * m01 + r21 * m11 + r22 * sa, r20 * m02 + r21 * m12 + r22 * ca)
+            if idx == 3:
+                p_w = (p0, p1, p2)
+        if _any(abs(a - b) > 1e-9 for a, b in _zip(p_w, HOME_WRIST_POS_MM)) or _any(abs(a - b) > 1e-9 for a, b in _zip((p0, p1, p2), HOME_TCP_POS_MM)):
+            raise ValueError("HOME_WRIST_POS_MM / HOME_TCP_POS_MM không khớp FK tại Q_HOME_RAD")
 
 
 kiem_tra()

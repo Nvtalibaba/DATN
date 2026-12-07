@@ -26,7 +26,7 @@ set "PATH=%GCC_DIR%;%MAKE_DIR%;%PATH%"
 
 echo [1/3] Compiling Core/Src/main.c with arm-none-eabi-gcc (Cortex-M7, FPv5-D16 Hard-Float)...
 pushd "%DEBUG_DIR%"
-arm-none-eabi-gcc "../Core/Src/main.c" -mcpu=cortex-m7 -std=gnu11 -g3 -DDEBUG -DUSE_PWR_LDO_SUPPLY -DUSE_HAL_DRIVER -DSTM32H723xx -c -I../Core/Inc -I../Drivers/STM32H7xx_HAL_Driver/Inc -I../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I../Drivers/CMSIS/Include -O2 -ffunction-sections -fdata-sections -Wall -fstack-usage -fcyclomatic-complexity -MMD -MP -MF"Core/Src/main.d" -MT"Core/Src/main.o" --specs=nano.specs -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb -o "Core/Src/main.o"
+arm-none-eabi-gcc "../Core/Src/main.c" -mcpu=cortex-m7 -std=gnu11 -g3 -DDEBUG -DUSE_PWR_LDO_SUPPLY -DUSE_HAL_DRIVER -DSTM32H723xx -c -I../Core/Inc -I../Drivers/STM32H7xx_HAL_Driver/Inc -I../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy -I../Drivers/CMSIS/Device/ST/STM32H7xx/Include -I../Drivers/CMSIS/Include -O2 -ffunction-sections -fdata-sections -Wall -Wextra -fstack-usage -fcyclomatic-complexity -MMD -MP -MF"Core/Src/main.d" -MT"Core/Src/main.o" --specs=nano.specs -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb -o "Core/Src/main.o"
 if errorlevel 1 (
     popd
     echo [ERROR] Compilation of main.c failed!
@@ -62,6 +62,10 @@ echo [OK] Build succeeded: 0 Errors (Debug\ENCODER.elf, Debug\ENCODER.bin, Debug
 if /I "%~1"=="--flash" (
     echo [3/3] Flashing Debug\ENCODER.bin to STM32H723ZGT6 at 0x08000000 via ST-Link SWD...
     "%PROG_CLI%" -c port=SWD mode=UR reset=HWrst -w "%DEBUG_DIR%\ENCODER.bin" 0x08000000 -v -rst
+    if errorlevel 1 (
+        echo [RETRY] 4-wire SWD fallback ^(mode=NORMAL reset=SWrst^)...
+        "%PROG_CLI%" -c port=SWD mode=NORMAL reset=SWrst -w "%DEBUG_DIR%\ENCODER.bin" 0x08000000 -v -rst
+    )
     if errorlevel 1 (
         echo [ERROR] ST-Link flashing failed^^! Verify ST-Link USB and SWD connection.
         exit /b 2

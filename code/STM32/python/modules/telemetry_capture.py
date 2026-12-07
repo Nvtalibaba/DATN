@@ -1,13 +1,65 @@
 # v314
 """Bounded asynchronous logging of packets received by the serial decoder,
 with automatic file-count retention and resilient recovery for runtime telemetry in du_lieu/."""
+import binascii
 import json
+import math
 from pathlib import Path
 import queue
 import threading
 import time
+import weakref
 
 DEFAULT_MAX_TELEMETRY_FILES = 20
+DEFAULT_BATCH_LINES = 64
+DEFAULT_FLUSH_INTERVAL_S = 1.0
+_FLUSH_WAKE = object()
+_isfinite = math.isfinite
+_FAST_DICT_KEYS = frozenset(("t", "host_monotonic", "kind", "seq", "payload", "payload_hex", "dropped_before"))
+_FAST_KIND_STRS = frozenset(("STATUS", "DIAGNOSTIC", "ACK", "NACK", "PING", "APP_VERSION_REPLY", "MOVE", "PVT", "PVT_BATCH", "PVT_Q46"))
+
+
+def _try_fast_dict_jsonl(obj: dict):
+    """Fast-path JSONL formatter for standard binary packet dicts (0 json.dumps calls)."""
+    if not obj or len(obj) > 7:
+        return None
+    parts = []
+    p_app = parts.append
+    for k, v in obj.items():
+        if k not in _FAST_DICT_KEYS:
+            return None
+        tv = type(v)
+        if k == "kind":
+            if tv is int:
+                p_app(f'"kind": {v}')
+            elif tv is str and v in _FAST_KIND_STRS:
+                p_app(f'"kind": "{v}"')
+            else:
+                return None
+        elif k in ("seq", "dropped_before"):
+            if tv is not int:
+                return None
+            p_app(f'"{k}": {v}')
+        elif k in ("t", "host_monotonic"):
+            if tv is int:
+                p_app(f'"{k}": {v}')
+            elif tv is float and _isfinite(v):
+                p_app(f'"{k}": {v!r}')
+            else:
+                return None
+        elif k == "payload":
+            if isinstance(v, (bytes, bytearray, memoryview)):
+                p_app(f'"payload": "{v.hex()}"')
+            else:
+                return None
+        elif k == "payload_hex":
+            if tv is str and '"' not in v and "\\" not in v and "\n" not in v and "\r" not in v:
+                p_app(f'"payload_hex": "{v}"')
+            else:
+                return None
+        else:
+            return None
+    return "{" + ", ".join(parts) + "}\n"
 
 
 def _json_default(obj):
@@ -144,8 +196,9 @@ def read_capture_records(path):
 
 
 def replay_capture_status_stream(path):
-    """Đọc tệp .jsonl trong du_lieu/ theo luồng O(1) qua iter_capture_records, tự động lọc và giải mã
-    các bản ghi STATUS (kèm DIAGNOSTIC nếu có) thành dict cấu trúc sẵn sàng nạp lại lên
+    """Đọc tệp .jsonl trong du_lieu/ theo luồng an toàn (tự động bật giải mã hàng loạt
+    vector hóa parse_status_batch khi các bản ghi STATUS cùng cỡ và đúng thứ tự thời gian),
+    lọc và giải mã STATUS (kèm DIAGNOSTIC nếu có) thành dict cấu trúc sẵn sàng nạp lại lên
     3D/Đồ thị; an toàn với cả tệp rỗng, không tồn tại hoặc cắt dở giữa chừng."""
     from .protocol import (
         DIAGNOSTIC,
@@ -153,8 +206,9 @@ def replay_capture_status_stream(path):
         RX_DIAG_STRUCT,
         STATUS,
         STATUS_STRUCT,
+        _gnp,
         parse_rx_diagnostics,
-        parse_status,
+        parse_status_batch,
     )
 
     metadata = None
@@ -177,25 +231,209 @@ def replay_capture_status_stream(path):
     max_dropped_before = 0
     st_size = STATUS_STRUCT.size
     leg_size = LEGACY_STATUS_STRUCT.size
+    st_hex_len = st_size * 2
+    leg_hex_len = leg_size * 2
     st_unpack = STATUS_STRUCT.unpack_from
     leg_unpack = LEGACY_STATUS_STRUCT.unpack_from
     diag_size = RX_DIAG_STRUCT.size
     valid_kinds = frozenset((STATUS, "STATUS", DIAGNOSTIC, "DIAGNOSTIC"))
     status_kinds = frozenset((STATUS, "STATUS"))
     diag_kinds = frozenset((DIAGNOSTIC, "DIAGNOSTIC"))
-    status_entries = []
-    diag_entries = []
-    status_append = status_entries.append
-    diag_append = diag_entries.append
     fromhex = bytes.fromhex
     prev_host_key = -1.0
     prev_diag_key = -1.0
     need_sort = False
     diag_need_sort = False
     all_have_host_key = True
+    diag_entries = []
+    diag_append = diag_entries.append
+
+    file_path = Path(path)
+    fast_lane_done = False
+    try:
+        if file_path.is_file():
+            fsize = file_path.stat().st_size
+            if fsize == 0:
+                rows_iterable = ()
+                fast_lane_done = True
+            elif fsize <= 67108864:
+                raw_file = file_path.read_bytes()
+                # Ultra-fast C-bytes lane for standard Capture .jsonl files (0 per-STATUS json.loads & 0 per-line float() calls)
+                hex_b_chunks = []
+                hb_app = hex_b_chunks.append
+                other_b_lines = []
+                ob_app = other_b_lines.append
+                p_int = b'{"kind": 6, "seq": '
+                p_str = b'{"kind": "STATUS", "seq": '
+                suf_db0 = b', "dropped_before": 0}'
+                tag_ph = b'"payload_hex": "'
+                tag_hm = b'", "host_monotonic": '
+                prev_hm_b = b""
+                prev_dot = -2
+                prev_hm_f = -1.0
+                fast_ok = True
+                fast_sz = 0
+                for bln in raw_file.splitlines():
+                    if not bln:
+                        continue
+                    if bln.endswith(b"\r"):
+                        bln = bln[:-1]
+                        if not bln:
+                            continue
+                    if (bln.startswith(p_int) or bln.startswith(p_str)) and bln.endswith(suf_db0):
+                        i_ph = bln.find(tag_ph, 18)
+                        if i_ph > 0:
+                            i_end57 = i_ph + 16 + st_hex_len
+                            i_end56 = i_ph + 16 + leg_hex_len
+                            if bln[i_end57 : i_end57 + 21] == tag_hm:
+                                cur_sz = st_size
+                                i_end = i_end57
+                            elif bln[i_end56 : i_end56 + 21] == tag_hm:
+                                cur_sz = leg_size
+                                i_end = i_end56
+                            else:
+                                cur_sz = 0
+                                i_end = 0
+                            if cur_sz != 0 and (fast_sz == 0 or fast_sz == cur_sz):
+                                hm_b = bln[i_end + 21 : -22]
+                                dot = hm_b.find(b".")
+                                if dot == prev_dot and hm_b >= prev_hm_b and b"e" not in hm_b and b"E" not in hm_b and not hm_b.startswith(b"-"):
+                                    prev_hm_b = hm_b
+                                    fast_sz = cur_sz
+                                    hb_app(bln[i_ph + 16 : i_end])
+                                    continue
+                                try:
+                                    hm_f = float(hm_b)
+                                except ValueError:
+                                    fast_ok = False
+                                    break
+                                if _isfinite(hm_f) and hm_f >= prev_hm_f:
+                                    prev_hm_f = hm_f
+                                    prev_hm_b = hm_b
+                                    prev_dot = dot if (dot > 0 and b"e" not in hm_b and b"E" not in hm_b and not hm_b.startswith(b"-")) else -3
+                                    fast_sz = cur_sz
+                                    hb_app(bln[i_ph + 16 : i_end])
+                                    continue
+                                fast_ok = False
+                                break
+                        fast_ok = False
+                        break
+                    if b'"STATUS"' in bln or b'"kind": 6' in bln or b'"kind":6' in bln:
+                        fast_ok = False
+                        break
+                    ob_app(bln)
+
+                if fast_ok and hex_b_chunks and fast_sz in (st_size, leg_size):
+                    try:
+                        slab_fast = binascii.unhexlify(b"".join(hex_b_chunks))
+                    except (binascii.Error, ValueError):
+                        slab_fast = None
+                    if slab_fast is not None and len(slab_fast) == len(hex_b_chunks) * fast_sz:
+                        loads_fn = json.loads
+                        other_idx = 0
+                        for ob in other_b_lines:
+                            s_ob = ob.strip().decode("utf-8", errors="replace")
+                            if not s_ob:
+                                continue
+                            try:
+                                row = loads_fn(s_ob)
+                            except (json.JSONDecodeError, ValueError):
+                                continue
+                            if not isinstance(row, dict):
+                                continue
+                            if "metadata" in row and metadata is None:
+                                metadata = row["metadata"]
+                                continue
+                            if row.get("end") is True:
+                                end_summary = row
+                                continue
+                            cur_oi = other_idx
+                            other_idx += 1
+                            db = row.get("dropped_before")
+                            if isinstance(db, (int, float)) and not isinstance(db, bool):
+                                db_i = int(db)
+                                if db_i > max_dropped_before:
+                                    max_dropped_before = db_i
+                            if row.get("kind") in diag_kinds:
+                                ph = row.get("payload_hex") or row.get("payload")
+                                if isinstance(ph, str) and ph:
+                                    try:
+                                        raw_d = fromhex(ph)
+                                    except ValueError:
+                                        continue
+                                elif isinstance(ph, (bytes, bytearray, memoryview)):
+                                    raw_d = ph
+                                else:
+                                    continue
+                                if len(raw_d) == diag_size:
+                                    try:
+                                        diag = parse_rx_diagnostics(raw_d)
+                                    except ValueError:
+                                        continue
+                                    try:
+                                        seq_v = int(row.get("seq", 0) or 0)
+                                    except (ValueError, TypeError):
+                                        seq_v = 0
+                                    diag["seq"] = seq_v
+                                    hm_v = row.get("host_monotonic")
+                                    d_key = float(hm_v) if (isinstance(hm_v, (int, float)) and not isinstance(hm_v, bool) and _isfinite(float(hm_v))) else float("inf")
+                                    if d_key < prev_diag_key:
+                                        diag_need_sort = True
+                                    prev_diag_key = d_key
+                                    diag_append((d_key, cur_oi, seq_v, diag))
+                        if diag_need_sort and len(diag_entries) > 1:
+                            diag_entries.sort(key=lambda item: (item[0], item[1], item[2]))
+                        np = _gnp()
+                        arrs = parse_status_batch(slab_fast, as_arrays=True, record_size=fast_sz)
+                        up_np = arrs["uptime_ms"]
+                        uptime_ms = up_np.tolist()
+                        times_s = (((up_np.astype(np.uint64) - np.uint64(int(up_np[0]))) & np.uint64(0xFFFFFFFF)).astype(np.float64) * 0.001).tolist()
+                        ec = arrs["encoder"]
+                        cc = arrs["commanded"]
+                        encoder = list(zip(ec[:, 0].tolist(), ec[:, 1].tolist(), ec[:, 2].tolist(), ec[:, 3].tolist(), ec[:, 4].tolist(), ec[:, 5].tolist()))
+                        commanded = list(zip(cc[:, 0].tolist(), cc[:, 1].tolist(), cc[:, 2].tolist(), cc[:, 3].tolist(), cc[:, 4].tolist(), cc[:, 5].tolist()))
+                        faults = arrs["faults"].tolist()
+                        estop_tripped = arrs["estop_tripped"].tolist()
+                        flags = arrs["flags"].tolist()
+                        queued = arrs["queued"].tolist()
+                        brake_released = arrs["brake_released"].tolist()
+                        fwv_np = arrs["firmware_version"]
+                        alarm_bypassed = ((fwv_np >= 10) & arrs["alarm_bypassed"]).tolist()
+                        rx_overflow = arrs["rx_overflow"].tolist()
+                        firmware_version = fwv_np.tolist()
+                        rows_iterable = ()
+                        fast_lane_done = True
+
+                if not fast_lane_done:
+                    txt = raw_file.decode("utf-8", errors="replace")
+                    clean_lines = [s for s in (ln.strip() for ln in txt.splitlines()) if s]
+                    if clean_lines:
+                        try:
+                            parsed_all = json.loads("[" + ",".join(clean_lines) + "]")
+                            rows_iterable = parsed_all if all(isinstance(r, dict) for r in parsed_all) else None
+                        except (json.JSONDecodeError, ValueError):
+                            rows_iterable = None
+                    else:
+                        rows_iterable = ()
+            else:
+                rows_iterable = None
+        else:
+            rows_iterable = ()
+    except OSError:
+        rows_iterable = ()
+
+    if rows_iterable is None:
+        rows_iterable = iter_capture_records(path)
+
+    raw_status_items = []
+    raw_status_append = raw_status_items.append
+    hex_only_chunks = []
+    hex_chunk_append = hex_only_chunks.append
+    all_hex_str = True
+    uniform_st_size = 0  # 0 = unset, 57 or 56 = uniform, -1 = mixed
 
     idx = 0
-    for row in iter_capture_records(path):
+    for row in rows_iterable:
         if "metadata" in row and metadata is None:
             metadata = row["metadata"]
             continue
@@ -213,19 +451,10 @@ def replay_capture_status_stream(path):
         if kind not in valid_kinds:
             continue
         payload_hex = row.get("payload_hex") or row.get("payload")
-        if isinstance(payload_hex, (bytes, bytearray, memoryview)):
-            raw = payload_hex
-        elif isinstance(payload_hex, str) and payload_hex:
-            try:
-                raw = fromhex(payload_hex)
-            except (ValueError, TypeError):
-                continue
-        else:
-            continue
         hm = row.get("host_monotonic")
-        if isinstance(hm, (int, float)):
+        if isinstance(hm, (int, float)) and not isinstance(hm, bool):
             host_key = float(hm)
-            if host_key != host_key or host_key == float("inf") or host_key == float("-inf"):
+            if not _isfinite(host_key):
                 host_key = None
                 all_have_host_key = False
             else:
@@ -235,15 +464,135 @@ def replay_capture_status_stream(path):
         else:
             host_key = None
             all_have_host_key = False
-        try:
-            seq_val = int(row.get("seq", 0) or 0)
-        except (ValueError, TypeError):
-            seq_val = 0
+
         if kind in status_kinds:
-            rlen = len(raw)
             row_rpy = row.get("rpy")
             if row_rpy is not None:
                 has_rpy = True
+            if isinstance(payload_hex, str) and payload_hex:
+                hlen = len(payload_hex)
+                if hlen == st_hex_len:
+                    rlen = st_size
+                elif hlen == leg_hex_len:
+                    rlen = leg_size
+                else:
+                    try:
+                        raw_b = fromhex(payload_hex)
+                    except (ValueError, TypeError):
+                        continue
+                    rlen = len(raw_b)
+                    if rlen not in (st_size, leg_size):
+                        continue
+                    all_hex_str = False
+                    payload_hex = raw_b
+                if all_hex_str:
+                    hex_chunk_append(payload_hex)
+            elif isinstance(payload_hex, (bytes, bytearray, memoryview)):
+                rlen = len(payload_hex)
+                if rlen not in (st_size, leg_size):
+                    continue
+                all_hex_str = False
+            else:
+                continue
+
+            if uniform_st_size == 0:
+                uniform_st_size = rlen
+            elif uniform_st_size != rlen:
+                uniform_st_size = -1
+            raw_status_append((host_key, cur_idx, row, payload_hex, row_rpy))
+        elif kind in diag_kinds:
+            if isinstance(payload_hex, (bytes, bytearray, memoryview)):
+                raw = payload_hex
+            elif isinstance(payload_hex, str) and payload_hex:
+                try:
+                    raw = fromhex(payload_hex)
+                except (ValueError, TypeError):
+                    continue
+            else:
+                continue
+            if len(raw) != diag_size:
+                continue
+            try:
+                seq_val = int(row.get("seq", 0) or 0)
+            except (ValueError, TypeError):
+                seq_val = 0
+            try:
+                diag = parse_rx_diagnostics(raw)
+            except ValueError:
+                continue
+            diag["seq"] = seq_val
+            d_key = host_key if host_key is not None else float("inf")
+            if d_key < prev_diag_key:
+                diag_need_sort = True
+            prev_diag_key = d_key
+            diag_append((d_key, cur_idx, seq_val, diag))
+
+    if diag_need_sort and len(diag_entries) > 1:
+        diag_entries.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    used_fast_batch = False
+    if raw_status_items and not (need_sort and len(raw_status_items) > 1 and all_have_host_key) and uniform_st_size in (st_size, leg_size):
+        slab = None
+        if all_hex_str and len(hex_only_chunks) == len(raw_status_items):
+            try:
+                slab = bytearray.fromhex("".join(hex_only_chunks))
+            except ValueError:
+                slab = None
+        elif not all_hex_str:
+            slab = bytearray()
+            slab_ext = slab.extend
+            ok_slab = True
+            for _, _, _, ph, _ in raw_status_items:
+                if isinstance(ph, str):
+                    try:
+                        b = fromhex(ph)
+                    except ValueError:
+                        ok_slab = False
+                        break
+                    if len(b) != uniform_st_size:
+                        ok_slab = False
+                        break
+                    slab_ext(b)
+                else:
+                    slab_ext(ph)
+            if not ok_slab:
+                slab = None
+        if slab is not None and len(slab) == len(raw_status_items) * uniform_st_size:
+            np = _gnp()
+            arrs = parse_status_batch(slab, as_arrays=True, record_size=uniform_st_size)
+            if arrs and arrs.get("count") == len(raw_status_items):
+                up_np = arrs["uptime_ms"]
+                uptime_ms = up_np.tolist()
+                times_s = (((up_np.astype(np.uint64) - np.uint64(int(up_np[0]))) & np.uint64(0xFFFFFFFF)).astype(np.float64) * 0.001).tolist()
+                ec = arrs["encoder"]
+                cc = arrs["commanded"]
+                encoder = list(zip(ec[:, 0].tolist(), ec[:, 1].tolist(), ec[:, 2].tolist(), ec[:, 3].tolist(), ec[:, 4].tolist(), ec[:, 5].tolist()))
+                commanded = list(zip(cc[:, 0].tolist(), cc[:, 1].tolist(), cc[:, 2].tolist(), cc[:, 3].tolist(), cc[:, 4].tolist(), cc[:, 5].tolist()))
+                faults = arrs["faults"].tolist()
+                estop_tripped = arrs["estop_tripped"].tolist()
+                flags = arrs["flags"].tolist()
+                queued = arrs["queued"].tolist()
+                brake_released = arrs["brake_released"].tolist()
+                fwv_np = arrs["firmware_version"]
+                alarm_bypassed = ((fwv_np >= 10) & arrs["alarm_bypassed"]).tolist()
+                rx_overflow = arrs["rx_overflow"].tolist()
+                firmware_version = fwv_np.tolist()
+                if has_rpy:
+                    rpy_list = [it[4] for it in raw_status_items]
+                used_fast_batch = True
+
+    if not used_fast_batch and raw_status_items:
+        status_entries = []
+        status_append = status_entries.append
+        for host_key, cur_idx, row, ph, row_rpy in raw_status_items:
+            if isinstance(ph, str):
+                try:
+                    raw = fromhex(ph)
+                except (ValueError, TypeError):
+                    continue
+            else:
+                raw = ph
+            rlen = len(raw)
             if rlen == st_size:
                 u = st_unpack(raw, 0)
                 ver = int(u[16])
@@ -257,58 +606,41 @@ def replay_capture_status_stream(path):
                 st = (u[0], u[1], u[2], u[3:9], u[9:15], u[15] & 0xFF, bool((u[15] & 0x8000) or (u[1] & 1)), False, rx_ovf, 0, bool(u[2] & 0x40), row_rpy)
             else:
                 continue
-            status_append((host_key, cur_idx, seq_val, st))
-        elif kind in diag_kinds:
-            if len(raw) != diag_size:
-                continue
-            try:
-                diag = parse_rx_diagnostics(raw)
-            except ValueError:
-                continue
-            diag["seq"] = seq_val
-            d_key = host_key if host_key is not None else float("inf")
-            if d_key < prev_diag_key:
-                diag_need_sort = True
-            prev_diag_key = d_key
-            diag_append((d_key, cur_idx, seq_val, diag))
-
-    if need_sort and len(status_entries) > 1 and all_have_host_key:
-        status_entries.sort(key=lambda item: (item[0], item[1]))
-    if diag_need_sort and len(diag_entries) > 1:
-        diag_entries.sort(key=lambda item: (item[0], item[1], item[2]))
-
-    t0_ms = None
-    up_append = uptime_ms.append
-    ts_append = times_s.append
-    enc_append = encoder.append
-    cmd_append = commanded.append
-    flt_append = faults.append
-    est_append = estop_tripped.append
-    flg_append = flags.append
-    q_append = queued.append
-    brk_append = brake_released.append
-    byp_append = alarm_bypassed.append
-    rxo_append = rx_overflow.append
-    fwv_append = firmware_version.append
-    rpy_append = rpy_list.append
-    for _, _, _, st in status_entries:
-        up = st[0]
-        if t0_ms is None:
-            t0_ms = up
-        up_append(up)
-        ts_append(((up - t0_ms) & 0xFFFFFFFF) * 0.001)
-        flg_append(st[1])
-        flt_append(st[2])
-        enc_append(st[3])
-        cmd_append(st[4])
-        q_append(st[5])
-        brk_append(st[6])
-        byp_append(st[7])
-        rxo_append(st[8])
-        fwv_append(st[9])
-        est_append(st[10])
-        if has_rpy:
-            rpy_append(st[11])
+            status_append((host_key, cur_idx, st))
+        if need_sort and len(status_entries) > 1 and all_have_host_key:
+            status_entries.sort(key=lambda item: (item[0], item[1]))
+        t0_ms = None
+        up_append = uptime_ms.append
+        ts_append = times_s.append
+        enc_append = encoder.append
+        cmd_append = commanded.append
+        flt_append = faults.append
+        est_append = estop_tripped.append
+        flg_append = flags.append
+        q_append = queued.append
+        brk_append = brake_released.append
+        byp_append = alarm_bypassed.append
+        rxo_append = rx_overflow.append
+        fwv_append = firmware_version.append
+        rpy_append = rpy_list.append
+        for _, _, st in status_entries:
+            up = st[0]
+            if t0_ms is None:
+                t0_ms = up
+            up_append(up)
+            ts_append(((up - t0_ms) & 0xFFFFFFFF) * 0.001)
+            flg_append(st[1])
+            flt_append(st[2])
+            enc_append(st[3])
+            cmd_append(st[4])
+            q_append(st[5])
+            brk_append(st[6])
+            byp_append(st[7])
+            rxo_append(st[8])
+            fwv_append(st[9])
+            est_append(st[10])
+            if has_rpy:
+                rpy_append(st[11])
 
     if diag_Entries := diag_entries:
         diagnostics = [item[3] for item in diag_Entries]
@@ -369,9 +701,18 @@ def replay_capture_status_stream(path):
 
 
 class Capture:
-    def __init__(self, path, metadata=None, max_files=DEFAULT_MAX_TELEMETRY_FILES):
+    def __init__(
+        self,
+        path,
+        metadata=None,
+        max_files=DEFAULT_MAX_TELEMETRY_FILES,
+        batch_size=DEFAULT_BATCH_LINES,
+        flush_interval_s=DEFAULT_FLUSH_INTERVAL_S,
+    ):
         self.path = Path(path)
         self.max_files = max(1, int(max_files))
+        self.batch_size = max(1, int(batch_size))
+        self.flush_interval_s = max(0.01, float(flush_interval_s))
         self.queue = queue.Queue(maxsize=4096)
         self._q_put_nowait = self.queue.put_nowait
         self._q_get = self.queue.get
@@ -379,6 +720,7 @@ class Capture:
         self._monotonic = time.monotonic
         self.dropped = 0
         self.write_errors = 0
+        self.flush_batches = 0
         self.error = None
         self._write_disabled = False
         self._closed = False
@@ -388,6 +730,7 @@ class Capture:
         self._seq_lock = threading.Lock()
         self._enqueued_seq = 0
         self._flushed_seq = 0
+        self._flush_req_seq = 0
         self.stream = None
         self.worker = None
         try:
@@ -396,7 +739,11 @@ class Capture:
             self._flush_unlocked(json.dumps({'metadata': metadata}, ensure_ascii=False, default=_json_default) + '\n')
             self._safe_prune(self.max_files, exclude=self.path)
             if not self._write_disabled:
-                self.worker = threading.Thread(target=self._write, daemon=True)
+                self.worker = threading.Thread(
+                    target=Capture._write_weak,
+                    args=(weakref.ref(self), self.queue, self.batch_size, self.flush_interval_s, self._monotonic),
+                    daemon=True,
+                )
                 self.worker.start()
         except (OSError, ValueError) as exc:
             self._disable_unlocked(exc)
@@ -427,6 +774,16 @@ class Capture:
         except Exception:
             pass
         return False
+
+    def stop(self):
+        return self.close()
+
+    def __del__(self):
+        try:
+            if not getattr(self, "_closed", True):
+                self.close()
+        except Exception:
+            pass
 
     def _disable_unlocked(self, exc, lost=0):
         """Lỗi I/O (quyền, đĩa đầy, tệp bị khóa): đếm lỗi, đóng tệp êm và chuyển chế độ bỏ qua ghi."""
@@ -490,6 +847,14 @@ class Capture:
         with self._io_lock:
             ok = True
             if self.worker is not None and self.worker.is_alive():
+                if target_seq > self._flushed_seq:
+                    if target_seq > self._flush_req_seq:
+                        self._flush_req_seq = target_seq
+                    if self.queue.qsize() == 0:
+                        try:
+                            self._q_put_nowait(_FLUSH_WAKE)
+                        except queue.Full:
+                            pass
                 ok = bool(self._flush_cond.wait_for(
                     lambda: (self._flushed_seq >= target_seq) or self._write_disabled or self._closed,
                     timeout=max(0.01, float(timeout)),
@@ -541,6 +906,12 @@ class Capture:
                     mv.release()
             with self._seq_lock:
                 dropped_snap = self.dropped
+            if (
+                (type(kind) is int or (type(kind) is str and kind in _FAST_KIND_STRS))
+                and type(seq) is int
+                and (type(received) is int or (type(received) is float and _isfinite(received)))
+            ):
+                return self._enqueue_entry((kind, seq, p_hex, received, dropped_snap))
             entry = {
                 "kind": kind,
                 "seq": seq,
@@ -557,33 +928,124 @@ class Capture:
             return False
 
     def _write(self):
+        Capture._write_weak(weakref.ref(self), self.queue, self.batch_size, self.flush_interval_s, self._monotonic)
+
+    @staticmethod
+    def _write_weak(self_ref, q, batch_limit, flush_iv, mono):
+        cap = None
         try:
             dumps = json.dumps
-            q_get = self._q_get
-            q_get_nowait = self._q_get_nowait
-            while True:
-                raw_item = q_get()
-                if raw_item is None:
-                    break
-                if isinstance(raw_item, tuple) and len(raw_item) == 2 and isinstance(raw_item[0], int):
-                    max_seq, item = raw_item
-                else:
-                    max_seq, item = self._flushed_seq + 1, raw_item
-                if self._write_disabled:
-                    self._add_dropped(1)
-                    with self._io_lock:
-                        if max_seq > self._flushed_seq:
-                            self._flushed_seq = max_seq
-                        self._flush_cond.notify_all()
-                    continue
+            q_get = q.get
+            q_get_nowait = q.get_nowait
+            pending_lines = []
+            pending_append = pending_lines.append
+            pending_max_seq = 0
+            last_flush_mono = mono()
+
+            def _serialize_line(obj):
+                tobj = type(obj)
+                if tobj is tuple and len(obj) == 5:
+                    k0 = obj[0]
+                    k_json = f'"{k0}"' if type(k0) is str else f"{k0}"
+                    return f'{{"kind": {k_json}, "seq": {obj[1]}, "payload_hex": "{obj[2]}", "host_monotonic": {obj[3]!r}, "dropped_before": {obj[4]}}}\n'
+                if tobj is dict:
+                    fast_ln = _try_fast_dict_jsonl(obj)
+                    if fast_ln is not None:
+                        return fast_ln
                 try:
-                    lines = [dumps(item, ensure_ascii=False, default=_json_default) + '\n']
+                    return dumps(obj, ensure_ascii=False, default=_json_default) + '\n'
                 except (TypeError, ValueError):
-                    lines = [dumps(str(item), ensure_ascii=False, default=_json_default) + '\n']
-                lines_append = lines.append
-                # Gom batch tối đa 64 gói mỗi lần ghi để giảm syscall I/O khi streaming tốc độ cao
+                    return dumps(str(obj), ensure_ascii=False, default=_json_default) + '\n'
+
+            def _commit_pending(c):
+                nonlocal last_flush_mono
+                n_lines = len(pending_lines)
+                if c is None:
+                    pending_lines.clear()
+                    last_flush_mono = mono()
+                    return
+                if n_lines == 0:
+                    with c._io_lock:
+                        if pending_max_seq > c._flushed_seq:
+                            c._flushed_seq = pending_max_seq
+                        c._flush_cond.notify_all()
+                    last_flush_mono = mono()
+                    return
+                payload_str = ''.join(pending_lines)
+                pending_lines.clear()
+                with c._io_lock:
+                    stream = c.stream
+                    disabled = c._write_disabled
+                if not disabled and stream is not None:
+                    write_exc = None
+                    try:
+                        with c._write_op_lock:
+                            stream.write(payload_str)
+                            stream.flush()
+                    except (OSError, ValueError) as exc:
+                        write_exc = exc
+                    with c._io_lock:
+                        if write_exc is not None:
+                            c._disable_unlocked(write_exc, n_lines)
+                        else:
+                            c.flush_batches += 1
+                        if pending_max_seq > c._flushed_seq:
+                            c._flushed_seq = pending_max_seq
+                        c._flush_cond.notify_all()
+                else:
+                    c._add_dropped(n_lines)
+                    with c._io_lock:
+                        if pending_max_seq > c._flushed_seq:
+                            c._flushed_seq = pending_max_seq
+                        c._flush_cond.notify_all()
+                last_flush_mono = mono()
+
+            def _ingest_item(c, raw_obj):
+                nonlocal pending_max_seq
+                if isinstance(raw_obj, tuple) and len(raw_obj) == 2 and isinstance(raw_obj[0], int):
+                    seq_i, item_i = raw_obj
+                    if seq_i > pending_max_seq:
+                        pending_max_seq = seq_i
+                else:
+                    item_i = raw_obj
+                    flushed_cur = c._flushed_seq if c is not None else 0
+                    pending_max_seq = max(pending_max_seq, flushed_cur) + 1
+                if c is None:
+                    return
+                if c._write_disabled:
+                    c._add_dropped(1)
+                    return
+                pending_append(_serialize_line(item_i))
+
+            while True:
+                cap = None
+                if not pending_lines:
+                    raw_item = q_get()
+                else:
+                    rem_wait = (last_flush_mono + flush_iv) - mono()
+                    if rem_wait <= 0.0:
+                        cap = self_ref()
+                        _commit_pending(cap)
+                        cap = None
+                        continue
+                    try:
+                        raw_item = q_get(timeout=rem_wait)
+                    except queue.Empty:
+                        cap = self_ref()
+                        _commit_pending(cap)
+                        cap = None
+                        continue
+                cap = self_ref()
+                if raw_item is None or cap is None:
+                    _commit_pending(cap)
+                    break
+                force_flush = (raw_item is _FLUSH_WAKE)
+                if not force_flush:
+                    if not pending_lines:
+                        last_flush_mono = mono()
+                    _ingest_item(cap, raw_item)
                 stop_sentinel = False
-                for _ in range(63):
+                while len(pending_lines) < batch_limit:
                     try:
                         nxt_raw = q_get_nowait()
                     except queue.Empty:
@@ -591,73 +1053,62 @@ class Capture:
                     if nxt_raw is None:
                         stop_sentinel = True
                         break
-                    if isinstance(nxt_raw, tuple) and len(nxt_raw) == 2 and isinstance(nxt_raw[0], int):
-                        nxt_seq, nxt = nxt_raw
-                        if nxt_seq > max_seq:
-                            max_seq = nxt_seq
-                    else:
-                        nxt = nxt_raw
-                        max_seq += 1
-                    if self._write_disabled:
-                        self._add_dropped(1)
+                    if nxt_raw is _FLUSH_WAKE:
+                        force_flush = True
                         continue
-                    try:
-                        lines_append(dumps(nxt, ensure_ascii=False, default=_json_default) + '\n')
-                    except (TypeError, ValueError):
-                        lines_append(dumps(str(nxt), ensure_ascii=False, default=_json_default) + '\n')
-                payload_str = ''.join(lines) if lines else None
-                with self._io_lock:
-                    stream = self.stream
-                    disabled = self._write_disabled
-                if payload_str and not disabled and stream is not None:
-                    write_exc = None
-                    try:
-                        with self._write_op_lock:
-                            stream.write(payload_str)
-                            stream.flush()
-                    except (OSError, ValueError) as exc:
-                        write_exc = exc
-                    with self._io_lock:
-                        if write_exc is not None:
-                            self._disable_unlocked(write_exc, len(lines))
-                        if max_seq > self._flushed_seq:
-                            self._flushed_seq = max_seq
-                        self._flush_cond.notify_all()
-                else:
-                    if lines:
-                        self._add_dropped(len(lines))
-                    with self._io_lock:
-                        if max_seq > self._flushed_seq:
-                            self._flushed_seq = max_seq
-                        self._flush_cond.notify_all()
+                    if not pending_lines:
+                        last_flush_mono = mono()
+                    _ingest_item(cap, nxt_raw)
+                req_seq = cap._flush_req_seq
+                if (
+                    stop_sentinel
+                    or force_flush
+                    or len(pending_lines) >= batch_limit
+                    or (req_seq > cap._flushed_seq and pending_max_seq >= req_seq)
+                    or (pending_lines and (mono() - last_flush_mono) >= flush_iv)
+                ):
+                    _commit_pending(cap)
+                elif cap._write_disabled and pending_max_seq > cap._flushed_seq:
+                    _commit_pending(cap)
                 if stop_sentinel:
                     break
-            with self._io_lock:
-                if not self._write_disabled:
-                    with self._seq_lock:
-                        dropped_final = self.dropped
-                    self._flush_unlocked(
-                        dumps(dict(end=True, dropped=dropped_final, write_errors=self.write_errors, host_monotonic=self._monotonic()), default=_json_default) + '\n'
-                    )
-                self._flush_cond.notify_all()
+                cap = None
+            if cap is None:
+                cap = self_ref()
+            if cap is not None:
+                with cap._io_lock:
+                    if not cap._write_disabled:
+                        with cap._seq_lock:
+                            dropped_final = cap.dropped
+                        cap._flush_unlocked(
+                            dumps(dict(end=True, dropped=dropped_final, write_errors=cap.write_errors, host_monotonic=cap._monotonic()), default=_json_default) + '\n'
+                        )
+                    cap._flush_cond.notify_all()
         except (OSError, ValueError) as exc:
-            with self._io_lock:
-                self._disable_unlocked(exc)
-                self._flush_cond.notify_all()
+            cap = self_ref()
+            if cap is not None:
+                with cap._io_lock:
+                    cap._disable_unlocked(exc)
+                    cap._flush_cond.notify_all()
         except Exception as exc:
-            with self._io_lock:
-                self.error = str(exc)
-                self._flush_cond.notify_all()
+            cap = self_ref()
+            if cap is not None:
+                with cap._io_lock:
+                    cap.error = str(exc)
+                    cap._flush_cond.notify_all()
         finally:
-            with self._io_lock:
-                if self.stream is not None:
-                    try:
-                        self.stream.close()
-                    except (OSError, ValueError) as exc:
-                        self.write_errors += 1
-                        self.error = str(exc)
-                        self._write_disabled = True
-                self._flush_cond.notify_all()
+            cap = self_ref()
+            if cap is not None:
+                with cap._io_lock:
+                    if cap.stream is not None:
+                        try:
+                            cap.stream.close()
+                        except (OSError, ValueError) as exc:
+                            cap.write_errors += 1
+                            cap.error = str(exc)
+                            cap._write_disabled = True
+                    cap._flush_cond.notify_all()
+            cap = None
 
     @property
     def has_io_error(self):

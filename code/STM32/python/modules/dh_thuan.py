@@ -2,39 +2,69 @@
 """Forward kinematics, analytical batch Jacobian, Velocity Ellipsoid Axes & Decoupli..."""
 import math
 import struct
-import numpy as np
+class _LazyNumpy:
+    def __getattr__(self, item):
+        import numpy as _np
+        globals()['np'] = _np
+        return getattr(_np, item)
+
+
+np = _LazyNumpy()
 from .thong_so_robot import A_MM, D_MM, ALPHA_DO
 A = A_MM
-ALPHA = np.radians(ALPHA_DO)
 D = D_MM
 _CA = tuple((0.0 if a % 360.0 in (90.0, 270.0) else 1.0 if a % 360.0 == 0.0 else -1.0 if a % 360.0 == 180.0 else math.cos(math.radians(a)) for a in ALPHA_DO))
 _SA = tuple((0.0 if a % 360.0 in (0.0, 180.0) else 1.0 if a % 360.0 == 90.0 else -1.0 if a % 360.0 == 270.0 else math.sin(math.radians(a)) for a in ALPHA_DO))
 _A = tuple(A_MM)
 _D = tuple(D_MM)
 _DH_STEP_PARAMS = tuple(zip(_CA, _SA, _A, _D))
-_CA_ARR = np.array(_CA, dtype=np.float64)
-_SA_ARR = np.array(_SA, dtype=np.float64)
-_A_ARR = np.array(_A, dtype=np.float64)
-_D_ARR = np.array(_D, dtype=np.float64)
-_CA_ARR.setflags(write=False)
-_SA_ARR.setflags(write=False)
-_A_ARR.setflags(write=False)
-_D_ARR.setflags(write=False)
 _A1_VAL, _A2_VAL = (_A[0], _A[1])
 _D1_VAL, _D4_VAL, _D6_VAL = (_D[0], _D[3], _D[5])
-_EYE4 = np.eye(4, dtype=np.float64)
-_EYE4.setflags(write=False)
+_A1_M, _A2_M = (_A[0] * 1e-03, _A[1] * 1e-03)
+_D1_M, _D4_M, _D6_M = (_D[0] * 1e-03, _D[3] * 1e-03, _D[5] * 1e-03)
 _PACK16_INTO = struct.Struct('=16d').pack_into
 _EYE4_BYTES = struct.Struct('=16d').pack(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
-_Z0_UNIT = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-_P0_ZERO = np.array([0.0, 0.0, 0.0], dtype=np.float64)
-_Z0_UNIT.setflags(write=False)
-_P0_ZERO.setflags(write=False)
 _IS_STD_SPHERICAL_WRIST = tuple(ALPHA_DO) == (90.0, 0.0, 90.0, -90.0, 90.0, 0.0) and _A[2:] == (0.0, 0.0, 0.0, 0.0) and (_D[1] == 0.0) and (_D[2] == 0.0) and (_D[4] == 0.0)
+_LAZY_DH_CACHE = {}
 
-def fk_all(q, _cos=math.cos, _sin=math.sin, _pack_into=_PACK16_INTO, _frombuf=np.frombuffer, _f64=np.float64, _params=_DH_STEP_PARAMS, _eye4_b=_EYE4_BYTES):
+
+def _get_lazy_dh_const(name):
+    if name not in _LAZY_DH_CACHE:
+        alpha = np.radians(ALPHA_DO)
+        alpha.setflags(write=False)
+        ca_arr = np.array(_CA, dtype=np.float64)
+        sa_arr = np.array(_SA, dtype=np.float64)
+        a_arr = np.array(_A, dtype=np.float64)
+        d_arr = np.array(_D, dtype=np.float64)
+        eye4 = np.eye(4, dtype=np.float64)
+        z0 = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        p0 = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+        for arr in (ca_arr, sa_arr, a_arr, d_arr, eye4, z0, p0):
+            arr.setflags(write=False)
+        _LAZY_DH_CACHE.update({
+            'ALPHA': alpha,
+            '_CA_ARR': ca_arr,
+            '_SA_ARR': sa_arr,
+            '_A_ARR': a_arr,
+            '_D_ARR': d_arr,
+            '_EYE4': eye4,
+            '_Z0_UNIT': z0,
+            '_P0_ZERO': p0,
+        })
+    return _LAZY_DH_CACHE[name]
+
+
+def __getattr__(name):
+    if name in ('ALPHA', '_CA_ARR', '_SA_ARR', '_A_ARR', '_D_ARR', '_EYE4', '_Z0_UNIT', '_P0_ZERO'):
+        val = _get_lazy_dh_const(name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+def fk_all(q, _cos=math.cos, _sin=math.sin, _pack_into=_PACK16_INTO, _params=_DH_STEP_PARAMS, _eye4_b=_EYE4_BYTES):
     """q[6] rad -> 7 khung T_0^0 .. T_0^6 (mảng (7, 4, 4), mm)."""
-    q0, q1, q2, q3, q4, q5 = q.tolist() if isinstance(q, np.ndarray) and q.shape == (6,) else (float(q[0]), float(q[1]), float(q[2]), float(q[3]), float(q[4]), float(q[5]))
+    _frombuf, _f64 = np.frombuffer, np.float64
+    q0, q1, q2, q3, q4, q5 = q.tolist() if hasattr(q, 'shape') and q.shape == (6,) and hasattr(q, 'tolist') else (float(q[0]), float(q[1]), float(q[2]), float(q[3]), float(q[4]), float(q[5]))
     buf = bytearray(896)
     buf[:128] = _eye4_b
     r00, r01, r02, p0 = (1.0, 0.0, 0.0, 0.0)
@@ -69,8 +99,9 @@ def fk_all(q, _cos=math.cos, _sin=math.sin, _pack_into=_PACK16_INTO, _frombuf=np
         r20, r21, r22, p2 = (n20, n21, n22, np2)
     return _frombuf(buf, dtype=_f64).reshape((7, 4, 4))
 
-def create_kinematics_workspace(N, with_jacobian=True, _empty=np.empty, _zeros=np.zeros, _f64=np.float64):
+def create_kinematics_workspace(N, with_jacobian=True):
     """Tạo bộ đệm Workspace tĩnh tái sử dụng cho chuỗi N tư thế kinematics (Round 26)."""
+    _empty, _zeros, _f64 = np.empty, np.zeros, np.float64
     ws = {'N': N, 'c1': _empty(N, dtype=_f64), 's1': _empty(N, dtype=_f64), 'c2': _empty(N, dtype=_f64), 's2': _empty(N, dtype=_f64), 'q23': _empty(N, dtype=_f64), 'c23': _empty(N, dtype=_f64), 's23': _empty(N, dtype=_f64), 'c4': _empty(N, dtype=_f64), 's4': _empty(N, dtype=_f64), 'c5': _empty(N, dtype=_f64), 's5': _empty(N, dtype=_f64), 'w': _empty(N, dtype=_f64), 'h_mid': _empty(N, dtype=_f64), 's_lat': _empty(N, dtype=_f64)}
     if with_jacobian:
         ws['T_curr'] = _zeros((N, 4, 4), dtype=_f64)
@@ -85,16 +116,49 @@ def create_kinematics_workspace(N, with_jacobian=True, _empty=np.empty, _zeros=n
         ws['s'] = _empty(N, dtype=_f64)
     return ws
 
-def fk_batch(Q_rad, return_full=False, out=None, workspace=None, _asarray=np.asarray, _f64=np.float64, _cos=np.cos, _sin=np.sin, _empty=np.empty, _zeros=np.zeros, _add=np.add, _multiply=np.multiply, _matmul=np.matmul):
-    """Tính toán động học thuận TCP đồng thời cho cả chuỗi N điểm góc khớp (Round 18 / R..."""
+def _as_q_rad_2d(Q_rad):
+    """Chuẩn hóa đầu vào góc khớp thành mảng 2D float64 (N, 6); chặn sai shape như (N, 7)."""
+    _asarray, _f64 = np.asarray, np.float64
     Q_arr = Q_rad if isinstance(Q_rad, np.ndarray) and Q_rad.dtype == _f64 else _asarray(Q_rad, dtype=_f64)
     if Q_arr.ndim == 1:
-        Q_arr = Q_arr[None, :]
+        if Q_arr.shape[0] != 6:
+            raise ValueError(f'Mảng 1D góc khớp phải có đúng 6 phần tử, nhận {Q_arr.shape}')
+        return Q_arr[None, :]
+    if Q_arr.ndim != 2 or Q_arr.shape[1] != 6:
+        hint = ' (cắt bỏ cột thời gian bằng pts[:, 1:7])' if Q_arr.ndim == 2 and Q_arr.shape[1] == 7 else ''
+        raise ValueError(f'Mảng góc khớp phải có shape (N, 6), nhận {Q_arr.shape}{hint}')
+    return Q_arr
+
+
+def _resolve_out(out, N, tail_shape, fill_zero=False):
+    """Kiểm tra bộ đệm out và trả view zero-copy đúng shape (N, *tail_shape)."""
+    if out is None:
+        return (np.zeros if fill_zero else np.empty)((N,) + tail_shape, dtype=np.float64)
+    if not hasattr(out, 'shape') or out.ndim != 1 + len(tail_shape) or out.shape[1:] != tail_shape or out.shape[0] < N:
+        raise ValueError(f'out phải có shape (>={N}, {", ".join(map(str, tail_shape))}), nhận {getattr(out, "shape", type(out))}')
+    target = out[:N]
+    if fill_zero:
+        target[...] = 0.0
+    return target
+
+
+def fk_batch(Q_rad, return_full=False, out=None, workspace=None, all_links=False):
+    """Tính toán động học thuận TCP đồng thời cho cả chuỗi N điểm góc khớp (Round 18 / Round 26).
+
+    Mặc định ``return_full=False`` trả ``(N, 3)`` tọa độ TCP (mm); ``return_full=True`` trả ``(N, 4, 4)`` T_0^6;
+    ``all_links=True`` trả ``(N, 7, 4, 4)`` toàn bộ chuỗi biến đổi thuần nhất ``T_0^0 .. T_0^6``.
+    """
+    _cos, _sin = np.cos, np.sin
+    _zeros = np.zeros
+    _add, _multiply, _matmul = np.add, np.multiply, np.matmul
+    Q_arr = _as_q_rad_2d(Q_rad)
+    if all_links:
+        return fk_all_joints_batch(Q_arr, out=out, return_transforms=True)
     N = len(Q_arr)
     a1, a2 = (_A1_VAL, _A2_VAL)
     d1, d4, d6 = (_D1_VAL, _D4_VAL, _D6_VAL)
     if not return_full:
-        p = out if out is not None else _empty((N, 3), dtype=_f64)
+        p = _resolve_out(out, N, (3,))
         if workspace is not None and workspace.get('N', 0) >= N:
             ws = workspace
             c1 = _cos(Q_arr[:, 0], out=ws['c1'][:N])
@@ -140,7 +204,7 @@ def fk_batch(Q_rad, return_full=False, out=None, workspace=None, _asarray=np.asa
         p[:, 1] = s1 * w_d6_h - c1 * d6_s_lat
         p[:, 2] = d1 + a2 * s2 - d4 * c23 + d6 * (s23 * s5_c4 - c23 * c5)
         return p
-    T = out if out is not None else _empty((N, 4, 4), dtype=_f64)
+    T = _resolve_out(out, N, (4, 4))
     T[:, 3, :3] = 0.0
     T[:, 3, 3] = 1.0
     if _IS_STD_SPHERICAL_WRIST:
@@ -225,8 +289,38 @@ def fk_batch(Q_rad, return_full=False, out=None, workspace=None, _asarray=np.asa
             T[:] = _matmul(T, Ai)
     return T
 
-def _jacobian_spherical_wrist_closed(Q_arr, J, _cos=np.cos, _sin=np.sin, _zeros_like=np.zeros_like, _ones_like=np.ones_like, _full_like=np.full_like, _empty=np.empty, _f64=np.float64, _subtract=np.subtract, _ascontig=np.ascontiguousarray):
+
+def fk_tcp_batch(q_rad_arr, out=None, return_full=False, return_rot=False, workspace=None):
+    """Động học thuận TCP vector hóa C-broadcast (0 vòng lặp qua N điểm, sai số < 1e-15 m).
+
+    - Mặc định ``return_full=False, return_rot=False``: trả ``(N, 3)`` tọa độ TCP ``[X, Y, Z]`` (mm),
+      hỗ trợ điền zero-copy vào ``out[:N]`` (luôn trả về đúng shape ``(N, 3)``).
+    - ``return_full=True``: trả ``(N, 4, 4)`` ma trận biến đổi thuần nhất ``T_0^6`` (hoặc ``out[:N]``).
+    - ``return_rot=True``: trả cặp ``(R_N33, P_N3)`` với ma trận xoay ``SO(3)`` và vị trí TCP (hỗ trợ ``out=(out_R, out_P)``).
+    """
+    Q_arr = _as_q_rad_2d(q_rad_arr)
+    if return_rot:
+        N = len(Q_arr)
+        T = fk_batch(Q_arr, return_full=True, workspace=workspace)
+        if out is not None:
+            if not isinstance(out, (tuple, list)) or len(out) != 2:
+                raise ValueError('out khi return_rot=True phải là tuple (out_R, out_P)')
+            R_out = _resolve_out(out[0], N, (3, 3)) if out[0] is not None else T[:, :3, :3]
+            P_out = _resolve_out(out[1], N, (3,)) if out[1] is not None else T[:, :3, 3]
+            if out[0] is not None:
+                R_out[:] = T[:, :3, :3]
+            if out[1] is not None:
+                P_out[:] = T[:, :3, 3]
+            return (R_out, P_out)
+        return (T[:, :3, :3], T[:, :3, 3])
+    return fk_batch(Q_arr, return_full=return_full, out=out, workspace=workspace)
+
+
+def _jacobian_spherical_wrist_closed(Q_arr, J):
     """Jacobian hình học đóng cho cổ tay cầu chuẩn alpha=(90,0,90,-90,90,0): không matmul (N,4,4)."""
+    _cos, _sin = np.cos, np.sin
+    _zeros_like, _ones_like, _full_like = np.zeros_like, np.ones_like, np.full_like
+    _empty, _f64, _subtract, _ascontig = np.empty, np.float64, np.subtract, np.ascontiguousarray
     a1, a2 = _A1_VAL, _A2_VAL
     d1, d4, d6 = _D1_VAL, _D4_VAL, _D6_VAL
     c1 = _cos(Q_arr[:, 0]); s1 = _sin(Q_arr[:, 0])
@@ -273,13 +367,14 @@ def _jacobian_spherical_wrist_closed(Q_arr, J, _cos=np.cos, _sin=np.sin, _zeros_
 
 def jacobian_batch(Q_rad, out=None, workspace=None):
     """Tính toán ma trận Jacobian hình học 6x6 J(q) cho chuỗi N tư thế đồng thời (Round..."""
-    Q_arr = Q_rad if isinstance(Q_rad, np.ndarray) and Q_rad.dtype == np.float64 else np.asarray(Q_rad, dtype=np.float64)
-    if Q_arr.ndim == 1:
-        Q_arr = Q_arr[None, :]
+    Q_arr = _as_q_rad_2d(Q_rad)
     N = len(Q_arr)
+    out_tgt = _resolve_out(out, N, (6, 6)) if out is not None else None
     if workspace is None and _IS_STD_SPHERICAL_WRIST:
-        return _jacobian_spherical_wrist_closed(Q_arr, out)
-    J = out if out is not None else np.zeros((N, 6, 6), dtype=np.float64)
+        return _jacobian_spherical_wrist_closed(Q_arr, out_tgt)
+    J = out_tgt if out_tgt is not None else np.zeros((N, 6, 6), dtype=np.float64)
+    if out_tgt is not None:
+        J[...] = 0.0
     has_ws = workspace is not None and workspace.get('N', 0) >= N and ('z' in workspace)
     if has_ws:
         T_curr = workspace['T_curr'][:N]
@@ -344,8 +439,10 @@ def jacobian_batch(Q_rad, out=None, workspace=None):
     T_curr[:, 1, 1] = 1.0
     T_curr[:, 2, 2] = 1.0
     T_curr[:, 3, 3] = 1.0
-    z_list = [np.tile(_Z0_UNIT, (N, 1))]
-    p_list = [np.tile(_P0_ZERO, (N, 1))]
+    _z0 = np.zeros((N, 3), dtype=np.float64)
+    _z0[:, 2] = 1.0
+    z_list = [_z0]
+    p_list = [np.zeros((N, 3), dtype=np.float64)]
     Ai = np.zeros((N, 4, 4), dtype=np.float64)
     Ai[:, 3, 3] = 1.0
     for i in range(6):
@@ -387,10 +484,11 @@ def jacobian_batch(Q_rad, out=None, workspace=None):
         J[:, 5, i] = zi[:, 2]
     return J
 
-def fk_batch_soa(q1, q2, q3, q4, q5, q6, out=None, _empty=np.empty, _f64=np.float64, _cos=np.cos, _sin=np.sin):
+def fk_batch_soa(q1, q2, q3, q4, q5, q6, out=None):
     """Struct-of-Arrays (SoA) layout Forward Kinematics TCP (Round 20)."""
+    _cos, _sin = np.cos, np.sin
     N = len(q1)
-    p = out if out is not None else _empty((N, 3), dtype=_f64)
+    p = _resolve_out(out, N, (3,))
     a1, a2 = (_A1_VAL, _A2_VAL)
     d1, d4, d6 = (_D1_VAL, _D4_VAL, _D6_VAL)
     c1 = _cos(q1)
@@ -415,8 +513,10 @@ def fk_batch_soa(q1, q2, q3, q4, q5, q6, out=None, _empty=np.empty, _f64=np.floa
     p[:, 2] = d1 + a2 * s2 - d4 * c23 + d6 * (s23 * s5_c4 - c23 * c5)
     return p
 
-def rotmat_to_quat_batch(R_batch, _asarray=np.asarray, _f64=np.float64, _empty=np.empty, _isfinite=np.isfinite, _where=np.where, _any=np.any, _sqrt=np.sqrt, _maximum=np.maximum):
+def rotmat_to_quat_batch(R_batch):
     """(N, 3, 3) ma trận quay -> (N, 4) Quaternion đơn vị [w, x, y, z] chuẩn hóa (Round..."""
+    _asarray, _f64, _empty = np.asarray, np.float64, np.empty
+    _isfinite, _where, _any, _sqrt, _maximum = np.isfinite, np.where, np.any, np.sqrt, np.maximum
     R = R_batch if isinstance(R_batch, np.ndarray) and R_batch.dtype == _f64 else _asarray(R_batch, dtype=_f64)
     if R.ndim == 2:
         R = R[None, :, :]
@@ -466,8 +566,10 @@ def rotmat_to_quat_batch(R_batch, _asarray=np.asarray, _f64=np.float64, _empty=n
     quats /= norms
     return quats
 
-def quat_to_rotmat_batch(quats, _asarray=np.asarray, _f64=np.float64, _empty=np.empty, _isfinite=np.isfinite, _where=np.where, _any=np.any):
+def quat_to_rotmat_batch(quats):
     """(N, 4) Quaternion [w, x, y, z] -> (N, 3, 3) ma trận quay trực giao SO(3) (Round 21)."""
+    _asarray, _f64, _empty = np.asarray, np.float64, np.empty
+    _isfinite, _where, _any = np.isfinite, np.where, np.any
     Q = quats if isinstance(quats, np.ndarray) and quats.dtype == _f64 else _asarray(quats, dtype=_f64)
     if Q.ndim == 1:
         Q = Q[None, :]
@@ -584,13 +686,15 @@ def slerp_batch(q0, q1, t_fraction):
     Q_res /= n_res
     return Q_res
 
-def yoshikawa_manipulability_batch(Q_rad, J_batch=None, out=None, _asarray=np.asarray, _f64=np.float64, _empty=np.empty, _all=np.all, _isfinite=np.isfinite, _where=np.where, _abs=np.abs):
+def yoshikawa_manipulability_batch(Q_rad, J_batch=None, out=None):
     """Tính toán chỉ số khả năng thao tác Yoshikawa w = |det(J)| cho N tư thế (Round 21)."""
+    _asarray, _f64, _empty = np.asarray, np.float64, np.empty
+    _all, _isfinite, _where, _abs = np.all, np.isfinite, np.where, np.abs
     if J_batch is None:
         J_batch = jacobian_batch(Q_rad)
     J_arr = J_batch if isinstance(J_batch, np.ndarray) and J_batch.dtype == _f64 else _asarray(J_batch, dtype=_f64)
     N = len(J_arr)
-    w = out if out is not None else _empty(N, dtype=_f64)
+    w = _resolve_out(out, N, ())
     if N == 0:
         return w
     finite_mask = _all(_isfinite(J_arr), axis=(1, 2))
@@ -599,14 +703,14 @@ def yoshikawa_manipulability_batch(Q_rad, J_batch=None, out=None, _asarray=np.as
     w[:] = _where(finite_mask, dets, 0.0)
     return w
 
-def fk_all_joints_batch(Q_rad, out=None, return_transforms=False, _asarray=np.asarray, _f64=np.float64, _zeros=np.zeros, _cos=np.cos, _sin=np.sin, _matmul=np.matmul):
+def fk_all_joints_batch(Q_rad, out=None, return_transforms=False):
     """Batch Full-Link Chain Kinematics (Round 22)."""
-    Q_arr = Q_rad if isinstance(Q_rad, np.ndarray) and Q_rad.dtype == _f64 else _asarray(Q_rad, dtype=_f64)
-    if Q_arr.ndim == 1:
-        Q_arr = Q_arr[None, :]
+    _f64, _zeros = np.float64, np.zeros
+    _cos, _sin, _matmul = np.cos, np.sin, np.matmul
+    Q_arr = _as_q_rad_2d(Q_rad)
     N = len(Q_arr)
     if return_transforms:
-        F_all = out if out is not None else _zeros((N, 7, 4, 4), dtype=_f64)
+        F_all = _resolve_out(out, N, (7, 4, 4), fill_zero=True)
         for k in range(4):
             F_all[:, 0, k, k] = 1.0
         T_curr = _zeros((N, 4, 4), dtype=_f64)
@@ -636,8 +740,56 @@ def fk_all_joints_batch(Q_rad, out=None, return_transforms=False, _asarray=np.as
             T_curr = _matmul(T_curr, Ai)
             F_all[:, i + 1] = T_curr
         return F_all
-    pts_all = out if out is not None else _zeros((N, 7, 3), dtype=_f64)
+    pts_all = _resolve_out(out, N, (7, 3), fill_zero=True)
     pts_all[:, 0, :] = 0.0
+    if N == 0:
+        return pts_all
+    if _IS_STD_SPHERICAL_WRIST:
+        a1, a2, d1, d4, d6 = _A1_VAL, _A2_VAL, _D1_VAL, _D4_VAL, _D6_VAL
+        qT = np.empty((5, N), dtype=_f64)
+        qT[0] = Q_arr[:, 0]
+        qT[1] = Q_arr[:, 1]
+        qT[2] = Q_arr[:, 3]
+        qT[3] = Q_arr[:, 4]
+        np.add(Q_arr[:, 1], Q_arr[:, 2], out=qT[4])
+        C = _cos(qT)
+        S = _sin(qT)
+        c1, c2, c4, c5, c23 = C[0], C[1], C[2], C[3], C[4]
+        s1, s2, s4, s5, s23 = S[0], S[1], S[2], S[3], S[4]
+        r2 = a1 + a2 * c2
+        p2_0 = c1 * r2
+        p2_1 = s1 * r2
+        p2_2 = d1 + a2 * s2
+        z3_0 = c1 * s23
+        z3_1 = s1 * s23
+        z3_2 = -c23
+        p4_0 = p2_0 + d4 * z3_0
+        p4_1 = p2_1 + d4 * z3_1
+        p4_2 = p2_2 + d4 * z3_2
+        X3_0 = c1 * c23
+        X3_1 = s1 * c23
+        z5_0 = s5 * (c4 * X3_0 + s4 * s1) + c5 * z3_0
+        z5_1 = s5 * (c4 * X3_1 - s4 * c1) + c5 * z3_1
+        z5_2 = s5 * (c4 * s23) + c5 * z3_2
+        pts_all[:, 1, 0] = a1 * c1
+        pts_all[:, 1, 1] = a1 * s1
+        pts_all[:, 1, 2] = d1
+        pts_all[:, 2, 0] = p2_0
+        pts_all[:, 2, 1] = p2_1
+        pts_all[:, 2, 2] = p2_2
+        pts_all[:, 3, 0] = p2_0
+        pts_all[:, 3, 1] = p2_1
+        pts_all[:, 3, 2] = p2_2
+        pts_all[:, 4, 0] = p4_0
+        pts_all[:, 4, 1] = p4_1
+        pts_all[:, 4, 2] = p4_2
+        pts_all[:, 5, 0] = p4_0
+        pts_all[:, 5, 1] = p4_1
+        pts_all[:, 5, 2] = p4_2
+        pts_all[:, 6, 0] = p4_0 + d6 * z5_0
+        pts_all[:, 6, 1] = p4_1 + d6 * z5_1
+        pts_all[:, 6, 2] = p4_2 + d6 * z5_2
+        return pts_all
     T_curr = _zeros((N, 4, 4), dtype=_f64)
     for k in range(4):
         T_curr[:, k, k] = 1.0
@@ -666,14 +818,16 @@ def fk_all_joints_batch(Q_rad, out=None, return_transforms=False, _asarray=np.as
         pts_all[:, i + 1, :] = T_curr[:, :3, 3]
     return pts_all
 
-def se3_inverse_batch(T_batch, out=None, refine_ortho=True, _asarray=np.asarray, _f64=np.float64, _zeros=np.zeros, _transpose=np.transpose, _matmul=np.matmul):
+def se3_inverse_batch(T_batch, out=None, refine_ortho=True):
     """Compensated Fast SE(3) Rigid-Body Inverse for N Homogeneous Transforms (Round 24)."""
+    _asarray, _f64, _zeros = np.asarray, np.float64, np.zeros
+    _transpose, _matmul = np.transpose, np.matmul
     T = T_batch if isinstance(T_batch, np.ndarray) and T_batch.dtype == _f64 else _asarray(T_batch, dtype=_f64)
     is_single = T.ndim == 2
     if is_single:
         T = T[None, :, :]
     N = len(T)
-    T_inv = out if out is not None else _zeros((N, 4, 4), dtype=_f64)
+    T_inv = _resolve_out(out, N, (4, 4), fill_zero=True)
     R = T[:, :3, :3]
     Rt = _transpose(R, (0, 2, 1))
     p = T[:, :3, 3:4]
@@ -688,8 +842,11 @@ def se3_inverse_batch(T_batch, out=None, refine_ortho=True, _asarray=np.asarray,
     T_inv[:, 3, 3] = 1.0
     return T_inv[0] if is_single else T_inv
 
-def se3_error_batch(T_actual, T_desired, _asarray=np.asarray, _f64=np.float64, _transpose=np.transpose, _matmul=np.matmul, _clip=np.clip, _arccos=np.arccos, _max=np.max):
+def se3_error_batch(T_actual, T_desired):
     """Tính toán sai số tư thế Đề-các và góc quay Lie SE(3) hàng loạt (Round 23)."""
+    _asarray, _f64 = np.asarray, np.float64
+    _transpose, _matmul = np.transpose, np.matmul
+    _clip, _arccos, _max = np.clip, np.arccos, np.max
     Ta = T_actual if isinstance(T_actual, np.ndarray) and T_actual.dtype == _f64 else _asarray(T_actual, dtype=_f64)
     Td = T_desired if isinstance(T_desired, np.ndarray) and T_desired.dtype == _f64 else _asarray(T_desired, dtype=_f64)
     if Ta.ndim == 2:
@@ -748,8 +905,10 @@ def _ddt_apply(J, X, h, dt):
     return out
 
 
-def cumulative_arc_length(P, out=None, _asarray=np.asarray, _f64=np.float64, _zeros=np.zeros, _empty=np.empty, _sqrt=np.sqrt, _diff=np.diff, _abs=np.abs, _cumsum=np.cumsum):
+def cumulative_arc_length(P, out=None):
     """Độ dài cung tích lũy Descartes (trả chính xác 0.0 khi đứng yên, không cộng sàn 1e-12 giả)."""
+    _asarray, _f64, _zeros, _empty = np.asarray, np.float64, np.zeros, np.empty
+    _sqrt, _diff, _abs, _cumsum = np.sqrt, np.diff, np.abs, np.cumsum
     pts = P if isinstance(P, np.ndarray) and P.dtype == _f64 else _asarray(P, dtype=_f64)
     N = len(pts)
     if N < 2:
@@ -830,8 +989,10 @@ def cartesian_vel_acc_batch(Q_rad, Qd_rad=None, Qdd_rad=None, dt=0.03, times=Non
     a_ang = acc_cart[:, 3:]
     return {'linear_vel': v_lin, 'angular_vel': v_ang, 'linear_acc': a_lin, 'angular_acc': a_ang, 'speed': np.linalg.norm(v_lin, axis=1), 'accel_norm': np.linalg.norm(a_lin, axis=1)}
 
-def fast_euclidean_distance_batch(P1, P2, out=None, _asarray=np.asarray, _f64=np.float64, _empty=np.empty, _square=np.square, _maximum=np.maximum, _sqrt=np.sqrt):
+def fast_euclidean_distance_batch(P1, P2, out=None):
     """Fast Vectorized 3D Euclidean Distance Profiler (Round 25)."""
+    _asarray, _f64, _empty = np.asarray, np.float64, np.empty
+    _square, _maximum, _sqrt = np.square, np.maximum, np.sqrt
     P1_arr = P1 if isinstance(P1, np.ndarray) and P1.dtype == _f64 else _asarray(P1, dtype=_f64)
     P2_arr = P2 if isinstance(P2, np.ndarray) and P2.dtype == _f64 else _asarray(P2, dtype=_f64)
     if P1_arr.ndim == 1:
@@ -855,8 +1016,10 @@ def fast_euclidean_distance_batch(P1, P2, out=None, _asarray=np.asarray, _f64=np
     _sqrt(out, out=out)
     return out
 
-def manipulability_ellipsoid_batch(J_batch, _asarray=np.asarray, _f64=np.float64, _matmul=np.matmul, _swapaxes=np.swapaxes, _sqrt=np.sqrt, _maximum=np.maximum, _clip=np.clip, _arccos=np.arccos, _cos=np.cos, _stack=np.stack, _sort=np.sort, _two_thirds_pi=2.0 * math.pi / 3.0):
+def manipulability_ellipsoid_batch(J_batch, _two_thirds_pi=2.0 * math.pi / 3.0):
     """Vectorized Closed-Form Cardano Manipulability Ellipsoid Principal Axes Extraction..."""
+    _asarray, _f64, _matmul, _swapaxes = np.asarray, np.float64, np.matmul, np.swapaxes
+    _sqrt, _maximum, _clip, _arccos, _cos, _stack, _sort = np.sqrt, np.maximum, np.clip, np.arccos, np.cos, np.stack, np.sort
     J = J_batch if isinstance(J_batch, np.ndarray) and J_batch.dtype == _f64 else _asarray(J_batch, dtype=_f64)
     if J.ndim != 3 or J.shape[1] < 3 or J.shape[2] != 6:
         raise ValueError('J_batch phải có shape (N, 6, 6) hoặc (N, 3, 6)')
@@ -897,17 +1060,19 @@ def fk_and_jacobian_batch(Q_rad, out_fk=None, out_j=None):
     T_curr[:, 1, 1] = 1.0
     T_curr[:, 2, 2] = 1.0
     T_curr[:, 3, 3] = 1.0
-    z_list = [np.tile(_Z0_UNIT, (N, 1))]
-    p_list = [np.tile(_P0_ZERO, (N, 1))]
+    _z0_fj = np.zeros((N, 3), dtype=np.float64)
+    _z0_fj[:, 2] = 1.0
+    z_list = [_z0_fj]
+    p_list = [np.zeros((N, 3), dtype=np.float64)]
     Ai = np.zeros((N, 4, 4), dtype=np.float64)
     Ai[:, 3, 3] = 1.0
     for i in range(6):
         c = cos_Q[:, i]
         s = sin_Q[:, i]
-        ca = _CA_ARR[i]
-        sa = _SA_ARR[i]
-        a_val = _A_ARR[i]
-        d_val = _D_ARR[i]
+        ca = _CA[i]
+        sa = _SA[i]
+        a_val = _A[i]
+        d_val = _D[i]
         Ai[:, 0, 0] = c
         Ai[:, 0, 1] = -s * ca
         Ai[:, 0, 2] = s * sa
@@ -974,8 +1139,10 @@ def manipulability_gradient_batch(Q_rad, out=None, workspace=None):
     return grad[0] if is_single else grad
 _COLLISION_PAIRS = ((0, 3), (0, 4), (0, 5), (0, 6), (1, 4), (1, 5), (1, 6), (2, 5), (2, 6), (3, 6))
 
-def check_workspace_and_self_collision_batch(Q_rad, r_min=150.0, r_max=850.0, z_min=-50.0, z_max=900.0, min_link_clearance=60.0, out=None, workspace=None, _asarray=np.asarray, _f64=np.float64, _sum=np.sum, _sqrt=np.sqrt, _maximum=np.maximum, _empty=np.empty, _min=np.min, _pairs=_COLLISION_PAIRS):
+def check_workspace_and_self_collision_batch(Q_rad, r_min=150.0, r_max=850.0, z_min=-50.0, z_max=900.0, min_link_clearance=60.0, out=None, workspace=None, _pairs=_COLLISION_PAIRS):
     """Vectorized Workspace Boundary & 6-DOF Inter-Link Self-Collision Checker (Round 28)."""
+    _asarray, _f64, _sum = np.asarray, np.float64, np.sum
+    _sqrt, _maximum, _empty, _min = np.sqrt, np.maximum, np.empty, np.min
     Q_arr = Q_rad if isinstance(Q_rad, np.ndarray) and Q_rad.dtype == _f64 else _asarray(Q_rad, dtype=_f64)
     is_single = Q_arr.ndim == 1
     if is_single:
@@ -1002,8 +1169,10 @@ def check_workspace_and_self_collision_batch(Q_rad, r_min=150.0, r_max=850.0, z_
         return {'is_safe': bool(is_safe[0]), 'in_workspace': bool(in_ws[0]), 'no_self_collision': bool(no_coll[0]), 'min_clearance_mm': float(min_clearance[0]), 'tcp_radius_mm': float(tcp_radius[0])}
     return {'is_safe': is_safe, 'in_workspace': in_ws, 'no_self_collision': no_coll, 'min_clearance_mm': min_clearance, 'tcp_radius_mm': tcp_radius}
 
-def jacobian_isotropy_and_condition_batch(Q_rad, out=None, workspace=None, _asarray=np.asarray, _f64=np.float64, _tile=np.tile, _empty=np.empty, _cross=np.cross, _matmul=np.matmul, _maximum=np.maximum, _sqrt=np.sqrt, _z0_u=_Z0_UNIT, _p0_z=_P0_ZERO):
+def jacobian_isotropy_and_condition_batch(Q_rad, out=None, workspace=None):
     """Bộ giải batch giá trị kỳ dị & chỉ số đẳng hướng Jacobian (Round 29)."""
+    _asarray, _f64, _empty = np.asarray, np.float64, np.empty
+    _cross, _matmul, _maximum, _sqrt = np.cross, np.matmul, np.maximum, np.sqrt
     Q_arr = Q_rad if isinstance(Q_rad, np.ndarray) and Q_rad.dtype == _f64 else _asarray(Q_rad, dtype=_f64)
     is_single = Q_arr.ndim == 1
     if is_single:
@@ -1012,8 +1181,9 @@ def jacobian_isotropy_and_condition_batch(Q_rad, out=None, workspace=None, _asar
     transforms = fk_all_joints_batch(Q_arr, return_transforms=True)
     pts_all = transforms[:, :, :3, 3]
     pw = pts_all[:, 4, :]
-    z0 = _tile(_z0_u, (N, 1))
-    p0 = _tile(_p0_z, (N, 1))
+    z0 = np.zeros((N, 3), dtype=_f64)
+    z0[:, 2] = 1.0
+    p0 = np.zeros((N, 3), dtype=_f64)
     z1 = transforms[:, 1, :3, 2]
     p1 = pts_all[:, 1, :]
     z2 = transforms[:, 2, :3, 2]
@@ -1131,8 +1301,9 @@ def fk_dual_quaternion_batch(Q_rad, out=None, return_all_links=False):
         res['all_dual_quat'] = all_dq
     return res
 
-def jacobian_transpose_wrench_batch(Q_rad, wrench, out=None, workspace=None, _asarray=np.asarray, _f64=np.float64, _broadcast_to=np.broadcast_to, _matmul=np.matmul):
+def jacobian_transpose_wrench_batch(Q_rad, wrench, out=None, workspace=None):
     """Bộ Biến Đổi Mô-Men Tĩnh / Cân Bằng Ngoại Lực Batch (Round 31)."""
+    _asarray, _f64, _broadcast_to, _matmul = np.asarray, np.float64, np.broadcast_to, np.matmul
     Q_arr = _asarray(Q_rad, dtype=_f64)
     is_single = Q_arr.ndim == 1
     if is_single:
@@ -1167,4 +1338,133 @@ def jacobian(q):
     """Analytical 6x6 geometric Jacobian for a single joint configuration."""
     q_arr = np.asarray(q, dtype=np.float64).reshape(1, 6)
     return jacobian_batch(q_arr)[0]
+
+
+def jacobian_6dof_batch(q_rad_arr, *, degrees=False, out=None):
+    """Jacobian hình học giải tích vector hóa đóng dạng lô (N, 6, 6): J_v (m/rad) và J_omega (rad/rad)."""
+    Q_in = q_rad_arr if isinstance(q_rad_arr, np.ndarray) and q_rad_arr.dtype == np.float64 else np.asarray(q_rad_arr, dtype=np.float64)
+    if degrees:
+        Q_in = np.radians(Q_in)
+    Q_arr = _as_q_rad_2d(Q_in)
+    N = len(Q_arr)
+    out_tgt = _resolve_out(out, N, (6, 6)) if out is not None else None
+    if N == 0:
+        return out_tgt if out_tgt is not None else np.empty((0, 6, 6), dtype=np.float64)
+    if not math.isfinite(float(np.sum(Q_arr))) and not bool(np.all(np.isfinite(Q_arr))):
+        raise ValueError('q_rad_arr chứa giá trị NaN hoặc Inf không hợp lệ')
+    if not _IS_STD_SPHERICAL_WRIST:
+        J = jacobian_batch(Q_arr, out=out_tgt)
+        J[:, :3, :] *= 1e-03
+        return J
+    a1, a2, d1, d4, d6 = _A1_M, _A2_M, _D1_M, _D4_M, _D6_M
+    qT = np.empty((5, N), dtype=np.float64)
+    qT[0] = Q_arr[:, 0]
+    qT[1] = Q_arr[:, 1]
+    qT[2] = Q_arr[:, 3]
+    qT[3] = Q_arr[:, 4]
+    np.add(Q_arr[:, 1], Q_arr[:, 2], out=qT[4])
+    C = np.cos(qT)
+    S = np.sin(qT)
+    c1, c2, c4, c5, c23 = C
+    s1, s2, s4, s5, s23 = S
+    X3_0 = c1 * c23
+    X3_1 = s1 * c23
+    z3_0 = c1 * s23
+    z3_1 = s1 * s23
+    z3_2 = -c23
+    z4_0 = c4 * s1 - s4 * X3_0
+    z4_1 = -c4 * c1 - s4 * X3_1
+    z4_2 = -s4 * s23
+    z5_0 = s5 * (c4 * X3_0 + s4 * s1) + c5 * z3_0
+    z5_1 = s5 * (c4 * X3_1 - s4 * c1) + c5 * z3_1
+    z5_2 = s5 * (c4 * s23) + c5 * z3_2
+    r2 = a1 + a2 * c2
+    p2_0 = c1 * r2
+    p2_1 = s1 * r2
+    p2_2 = d1 + a2 * s2
+    p4_0 = p2_0 + d4 * z3_0
+    p4_1 = p2_1 + d4 * z3_1
+    p4_2 = p2_2 + d4 * z3_2
+    rx = d6 * z5_0
+    ry = d6 * z5_1
+    rz = d6 * z5_2
+    pe_0 = p4_0 + rx
+    pe_1 = p4_1 + ry
+    pe_2 = p4_2 + rz
+    Jw = np.zeros((6, 6, N), dtype=np.float64)
+    Jw[0, 0] = -pe_1
+    Jw[1, 0] = pe_0
+    Jw[5, 0] = 1.0
+    Jw[0, 4] = z4_1 * rz - z4_2 * ry
+    Jw[1, 4] = z4_2 * rx - z4_0 * rz
+    Jw[2, 4] = z4_0 * ry - z4_1 * rx
+    Jw[3, 4] = z4_0
+    Jw[4, 4] = z4_1
+    Jw[5, 4] = z4_2
+    Jw[3, 5] = z5_0
+    Jw[4, 5] = z5_1
+    Jw[5, 5] = z5_2
+    rx = pe_0 - a1 * c1
+    ry = pe_1 - a1 * s1
+    rz = pe_2 - d1
+    Jw[0, 1] = -c1 * rz
+    Jw[1, 1] = -s1 * rz
+    Jw[2, 1] = s1 * ry + c1 * rx
+    Jw[3, 1] = s1
+    Jw[4, 1] = -c1
+    rx = pe_0 - p2_0
+    ry = pe_1 - p2_1
+    rz = pe_2 - p2_2
+    Jw[0, 2] = -c1 * rz
+    Jw[1, 2] = -s1 * rz
+    Jw[2, 2] = s1 * ry + c1 * rx
+    Jw[3, 2] = s1
+    Jw[4, 2] = -c1
+    Jw[0, 3] = z3_1 * rz - z3_2 * ry
+    Jw[1, 3] = z3_2 * rx - z3_0 * rz
+    Jw[2, 3] = z3_0 * ry - z3_1 * rx
+    Jw[3, 3] = z3_0
+    Jw[4, 3] = z3_1
+    Jw[5, 3] = z3_2
+    res = Jw.transpose(2, 0, 1)
+    if out_tgt is not None:
+        out_tgt[:] = res
+        return out_tgt
+    return res
+
+
+def jacobian_6dof(q_rad, *, degrees=False):
+    """Jacobian hình học giải tích (6, 6) cho 1 tư thế: J_v (m/rad) và J_omega (rad/rad)."""
+    return jacobian_6dof_batch(q_rad, degrees=degrees)[0]
+
+
+def _refresh_dh_constants():
+    """Cập nhật nguyên tử mọi hằng số DH lưu đệm trong dh_thuan khi đổi hồ sơ đầu bút d6."""
+    from . import thong_so_robot as _ts
+    global A_MM, D_MM, A, D, _A, _D, _DH_STEP_PARAMS
+    global _A1_VAL, _A2_VAL, _D1_VAL, _D4_VAL, _D6_VAL
+    global _A1_M, _A2_M, _D1_M, _D4_M, _D6_M, _IS_STD_SPHERICAL_WRIST
+    A_MM = _ts.A_MM
+    D_MM = _ts.D_MM
+    A = A_MM
+    D = D_MM
+    _A = tuple(float(v) for v in A_MM)
+    _D = tuple(float(v) for v in D_MM)
+    _DH_STEP_PARAMS = tuple(zip(_CA, _SA, _A, _D))
+    _A1_VAL, _A2_VAL = (_A[0], _A[1])
+    _D1_VAL, _D4_VAL, _D6_VAL = (_D[0], _D[3], _D[5])
+    _A1_M, _A2_M = (_A[0] * 1e-03, _A[1] * 1e-03)
+    _D1_M, _D4_M, _D6_M = (_D[0] * 1e-03, _D[3] * 1e-03, _D[5] * 1e-03)
+    _IS_STD_SPHERICAL_WRIST = (
+        tuple(ALPHA_DO) == (90.0, 0.0, 90.0, -90.0, 90.0, 0.0)
+        and _A[2:] == (0.0, 0.0, 0.0, 0.0)
+        and (_D[1] == 0.0)
+        and (_D[2] == 0.0)
+        and (_D[4] == 0.0)
+    )
+    _LAZY_DH_CACHE.clear()
+    g = globals()
+    for k in ('ALPHA', '_CA_ARR', '_SA_ARR', '_A_ARR', '_D_ARR', '_EYE4', '_Z0_UNIT', '_P0_ZERO'):
+        g.pop(k, None)
+    fk_all.__defaults__ = (math.cos, math.sin, _PACK16_INTO, _DH_STEP_PARAMS, _EYE4_BYTES)
 

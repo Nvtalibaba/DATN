@@ -297,10 +297,9 @@ def _march_se3(path, arc_eff, spacing, tol, rpy_deg=None):
   while f_idx < n_forced and forced_arcs[f_idx] <= c + tol:
    f_idx += 1
   next_c = c + spacing
-  if f_idx < n_forced and forced_arcs[f_idx] <= c + 1.5 * spacing + tol:
-   if forced_arcs[f_idx] <= next_c + 0.5 * spacing:
-    next_c = forced_arcs[f_idx]
-    f_idx += 1
+  if f_idx < n_forced and forced_arcs[f_idx] <= next_c + tol:
+   next_c = forced_arcs[f_idx]
+   f_idx += 1
   c = min(next_c, end_arc)
   positions.append(c)
   if end_arc - c <= tol:
@@ -321,6 +320,109 @@ def _march_se3(path, arc_eff, spacing, tol, rpy_deg=None):
  pts_out[-1] = path[-1]
  valid = len(pts_out) >= 2 and (residual <= tol or residual <= spacing + tol)
  return c_arr, pts_out, residual, valid
+def _quat_mul_batch(qa, qb, _np):
+ aw, ax, ay, az = (qa[:, 0], qa[:, 1], qa[:, 2], qa[:, 3])
+ bw, bx, by, bz = (qb[:, 0], qb[:, 1], qb[:, 2], qb[:, 3])
+ out = _np.empty((len(qa), 4), dtype=_np.float64)
+ out[:, 0] = aw * bw - ax * bx - ay * by - az * bz
+ out[:, 1] = aw * bx + ax * bw + ay * bz - az * by
+ out[:, 2] = aw * by - ax * bz + ay * bw + az * bx
+ out[:, 3] = aw * bz + ax * by - ay * bx + az * bw
+ return out
+def _so3_exp_vec_batch(rotvec, _np):
+ theta = _np.linalg.norm(rotvec, axis=1)
+ half = 0.5 * theta
+ small = theta < 1e-08
+ scale = _np.where(small, 0.5 - (theta * theta) / 48.0, _np.sin(half) / _np.where(small, 1.0, theta))
+ q = _np.empty((len(rotvec), 4), dtype=_np.float64)
+ q[:, 0] = _np.cos(half)
+ q[:, 1:] = rotvec * scale[:, None]
+ return q
+def _interp_quats_so3_c2(c_arr, arc_exp, q_knots, _np, corner_rad=0.6108652381980153):
+ """C2 Lie-algebra so(3) Hermite orientation spline with Fritsch-Carlson & 35-deg corner locking."""
+ n_k = len(q_knots)
+ q_aligned = q_knots.copy()
+ for i in range(1, n_k):
+  if float(_np.dot(q_aligned[i - 1], q_aligned[i])) < 0.0:
+   q_aligned[i] = -q_aligned[i]
+ q_conj = q_aligned[:-1].copy()
+ q_conj[:, 1:] *= -1.0
+ q_rel = _quat_mul_batch(q_conj, q_aligned[1:], _np)
+ neg_r = q_rel[:, 0] < 0.0
+ if _np.any(neg_r):
+  q_rel[neg_r] = -q_rel[neg_r]
+ v_norm = _np.linalg.norm(q_rel[:, 1:], axis=1)
+ w_clamped = _np.clip(q_rel[:, 0], -1.0, 1.0)
+ ang = 2.0 * _np.arctan2(v_norm, w_clamped)
+ small_a = v_norm < 1e-10
+ d_phi = _np.where(small_a[:, None], 2.0 * q_rel[:, 1:], q_rel[:, 1:] * (ang / _np.where(small_a, 1.0, v_norm))[:, None])
+ h = _np.maximum(_np.diff(arc_exp), 1e-12)
+ sec = d_phi / h[:, None]
+ diag = _np.empty(n_k, dtype=_np.float64)
+ lower = _np.empty(n_k - 1, dtype=_np.float64)
+ upper = _np.empty(n_k - 1, dtype=_np.float64)
+ rhs = _np.empty((n_k, 3), dtype=_np.float64)
+ diag[0] = 2.0
+ upper[0] = 1.0
+ rhs[0] = 3.0 * sec[0]
+ diag[1:-1] = 2.0 * (h[:-1] + h[1:])
+ lower[:-1] = h[1:]
+ upper[1:] = h[:-1]
+ rhs[1:-1] = 3.0 * (h[1:, None] * sec[:-1] + h[:-1, None] * sec[1:])
+ lower[-1] = 1.0
+ diag[-1] = 2.0
+ rhs[-1] = 3.0 * sec[-1]
+ cp = _np.empty(n_k - 1, dtype=_np.float64)
+ dp_v = _np.empty((n_k, 3), dtype=_np.float64)
+ cp[0] = upper[0] / diag[0]
+ dp_v[0] = rhs[0] / diag[0]
+ for i in range(1, n_k - 1):
+  inv_d = 1.0 / (diag[i] - lower[i - 1] * cp[i - 1])
+  cp[i] = upper[i] * inv_d
+  dp_v[i] = (rhs[i] - lower[i - 1] * dp_v[i - 1]) * inv_d
+ dp_v[-1] = (rhs[-1] - lower[-1] * dp_v[-2]) / (diag[-1] - lower[-1] * cp[-1])
+ tang = _np.empty((n_k, 3), dtype=_np.float64)
+ tang[-1] = dp_v[-1]
+ for i in range(n_k - 2, -1, -1):
+  tang[i] = dp_v[i] - cp[i] * tang[i + 1]
+ for i in range(1, n_k - 1):
+  n0 = float(_np.linalg.norm(d_phi[i - 1]))
+  n1 = float(_np.linalg.norm(d_phi[i]))
+  if n0 <= 1e-09 or n1 <= 1e-09:
+   tang[i] = 0.0
+   continue
+  cos_turn = float(_np.clip(_np.dot(d_phi[i - 1], d_phi[i]) / (n0 * n1), -1.0, 1.0))
+  if math.acos(cos_turn) > corner_rad:
+   tang[i] = 0.0
+  else:
+   for c_ax in range(3):
+    s0, s1 = float(sec[i - 1, c_ax]), float(sec[i, c_ax])
+    if s0 * s1 <= 0.0:
+     tang[i, c_ax] = 0.0
+    else:
+     cap_c = 3.0 * min(abs(s0), abs(s1))
+     tang[i, c_ax] = math.copysign(min(abs(float(tang[i, c_ax])), cap_c), s0)
+ for end_i, sec_i in ((0, 0), (n_k - 1, n_k - 2)):
+  for c_ax in range(3):
+   sc = float(sec[sec_i, c_ax])
+   if float(tang[end_i, c_ax]) * sc <= 0.0:
+    tang[end_i, c_ax] = 0.0
+   else:
+    tang[end_i, c_ax] = math.copysign(min(abs(float(tang[end_i, c_ax])), 2.5 * abs(sc)), sc)
+ idx = _np.clip(_np.searchsorted(arc_exp, c_arr, side='right') - 1, 0, n_k - 2)
+ h_seg = h[idx]
+ u = _np.clip((c_arr - arc_exp[idx]) / h_seg, 0.0, 1.0)
+ u2 = u * u
+ u3 = u2 * u
+ h10 = (u3 - 2.0 * u2 + u) * h_seg
+ h01 = -2.0 * u3 + 3.0 * u2
+ h11 = (u3 - u2) * h_seg
+ omega_local = h10[:, None] * tang[idx] + h01[:, None] * d_phi[idx] + h11[:, None] * tang[idx + 1]
+ q_step = _so3_exp_vec_batch(omega_local, _np)
+ q_interp = _quat_mul_batch(q_aligned[idx], q_step, _np)
+ q_interp /= _np.maximum(_np.linalg.norm(q_interp, axis=1), 1e-15)[:, None]
+ return q_interp, idx, u
+
 def _slerp_rpy_degrees(c, arc, RPY_input):
  """SO(3) Geodesic shortest-path Quaternion SLERP for variable RPY (extrinsic XYZ roll-pitch-yaw), with multi-turn & gimbal-lock continuity."""
  _np = _ensure_np()
@@ -357,26 +459,29 @@ def _slerp_rpy_degrees(c, arc, RPY_input):
   arc_exp = arc_arr
   rpy_exp = rpy_in
  q_knots = _rpy_to_unit_quats(rpy_exp)
- n_seg = max(0, len(arc_exp) - 2)
- idx = _np.clip(_np.searchsorted(arc_exp, c_arr, side='right') - 1, 0, n_seg)
- d_arc = _np.maximum(arc_exp[idx + 1] - arc_exp[idx], 1e-15)
- tau = _np.clip((c_arr - arc_exp[idx]) / d_arc, 0.0, 1.0)
- q0 = q_knots[idx]
- q1 = q_knots[idx + 1].copy()
- dots = _np.sum(q0 * q1, axis=1)
- neg_mask = dots < 0.0
- if _np.any(neg_mask):
-  q1[neg_mask] = -q1[neg_mask]
-  dots[neg_mask] = -dots[neg_mask]
- dots_c = _np.clip(dots, -1.0, 1.0)
- omega = _np.arccos(dots_c)
- sin_omega = _np.sin(omega)
- small = sin_omega < 1e-07
- sin_safe = _np.where(small, 1.0, sin_omega)
- w0 = _np.where(small, 1.0 - tau, _np.sin((1.0 - tau) * omega) / sin_safe)
- w1 = _np.where(small, tau, _np.sin(tau * omega) / sin_safe)
- q_interp = w0[:, None] * q0 + w1[:, None] * q1
- q_interp /= _np.maximum(_np.linalg.norm(q_interp, axis=1), 1e-15)[:, None]
+ if len(q_knots) >= 3 and (not has_multiturn_any) and _np.all(_np.abs(rpy_exp[:, 1]) < 89.5):
+  q_interp, idx, tau = _interp_quats_so3_c2(c_arr, arc_exp, q_knots, _np)
+ else:
+  n_seg = max(0, len(arc_exp) - 2)
+  idx = _np.clip(_np.searchsorted(arc_exp, c_arr, side='right') - 1, 0, n_seg)
+  d_arc = _np.maximum(arc_exp[idx + 1] - arc_exp[idx], 1e-15)
+  tau = _np.clip((c_arr - arc_exp[idx]) / d_arc, 0.0, 1.0)
+  q0 = q_knots[idx]
+  q1 = q_knots[idx + 1].copy()
+  dots = _np.sum(q0 * q1, axis=1)
+  neg_mask = dots < 0.0
+  if _np.any(neg_mask):
+   q1[neg_mask] = -q1[neg_mask]
+   dots[neg_mask] = -dots[neg_mask]
+  dots_c = _np.clip(dots, -1.0, 1.0)
+  omega = _np.arccos(dots_c)
+  sin_omega = _np.sin(omega)
+  small = sin_omega < 1e-07
+  sin_safe = _np.where(small, 1.0, sin_omega)
+  w0 = _np.where(small, 1.0 - tau, _np.sin((1.0 - tau) * omega) / sin_safe)
+  w1 = _np.where(small, tau, _np.sin(tau * omega) / sin_safe)
+  q_interp = w0[:, None] * q0 + w1[:, None] * q1
+  q_interp /= _np.maximum(_np.linalg.norm(q_interp, axis=1), 1e-15)[:, None]
  qw, qx, qy, qz = (q_interp[:, 0], q_interp[:, 1], q_interp[:, 2], q_interp[:, 3])
  r00 = 1.0 - 2.0 * (qy * qy + qz * qz)
  r10 = 2.0 * (qx * qy + qw * qz)
@@ -795,6 +900,40 @@ def tao_d1_theo_buoc(P_input, RPY_input, source_rows, spacing):
   cand_end = _closest_equivalent_rpy(rpy[-1], RPY_input[-1], _np)
   if float(_np.max(_np.abs(cand_end - rpy[-1]))) < 1.0:
    rpy[-1] = cand_end
+ # Chia mịn thích nghi cục bộ khi quỹ đạo lướt sát nón kỳ dị cổ tay |sin(q5)| < 0.05 gây xoay phương vị |dq4|,|dq6| > 12 deg
+ try:
+  _Rs_probe = _np.broadcast_to(R_DEFAULT_3X3, (len(points), 3, 3)) if _np.all(_np.abs(rpy - RPY_DEFAULT) < 1e-06) else nghich.rpy_sang_R_nhieu(rpy * DEG_TO_RAD)
+  _Q_all_pr, _val_pr = nghich.ik_batch_6dof((_Rs_probe, points), q_ref=Q_HOME_RAD)
+  if bool(_np.all(_np.any(_val_pr, axis=1))):
+   _Q_pr, _, _ = nghich.viterbi_ik_branch_select(_Q_all_pr, _val_pr, q0=Q_HOME_RAD)
+   _s5_pr = _np.abs(_np.sin(_Q_pr[:, 4]))
+   _dq46_pr = _np.maximum(_np.abs(_np.diff(_Q_pr[:, 3])), _np.abs(_np.diff(_Q_pr[:, 5])))
+   _near_pr = np.minimum(_s5_pr[:-1], _s5_pr[1:]) < 0.05
+   _need_sub = np.flatnonzero(_near_pr & (_dq46_pr > math.radians(12.0)))
+   if len(_need_sub) > 0 and len(points) < 25000:
+    sub_c_parts = [c[:1]]
+    sub_p_parts = [points[:1]]
+    for k_idx in range(len(points) - 1):
+     if _near_pr[k_idx] and _dq46_pr[k_idx] > math.radians(12.0):
+      n_sub_k = max(2, min(16, int(math.ceil(float(_dq46_pr[k_idx]) / math.radians(8.0)))))
+      fr_k = np.linspace(0.0, 1.0, n_sub_k + 1)[1:]
+      sub_c_parts.append(c[k_idx] + fr_k * (c[k_idx + 1] - c[k_idx]))
+      sub_p_parts.append(points[k_idx][None, :] + fr_k[:, None] * (points[k_idx + 1] - points[k_idx])[None, :])
+     else:
+      sub_c_parts.append(c[k_idx + 1:k_idx + 2])
+      sub_p_parts.append(points[k_idx + 1:k_idx + 2])
+    c_new = np.concatenate(sub_c_parts)
+    if len(c_new) <= 30001:
+     c = c_new
+     points = np.vstack(sub_p_parts)
+     rpy = _slerp_rpy_degrees(c, arc_se3, RPY_input)
+     rpy[0] = RPY_input[0]
+     if len(rpy) > 1 and abs(abs(float(rpy[-1, 1])) - 90.0) > 1e-04:
+      cand_end = _closest_equivalent_rpy(rpy[-1], RPY_input[-1], _np)
+      if float(_np.max(_np.abs(cand_end - rpy[-1]))) < 1.0:
+       rpy[-1] = cand_end
+ except Exception:
+  pass
  arc_idx = np.clip(np.searchsorted(arc_se3, c, side='right') - 1, 0, len(arc_se3) - 2)
  labels = [f'{source_rows[i]}–{source_rows[i + 1]}' for i in arc_idx]
  labels[0], labels[-1] = (str(source_rows[0]), str(source_rows[-1]))
@@ -1003,10 +1142,10 @@ def doc_d1_realtime_excel(duong_dan, sample_count=None):
  if cache_key is not None:
   _lru_put(_CACHE_EXCEL_WORKBOOK_PARSER, cache_key, _clone_cached_dict(result))
  return result
-def fk_batch(Q_rad, return_full=False, out=None):
- """Tính toán động học thuận TCP đồng thời c"""
+def fk_batch(Q_rad, return_full=False, out=None, workspace=None, all_links=False):
+ """Tính toán động học thuận TCP đồng thời cho chuỗi N tư thế khớp."""
  from .dh_thuan import fk_batch as dh_fk_batch
- return dh_fk_batch(Q_rad, return_full=return_full, out=out)
+ return dh_fk_batch(Q_rad, return_full=return_full, out=out, workspace=workspace, all_links=all_links)
 def tinh_jacobian(q_rad):
  """Tính toán ma trận Jacobian hình học (Geo"""
  _np = _ensure_np()

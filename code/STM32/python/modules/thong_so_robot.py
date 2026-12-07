@@ -43,6 +43,14 @@ FIRMWARE_MAX_MOTOR_RPS = FIRMWARE_MAX_STEP_HZ / MOTOR_PULSES_PER_REV
 FIRMWARE_MAX_MOTOR_ACCEL_RPS2 = FIRMWARE_MAX_ACCEL_HZ_S / MOTOR_PULSES_PER_REV
 GEAR_RATIOS = (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)
 SUPPORTED_MOTOR_PPR = (400.0, 4000.0)
+# Phân biệt rạch ròi 3 khái niệm xung (CẤM nhầm lẫn 1000 vs 4000 vs 400):
+# - Đĩa quang encoder gắn đuôi motor 57HSE2.2N/57HSE3N: 1,000 vạch/vòng -> mỗi pha EA+ hoặc EB+ xuất 1,000 xung vuông/vòng motor.
+# - Timer Quadrature x4 (TI12) STM32H723: đếm 4 cạnh (A↑, B↑, A↓, B↓) -> 4,000 counts/vòng motor (cố định phần cứng).
+# - Xung lệnh STEP từ STM32 cấp vào PUL+ Driver HBS57: mặc định 400 STEP/vòng theo DIP SW1..SW4 (có thể đổi sang 1000, 4000... qua DIP & scales).
+MOTOR_ENCODER_OPTICAL_PPR = 1000.0
+ENCODER_QUADRATURE_MULT = 4
+ENCODER_COUNTS_PER_REV = MOTOR_ENCODER_OPTICAL_PPR * ENCODER_QUADRATURE_MULT
+ENCODER_COUNTS_PER_DEG = tuple(ratio * (ENCODER_COUNTS_PER_REV / 360.0) for ratio in GEAR_RATIOS)
 SAFE_MOTOR_RPS_45V = (9.0, 8.5, 9.5, 10.0, 10.0, 6.0)
 SAFE_MOTOR_ACCEL_RPS2_45V = (25.0, 20.0, 22.0, 30.0, 30.0, 25.0)
 ROBOT_TOTAL_MASS_KG = 19.072
@@ -54,14 +62,28 @@ HARMONIC_ZETA = 0.035
 PVT_MAX_STEP_HZ = 200000.0
 PVT_SLOT_US = 2.5
 PVT_VEL_SCALE = 0.16
+SUPPORTED_BAUDS = (460800, 921600, 2000000)
+MCU_QUEUE_CAP = 64
+PVT_MIN_DT_S = 0.002
+PVT_FAST_DT_S = 0.005
 
 
 def steps_per_degree_for_ppr(ppr=MOTOR_PULSES_PER_REV):
-    """Trả về bộ 6 hệ số STEP/độ theo độ phân giải vi bước động cơ (400 hoặc 4000 PPR)."""
+    """Trả về bộ 6 hệ số STEP/độ theo độ phân giải vi bước STEP trên Driver HBS57 (mặc định 400; hỗ trợ 400, 1000, 4000 PPR; khác với encoder 1000 PPR -> x4 = 4000 counts/vòng)."""
     ppr_val = float(ppr)
     if not math.isfinite(ppr_val) or ppr_val <= 0.0:
         raise ValueError(f"ppr phải là số dương hữu hạn, nhận được {ppr!r}")
     factor = ppr_val / 360.0
+    return tuple(ratio * factor for ratio in GEAR_RATIOS)
+
+
+def encoder_counts_per_degree(optical_ppr=MOTOR_ENCODER_OPTICAL_PPR, quadrature=ENCODER_QUADRATURE_MULT):
+    """Trả về bộ 6 hệ số Encoder counts/độ trên STM32 Timer TI12 x4 (mặc định 1000 PPR * 4 = 4000 counts/vòng motor)."""
+    ppr_val = float(optical_ppr)
+    quad_val = float(quadrature)
+    if not math.isfinite(ppr_val) or ppr_val <= 0.0 or not math.isfinite(quad_val) or quad_val <= 0.0:
+        raise ValueError(f"optical_ppr ({optical_ppr!r}) và quadrature ({quadrature!r}) phải dương hữu hạn")
+    factor = (ppr_val * quad_val) / 360.0
     return tuple(ratio * factor for ratio in GEAR_RATIOS)
 E_SHOULDER_MM = D_MM[1] + D_MM[2]
 E_SHOULDER_SQ_MM2 = E_SHOULDER_MM * E_SHOULDER_MM
@@ -185,3 +207,126 @@ def kiem_tra(_isfinite=math.isfinite, _len=len, _any=any, _all=all, _zip=zip, _i
 
 
 kiem_tra()
+
+DH_PROFILES = {
+    "standard_136": {
+        "label": "Chuẩn mặc định mặt bích/ngắn (a2=320, d1=130, d4=360, d6=136.0 mm)",
+        "A_MM": (55.0, 320.0, 0.0, 0.0, 0.0, 0.0),
+        "D_MM": (130.0, 0.0, 0.0, 360.0, 0.0, 136.0),
+    },
+    "solidworks_2024_brush_258": {
+        "label": "CAD SolidWorks 2024 + Gá bút thư pháp đồng trục (a2=330, d1=131, d4=365, d6=258.62 mm)",
+        "A_MM": (55.0, 330.0, 0.0, 0.0, 0.0, 0.0),
+        "D_MM": (131.0, 0.0, 0.0, 365.0, 0.0, 258.62),
+    },
+}
+_DH_PROFILE_ALIASES = {
+    "default": "standard_136",
+    "stm32_default_136": "standard_136",
+    "flange_136": "standard_136",
+    "calligraphy_cad_258": "solidworks_2024_brush_258",
+    "cad_258": "solidworks_2024_brush_258",
+}
+ACTIVE_DH_PROFILE = "standard_136"
+
+
+def get_dh_profile(profile_name="standard_136"):
+    key_raw = str(profile_name or "standard_136").strip()
+    key = _DH_PROFILE_ALIASES.get(key_raw, key_raw)
+    if key not in DH_PROFILES:
+        raise ValueError(f"Hồ sơ DH không hợp lệ: {profile_name!r}; hỗ trợ {tuple(DH_PROFILES)}")
+    return dict(DH_PROFILES[key])
+
+
+def set_active_dh_profile(profile_or_d6_mm="standard_136"):
+    """Đồng bộ nguyên tử thông số DH (A_MM, D_MM, d6_mm) xuyên suốt thong_so_robot, dh_thuan và dh_nghich."""
+    import sys as _sys
+    global A_MM, D_MM, E_SHOULDER_MM, L_FOREARM_MM, L_FOREARM_SQ_MM2, PHI_ELBOW_RAD
+    global D1_BASE_HEIGHT_MM, D4_FOREARM_MM, D6_TCP_OFFSET_MM, DH_TABLE_MM_RAD, DH_STEP_PARAMS_STD
+    global _BANG_THONG_SO_STD, ACTIVE_DH_PROFILE
+
+    if isinstance(profile_or_d6_mm, (int, float)) and not isinstance(profile_or_d6_mm, bool):
+        d6_new = float(profile_or_d6_mm)
+        if not math.isfinite(d6_new) or d6_new <= 0.0 or d6_new > 600.0:
+            raise ValueError(f"Chiều dài đầu công tác d6_mm phải trong (0, 600] mm, nhận {profile_or_d6_mm!r}")
+        a_new = (55.0, 320.0, 0.0, 0.0, 0.0, 0.0)
+        d_new = (130.0, 0.0, 0.0, 360.0, 0.0, d6_new)
+        prof_key = "standard_136" if abs(d6_new - 136.0) < 1e-9 else f"custom_d6_{d6_new:g}"
+    else:
+        key_raw = str(profile_or_d6_mm or "standard_136").strip()
+        prof_key = _DH_PROFILE_ALIASES.get(key_raw, key_raw)
+        prof = get_dh_profile(prof_key)
+        a_new = tuple(float(x) for x in prof["A_MM"])
+        d_new = tuple(float(x) for x in prof["D_MM"])
+
+    global E_SHOULDER_SQ_MM2, ABS_E_SHOULDER_MM, A2_SQ_PLUS_L3_SQ_MM2, DENOM_2A2L3_MM2, INV_2A2L3_MM2
+    global R_WRIST_MAX_MM, R_WRIST_MIN_MM, R_WRIST_MAX_SQ_MM2, R_WRIST_MIN_SQ_MM2
+    global A1_BASE_OFFSET_MM, A2_UPPER_ARM_MM, R_TCP_MAX_MM, R_TCP_MAX_SQ_MM2
+    global Z_WRIST_MAX_MM, Z_WRIST_MIN_MM, Z_TCP_MAX_MM, Z_TCP_MIN_MM
+    global A1_SQ_MM2, A2_SQ_MM2, D1_SQ_MM2, D4_SQ_MM2, D6_SQ_MM2
+    global HOME_WRIST_X_MM, HOME_WRIST_Y_MM, HOME_WRIST_Z_MM, HOME_TCP_X_MM, HOME_TCP_Y_MM, HOME_TCP_Z_MM
+    global HOME_WRIST_POS_MM, HOME_TCP_POS_MM, HOME_WRIST_DIST_SQ_MM2, HOME_TCP_DIST_SQ_MM2, HOME_WRIST_DIST_MM, HOME_TCP_DIST_MM
+    A_MM = a_new
+    D_MM = d_new
+    ACTIVE_DH_PROFILE = prof_key
+    E_SHOULDER_MM = D_MM[1] + D_MM[2]
+    E_SHOULDER_SQ_MM2 = E_SHOULDER_MM * E_SHOULDER_MM
+    ABS_E_SHOULDER_MM = abs(E_SHOULDER_MM)
+    L_FOREARM_MM = math.hypot(A_MM[2], D_MM[3])
+    L_FOREARM_SQ_MM2 = A_MM[2] * A_MM[2] + D_MM[3] * D_MM[3]
+    A2_SQ_PLUS_L3_SQ_MM2 = A_MM[1] * A_MM[1] + L_FOREARM_SQ_MM2
+    DENOM_2A2L3_MM2 = 2.0 * A_MM[1] * L_FOREARM_MM
+    INV_2A2L3_MM2 = 1.0 / DENOM_2A2L3_MM2 if DENOM_2A2L3_MM2 > 1e-30 else 0.0
+    PHI_ELBOW_RAD = math.atan2(D_MM[3], A_MM[2])
+    R_WRIST_MAX_MM = A_MM[1] + L_FOREARM_MM
+    R_WRIST_MIN_MM = abs(A_MM[1] - L_FOREARM_MM)
+    R_WRIST_MAX_SQ_MM2 = R_WRIST_MAX_MM * R_WRIST_MAX_MM
+    R_WRIST_MIN_SQ_MM2 = R_WRIST_MIN_MM * R_WRIST_MIN_MM
+    A1_BASE_OFFSET_MM = A_MM[0]
+    A2_UPPER_ARM_MM = A_MM[1]
+    D1_BASE_HEIGHT_MM = D_MM[0]
+    D4_FOREARM_MM = D_MM[3]
+    D6_TCP_OFFSET_MM = D_MM[5]
+    R_TCP_MAX_MM = A1_BASE_OFFSET_MM + R_WRIST_MAX_MM + D6_TCP_OFFSET_MM
+    R_TCP_MAX_SQ_MM2 = R_TCP_MAX_MM * R_TCP_MAX_MM
+    Z_WRIST_MAX_MM = D1_BASE_HEIGHT_MM + R_WRIST_MAX_MM
+    Z_WRIST_MIN_MM = D1_BASE_HEIGHT_MM - R_WRIST_MAX_MM
+    Z_TCP_MAX_MM = Z_WRIST_MAX_MM + D6_TCP_OFFSET_MM
+    Z_TCP_MIN_MM = Z_WRIST_MIN_MM - D6_TCP_OFFSET_MM
+    A1_SQ_MM2 = A1_BASE_OFFSET_MM * A1_BASE_OFFSET_MM
+    A2_SQ_MM2 = A2_UPPER_ARM_MM * A2_UPPER_ARM_MM
+    D1_SQ_MM2 = D1_BASE_HEIGHT_MM * D1_BASE_HEIGHT_MM
+    D4_SQ_MM2 = D4_FOREARM_MM * D4_FOREARM_MM
+    D6_SQ_MM2 = D6_TCP_OFFSET_MM * D6_TCP_OFFSET_MM
+    DH_TABLE_MM_RAD = tuple(zip(A_MM, D_MM, ALPHA_RAD))
+    DH_STEP_PARAMS_STD = tuple(zip(ALPHA_COS, ALPHA_SIN, A_MM, D_MM))
+    HOME_WRIST_X_MM = A1_BASE_OFFSET_MM + D4_FOREARM_MM
+    HOME_WRIST_Y_MM = 0.0
+    HOME_WRIST_Z_MM = D1_BASE_HEIGHT_MM + A2_UPPER_ARM_MM
+    HOME_TCP_X_MM = HOME_WRIST_X_MM
+    HOME_TCP_Y_MM = 0.0
+    HOME_TCP_Z_MM = HOME_WRIST_Z_MM - D6_TCP_OFFSET_MM
+    HOME_WRIST_POS_MM = (HOME_WRIST_X_MM, HOME_WRIST_Y_MM, HOME_WRIST_Z_MM)
+    HOME_TCP_POS_MM = (HOME_TCP_X_MM, HOME_TCP_Y_MM, HOME_TCP_Z_MM)
+    HOME_WRIST_DIST_SQ_MM2 = HOME_WRIST_X_MM * HOME_WRIST_X_MM + HOME_WRIST_Z_MM * HOME_WRIST_Z_MM
+    HOME_TCP_DIST_SQ_MM2 = HOME_TCP_X_MM * HOME_TCP_X_MM + HOME_TCP_Z_MM * HOME_TCP_Z_MM
+    HOME_WRIST_DIST_MM = math.sqrt(HOME_WRIST_DIST_SQ_MM2)
+    HOME_TCP_DIST_MM = math.sqrt(HOME_TCP_DIST_SQ_MM2)
+    _BANG_THONG_SO_STD = (A_MM, D_MM, ALPHA_DO, Q_MIN_DO, Q_MAX_DO, Q_HOME_DO)
+    kiem_tra.__defaults__ = kiem_tra.__defaults__[:-1] + (_BANG_THONG_SO_STD,)
+    kiem_tra()
+
+    pkg_prefix = __name__.rsplit(".", 1)[0] if "." in __name__ else ""
+    dht_name = f"{pkg_prefix}.dh_thuan" if pkg_prefix else "dh_thuan"
+    dhn_name = f"{pkg_prefix}.dh_nghich" if pkg_prefix else "dh_nghich"
+    dht_mod = _sys.modules.get(dht_name)
+    if dht_mod is not None and hasattr(dht_mod, "_refresh_dh_constants"):
+        dht_mod._refresh_dh_constants()
+    dhn_mod = _sys.modules.get(dhn_name)
+    if dhn_mod is not None and hasattr(dhn_mod, "_refresh_dh_constants"):
+        dhn_mod._refresh_dh_constants()
+    trj_name = f"{pkg_prefix}.trajectory" if pkg_prefix else "trajectory"
+    trj_mod = _sys.modules.get(trj_name)
+    if trj_mod is not None and hasattr(trj_mod, "_clear_dh_dependent_caches"):
+        trj_mod._clear_dh_dependent_caches()
+    return {"profile": ACTIVE_DH_PROFILE, "A_MM": A_MM, "D_MM": D_MM, "d6_mm": D_MM[5]}

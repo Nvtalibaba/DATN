@@ -21,6 +21,7 @@ class _LazyMplAttr:
         self._target = None
     def _resolve(self):
         if self._target is None:
+            _ensure_mpl_vn_fonts()
             mod = importlib.import_module(self._mod_name)
             self._target = getattr(mod, self._attr_name)
         return self._target
@@ -33,21 +34,25 @@ FigureCanvasTkAgg = _LazyMplAttr("matplotlib.backends.backend_tkagg", "FigureCan
 NavigationToolbar2Tk = _LazyMplAttr("matplotlib.backends.backend_tkagg", "NavigationToolbar2Tk")
 class _LazyPyplot:
     def __getattr__(self, item):
+        _ensure_mpl_vn_fonts()
         import matplotlib.pyplot as _plt
         globals()['plt'] = _plt
         return getattr(_plt, item)
 plt = _LazyPyplot()
-_DH_EXPORTS = frozenset(("fk_all", "fk_all_joints_batch"))
+_DH_EXPORTS = frozenset(("fk_all", "fk_all_joints_batch", "fk_batch", "fk_tcp_batch"))
 _PLOT_DATA_EXPORTS = frozenset((
     "_close_mpl_figure", "_teardown_mpl_tk_widgets", "format_motion_mode_badge",
     "CuaSoRobot3D", "MoPhong3D", "DoThiKhop", "DoThiDescartes",
     "open_robot_3d_window", "open_joint_plot_window", "open_cartesian_plot_window",
     "quantities", "cartesian_quantities", "planned_kinematics", "plot_samples", "decimate_peaks",
     "smooth_quantized_derivatives", "_smooth_quantized_derivative", "_is_quantized_staircase",
-    "decimate_min_max_pixels", "compute_trajectory_curvature", "lttb_downsampling",
+    "decimate_min_max_pixels", "compute_trajectory_curvature", "compute_tcp_speed_profile", "lttb_downsampling",
     "align_series_to_time", "align_joint_series_to_time",
     "_sanitize_monotonic_time", "_safe_time_gradient",
     "get_cached_workspace_wireframe", "compute_link_proximity_segments_batch",
+    "_SPEED_HEATMAP_LUT_256", "_get_speed_heatmap_lut", "_get_speed_heatmap_lut_256",
+    "map_speeds_to_rgba_lut", "map_speed_heatmap_rgba_lut", "PlotData", "compute_tracking_rms_deg",
+    "DRAG_LOD_POINT_THRESHOLD", "DRAG_LOD_MAX_SEGMENTS", "DRAG_LOD_RESTORE_MS", "decimate_drag_lod_points",
 ))
 def __getattr__(name):
     if name in _PLOT_DATA_EXPORTS:
@@ -61,6 +66,20 @@ def __getattr__(name):
         globals()[name] = val
         return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+_MPL_VN_FONT_DONE = False
+def _ensure_mpl_vn_fonts():
+    global _MPL_VN_FONT_DONE
+    if _MPL_VN_FONT_DONE:
+        return
+    _MPL_VN_FONT_DONE = True
+    try:
+        import matplotlib as _mpl
+        cur = list(_mpl.rcParams.get("font.sans-serif", []))
+        pref = ["Segoe UI", "Arial", "Tahoma", "DejaVu Sans"]
+        _mpl.rcParams["font.sans-serif"] = pref + [f for f in cur if f not in pref]
+        _mpl.rcParams["axes.unicode_minus"] = False
+    except Exception:
+        pass
 class FastBlitAxisCache:
     def __init__(self, ax, canvas, dynamic_artists=None):
         if hasattr(ax, 'copy_from_bbox') and not hasattr(canvas, 'copy_from_bbox'):
@@ -70,6 +89,10 @@ class FastBlitAxisCache:
         self.dynamic_artists = list(dynamic_artists or [])
         self.bg_cache = None
         self.last_view_sig = None
+        self._col_proj_cache = {}
+        self.drag_fast_mode = False
+        self._drag_bg_cache = None
+        self._drag_bg_bbox_sig = None
         self.is_dirty = True
         self._has_3d_zlim = hasattr(ax, 'get_zlim')
         self._supports_blit = hasattr(canvas, 'copy_from_bbox') and hasattr(canvas, 'restore_region')
@@ -113,13 +136,59 @@ class FastBlitAxisCache:
                     pass
             self._cids.clear()
         self.bg_cache = None
+        self._drag_bg_cache = None
         self.dynamic_artists.clear()
     disconnect = close
+    def set_drag_fast_mode(self, enabled=True):
+        en = bool(enabled)
+        if self.drag_fast_mode != en:
+            self.drag_fast_mode = en
+            if not en:
+                self._drag_bg_cache = None
+                self.mark_dirty()
     def mark_dirty(self, *args):
         self.is_dirty = True
         self.bg_cache = None
+        self._col_proj_cache.clear()
     def render_frame(self, artists=None):
         arts = artists if artists is not None else self.dynamic_artists
+        if self.drag_fast_mode and self._has_3d_zlim and self._supports_blit:
+            try:
+                bbox = self.ax.bbox
+                b_sig = (round(float(bbox.width), 1), round(float(bbox.height), 1))
+                if self._drag_bg_cache is None or self._drag_bg_bbox_sig != b_sig:
+                    old_ax3d = getattr(self.ax, "_axis3don", True)
+                    leg = self.ax.get_legend()
+                    old_leg_vis = bool(leg.get_visible()) if leg is not None else False
+                    vis_states = [bool(getattr(a, "get_visible", lambda: True)()) for a in arts]
+                    self.ax._axis3don = False
+                    if leg is not None:
+                        leg.set_visible(False)
+                    for a in arts:
+                        if hasattr(a, "set_visible"):
+                            a.set_visible(False)
+                    self.canvas.draw()
+                    self._drag_bg_cache = self.canvas.copy_from_bbox(bbox)
+                    self._drag_bg_bbox_sig = b_sig
+                    self.ax._axis3don = old_ax3d
+                    if leg is not None:
+                        leg.set_visible(old_leg_vis)
+                    for a, v in zip(arts, vis_states):
+                        if hasattr(a, "set_visible"):
+                            a.set_visible(v)
+                self.canvas.restore_region(self._drag_bg_cache)
+                if hasattr(self.ax, "get_proj"):
+                    self.ax.M = self.ax.get_proj()
+                for a in arts:
+                    if getattr(a, "get_visible", lambda: True)():
+                        if hasattr(a, "do_3d_projection"):
+                            a.do_3d_projection()
+                        self.ax.draw_artist(a)
+                self.canvas.blit(bbox)
+                self.is_dirty = True
+                return True
+            except Exception:
+                self._drag_bg_cache = None
         sig = self._get_view_sig()
         if sig != self.last_view_sig:
             self.last_view_sig = sig
@@ -140,8 +209,15 @@ class FastBlitAxisCache:
                         a.set_visible(v)
                 self.is_dirty = False
             self.canvas.restore_region(self.bg_cache)
+            proj_cache = self._col_proj_cache
             for a in arts:
                 if getattr(a, 'get_visible', lambda: True)():
+                    if self._has_3d_zlim and hasattr(a, 'set_segments') and hasattr(a, 'do_3d_projection'):
+                        p_key = (sig, getattr(a, '_proj_ver', None))
+                        if proj_cache.get(id(a)) != p_key or p_key[1] is None:
+                            a.do_3d_projection()
+                            if p_key[1] is not None:
+                                proj_cache[id(a)] = p_key
                     self.ax.draw_artist(a)
             self.canvas.blit(self.ax.bbox)
             return True
@@ -234,51 +310,12 @@ def _quat_to_R_batch(quats):
 def _quat_batch_to_rpy_deg(quats, rpy_ref_deg=None):
     """Chuyen (N, 4) quaternion sang chuoi RPY (do) lien tuc khong nhay +-360 deg tai moc +-180 deg."""
     R = _quat_to_R_batch(quats)
-    n = len(R)
-    if n == 0:
+    if len(R) == 0:
         return np.empty((0, 3), dtype=np.float64), R
-    r00, r01, r10, r11 = R[:, 0, 0], R[:, 0, 1], R[:, 1, 0], R[:, 1, 1]
-    r20, r21, r22 = R[:, 2, 0], R[:, 2, 1], R[:, 2, 2]
-    sy_v = np.clip(-r20, -1.0, 1.0)
-    pitch_c = np.arcsin(sy_v)
-    sing_p = np.hypot(r00, r10) < 1e-6
-    roll_c = np.arctan2(r21, r22)
-    yaw_c = np.arctan2(r10, r00)
-    roll_a = np.arctan2(-r21, -r22)
-    pitch_a = np.where(pitch_c >= 0.0, math.pi - pitch_c, -math.pi - pitch_c)
-    yaw_a = np.arctan2(-r10, -r00)
-    delta_sing = np.arctan2(np.where(sy_v >= 0.0, r01, -r01), r11)
-    rpy_rad = np.empty((n, 3), dtype=np.float64)
-    if rpy_ref_deg is not None and len(rpy_ref_deg) > 0:
-        prev = np.radians(np.asarray(rpy_ref_deg[0], dtype=np.float64))
-    elif sing_p[0]:
-        prev = np.array([float(delta_sing[0]), float(pitch_c[0]), 0.0], dtype=np.float64)
-    else:
-        prev = np.array([float(roll_c[0]), float(pitch_c[0]), float(yaw_c[0])], dtype=np.float64)
-    two_pi = 2.0 * math.pi
-    for k in range(n):
-        if sing_p[k]:
-            p_k = prev[1] + ((float(pitch_c[k]) - prev[1] + math.pi) % two_pi - math.pi)
-            y_k = prev[2]
-            r_raw = (y_k + float(delta_sing[k])) if sy_v[k] >= 0.0 else (float(delta_sing[k]) - y_k)
-            r_k = prev[0] + ((r_raw - prev[0] + math.pi) % two_pi - math.pi)
-            cur = np.array([r_k, p_k, y_k], dtype=np.float64)
-        else:
-            c1 = np.array([
-                prev[0] + ((float(roll_c[k]) - prev[0] + math.pi) % two_pi - math.pi),
-                prev[1] + ((float(pitch_c[k]) - prev[1] + math.pi) % two_pi - math.pi),
-                prev[2] + ((float(yaw_c[k]) - prev[2] + math.pi) % two_pi - math.pi),
-            ], dtype=np.float64)
-            c2 = np.array([
-                prev[0] + ((float(roll_a[k]) - prev[0] + math.pi) % two_pi - math.pi),
-                prev[1] + ((float(pitch_a[k]) - prev[1] + math.pi) % two_pi - math.pi),
-                prev[2] + ((float(yaw_a[k]) - prev[2] + math.pi) % two_pi - math.pi),
-            ], dtype=np.float64)
-            cur = c1 if float(np.sum((c1 - prev) ** 2)) <= float(np.sum((c2 - prev) ** 2)) else c2
-        rpy_rad[k] = cur
-        prev = cur
-    rpy_deg = np.degrees(rpy_rad)
-    if rpy_ref_deg is not None and len(rpy_ref_deg) > 0:
+    from .plot_data import _R_batch_to_unwrapped_rpy_deg
+    init_rad = np.radians(np.asarray(rpy_ref_deg[0], dtype=np.float64)) if (rpy_ref_deg is not None and len(rpy_ref_deg) > 0) else None
+    rpy_deg = _R_batch_to_unwrapped_rpy_deg(R, init_rpy_rad=init_rad)
+    if init_rad is not None:
         rpy_deg[0] = np.asarray(rpy_ref_deg[0], dtype=np.float64)
     return rpy_deg, R
 
@@ -477,6 +514,45 @@ def _normalize_trajectory_points_for_3d(points, min_points=2):
     t, q_deg, xyz, _, _ = _normalize_trajectory_poses_for_3d(points, min_points=min_points)
     return t, q_deg, xyz
 
+def _bind_plot_tooltip(widget, text_or_fn):
+    tip_state = {"win": None}
+    def _hide(_evt=None):
+        tw = tip_state.get("win")
+        tip_state["win"] = None
+        if tw is not None:
+            try:
+                tw.destroy()
+            except Exception:
+                pass
+    def _show(_evt=None):
+        _hide()
+        txt = text_or_fn() if callable(text_or_fn) else str(text_or_fn or "")
+        txt = txt.strip()
+        if not txt:
+            return
+        try:
+            tw = tk.Toplevel(widget)
+            tw.wm_overrideredirect(True)
+            x = widget.winfo_rootx() + 12
+            y = widget.winfo_rooty() + widget.winfo_height() + 4
+            tw.wm_geometry(f"+{x}+{y}")
+            lbl = tk.Label(
+                tw, text=txt, justify="left", anchor="w",
+                background="#f8fafc", foreground="#0f172a",
+                relief="solid", borderwidth=1, padx=10, pady=6,
+                font=("Segoe UI", 9), wraplength=680,
+            )
+            lbl.pack()
+            tip_state["win"] = tw
+        except Exception:
+            tip_state["win"] = None
+    try:
+        widget.bind("<Enter>", _show, add="+")
+        widget.bind("<Leave>", _hide, add="+")
+        widget.bind("<Destroy>", _hide, add="+")
+    except Exception:
+        pass
+
 def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, reset_cb=None, parent_frame=None, cids_out=None, legend_cb=None):
     if isinstance(axes_or_ax, dict):
         axes_list = list(axes_or_ax.values())
@@ -484,9 +560,9 @@ def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, r
         axes_list = list(axes_or_ax)
     else:
         axes_list = [axes_or_ax]
-    ctrl_bar = parent_frame if parent_frame is not None else ttk.Frame(win, padding=(6, 2))
+    ctrl_bar = parent_frame if parent_frame is not None else ttk.Frame(win, padding=(14, 6, 14, 4))
     if parent_frame is None:
-        ctrl_bar.pack(fill="x", padx=4, pady=2)
+        ctrl_bar.pack(fill="x", padx=(14, 14), pady=(6, 4))
     legend_var = tk.BooleanVar(master=win, value=True)
     def set_legend_visible(visible=True):
         vis = bool(visible)
@@ -721,8 +797,8 @@ def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, r
 def show_path(root, points):
     from .plot_data import _close_mpl_figure, _teardown_mpl_tk_widgets, decimate_min_max_pixels
     _, _, xyz, R_tcp, _ = _normalize_trajectory_poses_for_3d(points, min_points=2, need_joints=False)
-    win = tk.Toplevel(root); win.title('OFFLINE · Đường quỹ đạo TCP theo thông số DH'); win.geometry('960x740')
-    top_ctrl = ttk.Frame(win, padding=(6, 2))
+    win = tk.Toplevel(root); win.title('OFFLINE · Đường quỹ đạo TCP theo thông số DH'); win.geometry('1020x760')
+    top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 4))
     top_ctrl.pack(fill='x')
     fig = Figure(figsize=(9,6)); ax = fig.add_subplot(111,projection='3d')
     if len(xyz) > 2000:
@@ -807,13 +883,30 @@ def show_path(root, points):
     win.destroy = on_close_path
     return win
 def show_simulation(root, points, on_complete=None):
-    from .dh_thuan import fk_all
-    from .plot_data import _close_mpl_figure, _teardown_mpl_tk_widgets
+    from .dh_thuan import fk_all_joints_batch
+    from .plot_data import (
+        DRAG_LOD_MAX_SEGMENTS,
+        DRAG_LOD_POINT_THRESHOLD,
+        DRAG_LOD_RESTORE_MS,
+        _close_mpl_figure,
+        _get_speed_heatmap_lut,
+        _teardown_mpl_tk_widgets,
+        compute_tcp_speed_profile,
+        decimate_drag_lod_points,
+        map_speeds_to_rgba_lut,
+    )
+    from mpl_toolkits.mplot3d.art3d import Line3DCollection
     t, q, tcp_all = _normalize_trajectory_points_for_3d(points, min_points=3)
+    _fk_sim_res = fk_all_joints_batch(np.radians(q), return_transforms=True)
+    if isinstance(_fk_sim_res, tuple) and len(_fk_sim_res) == 2:
+        all_frames_3d, all_T_batch = _fk_sim_res
+    else:
+        all_T_batch = _fk_sim_res
+        all_frames_3d = all_T_batch[:, :, :3, 3]
     win = tk.Toplevel(root)
     win.title("MÔ PHỎNG / OFFLINE · Khung dây Robot 3D theo quỹ đạo kế hoạch")
-    win.geometry("1040x760+20+20")
-    top_ctrl = ttk.Frame(win, padding=(6, 2))
+    win.geometry("1080x780+20+20")
+    top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 4))
     top_ctrl.pack(fill="x")
     fig = Figure(figsize=(9, 6), dpi=100)
     ax = fig.add_subplot(111, projection="3d")
@@ -821,10 +914,24 @@ def show_simulation(root, points, on_complete=None):
            xlabel="X (mm)", ylabel="Y (mm)", zlabel="Z (mm)")
     ax.set_autoscale_on(False)
     ax.set_box_aspect((2200, 2200, 2000))
+    full_sim_idx = np.unique(np.linspace(0, len(t) - 1, min(4000, len(t))).astype(int))
+    tcp_full_sim = tcp_all[full_sim_idx]
     sample_indexes = np.unique(np.linspace(0, len(t) - 1, min(500, len(t))).astype(int))
     tcp_path = tcp_all[sample_indexes]
-    ax.plot(tcp_path[:, 0], tcp_path[:, 1], tcp_path[:, 2],
+    sim_t_sub = t[sample_indexes]
+    sim_speeds = compute_tcp_speed_profile(tcp_path, timestamps=sim_t_sub, dt_s=0.04)
+    ref_path_line, = ax.plot(tcp_full_sim[:, 0], tcp_full_sim[:, 1], tcp_full_sim[:, 2],
             color="#9ca3af", linewidth=1, linestyle="--", label="Quỹ đạo TCP dự kiến")
+    sim_speed_collection = Line3DCollection([], lw=2.8, alpha=0.95)
+    try:
+        ax.add_collection3d(sim_speed_collection, autolim=False)
+    except TypeError:
+        ax.add_collection3d(sim_speed_collection)
+    if len(tcp_path) >= 2 and len(sim_speeds) > 0:
+        sim_segs = np.stack([tcp_path[:-1], tcp_path[1:]], axis=1)
+        sim_speed_collection.set_segments(sim_segs)
+        sim_speed_collection.set_color(map_speeds_to_rgba_lut(sim_speeds))
+    sim_speed_collection.set_visible(False)
     robot_line, = ax.plot([], [], [], "o-", color="#2563eb", linewidth=3, label="Robot mô phỏng")
     trail_line, = ax.plot([], [], [], ".-", color="#ea580c", linewidth=2, markersize=3, label="Đường TCP đã mô phỏng")
     tcp_marker, = ax.plot([], [], [], "o", color="#dc2626", markersize=6)
@@ -832,6 +939,7 @@ def show_simulation(root, points, on_complete=None):
     tcp_y_line, = ax.plot([], [], [], "-", color="#22c55e", linewidth=2.0, label="Trục TCP Y (Xanh lá)")
     tcp_z_line, = ax.plot([], [], [], "-", color="#2563eb", linewidth=2.2, label="Trục TCP Z (Mũi công cụ)")
     show_ori_sim_var = tk.BooleanVar(master=win, value=True)
+    show_speed_sim_var = tk.BooleanVar(master=win, value=False)
     ax.legend(loc="upper left", fontsize=8)
     canvas = FigureCanvasTkAgg(fig, master=win)
     canvas.get_tk_widget().pack(fill="both", expand=True)
@@ -856,33 +964,35 @@ def show_simulation(root, points, on_complete=None):
         win, text="MÔ PHỎNG NGOẠI TUYẾN · không kết nối và không gửi lệnh tới STM32",
         foreground="#9a3412",
     )
-    status.pack(fill="x", padx=8, pady=4)
+    status.pack(fill="x", padx=(14, 14), pady=(6, 4))
     slider_value = tk.DoubleVar(value=0)
     slider = ttk.Scale(win, from_=0, to=len(t) - 1, variable=slider_value)
-    slider.pack(fill="x", padx=8)
+    slider.pack(fill="x", padx=(14, 14), pady=(0, 6))
     state = {"playing": False, "started": 0.0, "offset": 0.0}
     _tick_id = None
     _closing = False
     import time
-    fast_cache = FastBlitAxisCache(ax, canvas, [robot_line, trail_line, tcp_marker, tcp_x_line, tcp_y_line, tcp_z_line])
+    fast_cache = FastBlitAxisCache(ax, canvas, [ref_path_line, sim_speed_collection, robot_line, trail_line, tcp_marker, tcp_x_line, tcp_y_line, tcp_z_line])
     win.fast_cache = fast_cache
     scrubber = FastCursorScrubber(tcp_marker, trail_line, sample_indexes, tcp_path)
+    _sim_tri_buf = np.empty((3, 3, 2), dtype=np.float64)
     def draw(*_):
         if _closing:
             return
         index = min(len(t) - 1, max(0, round(slider_value.get())))
-        T_all = fk_all(np.radians(q[index]))
-        frames = T_all[:, :3, 3]
+        frames = all_frames_3d[index]
         robot_line.set_data_3d(frames[:, 0], frames[:, 1], frames[:, 2])
         scrubber.scrub_to(index, frames[-1])
         if show_ori_sim_var.get():
             p6 = frames[-1]
-            R6 = T_all[-1, :3, :3]
+            R6 = all_T_batch[index, -1, :3, :3]
             l_tri = 80.0
             for _ax_ln, _col_i in ((tcp_x_line, 0), (tcp_y_line, 1), (tcp_z_line, 2)):
                 _ax_ln.set_visible(True)
-                _end = p6 + l_tri * R6[:, _col_i]
-                _ax_ln.set_data_3d([p6[0], _end[0]], [p6[1], _end[1]], [p6[2], _end[2]])
+                tb = _sim_tri_buf[_col_i]
+                tb[:, 0] = p6
+                tb[:, 1] = p6 + l_tri * R6[:, _col_i]
+                _ax_ln.set_data_3d(tb[0], tb[1], tb[2])
         else:
             for _ax_ln in (tcp_x_line, tcp_y_line, tcp_z_line):
                 _ax_ln.set_visible(False)
@@ -893,6 +1003,90 @@ def show_simulation(root, points, on_complete=None):
         if not fast_cache.render_frame():
             canvas.draw_idle()
     ttk.Checkbutton(top_ctrl, text="Hướng TCP (RPY)", variable=show_ori_sim_var, command=draw).pack(side="left", padx=4)
+    def _toggle_sim_speed_heatmap():
+        sim_speed_collection.set_visible(bool(show_speed_sim_var.get()))
+        fast_cache.mark_dirty()
+        draw()
+    ttk.Checkbutton(top_ctrl, text="Bản đồ nhiệt ||V_tcp||", variable=show_speed_sim_var, command=_toggle_sim_speed_heatmap).pack(side="left", padx=4)
+    def _set_sim_speed_heatmap(enable=True, vmax_mm_s=None):
+        if vmax_mm_s is not None and float(vmax_mm_s) > 1e-6 and len(sim_speeds) > 0:
+            sim_speed_collection.set_color(map_speeds_to_rgba_lut(sim_speeds, vmax_mm_s=vmax_mm_s))
+        show_speed_sim_var.set(bool(enable))
+        _toggle_sim_speed_heatmap()
+    def _get_sim_speed_heatmap_values():
+        if len(sim_speeds) == 0:
+            return {"points_count": len(tcp_path), "min_speed_mm_s": 0.0, "max_speed_mm_s": 0.0, "mean_speed_mm_s": 0.0, "speed_array": []}
+        return {
+            "points_count": int(len(tcp_path)),
+            "min_speed_mm_s": float(np.min(sim_speeds)),
+            "max_speed_mm_s": float(np.max(sim_speeds)),
+            "mean_speed_mm_s": float(np.mean(sim_speeds)),
+            "speed_array": sim_speeds.tolist(),
+        }
+    win.speed_heatmap_collection = sim_speed_collection
+    win.set_show_speed_heatmap = _set_sim_speed_heatmap
+    win.set_show_tcp_speed_heatmap = _set_sim_speed_heatmap
+    win.get_show_speed_heatmap = lambda: bool(show_speed_sim_var.get())
+    win.get_show_tcp_speed_heatmap = win.get_show_speed_heatmap
+    win.get_tcp_speed_heatmap_values = _get_sim_speed_heatmap_values
+    win.get_speed_heatmap_values = _get_sim_speed_heatmap_values
+    _sim_lod = {"active": False, "down": False, "after_id": None}
+    def _cancel_sim_lod():
+        aid = _sim_lod["after_id"]
+        _sim_lod["after_id"] = None
+        if aid is not None:
+            try:
+                win.after_cancel(aid)
+            except Exception:
+                pass
+    def _set_sim_drag_lod_active(active=True):
+        _cancel_sim_lod()
+        _sim_lod["active"] = bool(active)
+        fast_cache.set_drag_fast_mode(_sim_lod["active"])
+        pts_lod = decimate_drag_lod_points(tcp_full_sim, active_drag=_sim_lod["active"])
+        ref_path_line.set_data_3d(pts_lod[:, 0], pts_lod[:, 1], pts_lod[:, 2])
+        fast_cache.mark_dirty()
+        if not _closing:
+            if not fast_cache.render_frame():
+                canvas.draw_idle()
+        return _get_sim_drag_lod_state()
+    def _get_sim_drag_lod_state():
+        v3d = getattr(ref_path_line, "_verts3d", None)
+        disp_n = len(v3d[0]) if (v3d is not None and len(v3d) > 0) else len(tcp_full_sim)
+        return {
+            "active": bool(_sim_lod["active"]),
+            "full_segments": max(0, int(len(tcp_full_sim)) - 1),
+            "displayed_segments": max(0, int(disp_n) - 1),
+            "threshold": DRAG_LOD_POINT_THRESHOLD,
+            "max_segments": DRAG_LOD_MAX_SEGMENTS,
+            "restore_ms": DRAG_LOD_RESTORE_MS,
+        }
+    def _sim_on_press(evt):
+        if getattr(evt, "inaxes", ax) is not ax and getattr(evt, "inaxes", None) is not None:
+            return
+        _sim_lod["down"] = True
+        _cancel_sim_lod()
+    def _sim_on_motion(_evt):
+        if _sim_lod["down"] and len(tcp_full_sim) > DRAG_LOD_POINT_THRESHOLD and not _sim_lod["active"]:
+            _set_sim_drag_lod_active(True)
+    def _sim_on_release(_evt):
+        _sim_lod["down"] = False
+        if _sim_lod["active"]:
+            _cancel_sim_lod()
+            try:
+                _sim_lod["after_id"] = win.after(DRAG_LOD_RESTORE_MS, lambda: _set_sim_drag_lod_active(False))
+                return
+            except Exception:
+                pass
+            _set_sim_drag_lod_active(False)
+    try:
+        _cids_sim.append(canvas.mpl_connect("button_press_event", _sim_on_press))
+        _cids_sim.append(canvas.mpl_connect("motion_notify_event", _sim_on_motion))
+        _cids_sim.append(canvas.mpl_connect("button_release_event", _sim_on_release))
+    except Exception:
+        pass
+    win.set_drag_lod_active = _set_sim_drag_lod_active
+    win.get_drag_lod_state = _get_sim_drag_lod_state
     slider.configure(command=draw)
     def tick():
         nonlocal _tick_id
@@ -959,6 +1153,7 @@ def show_simulation(root, points, on_complete=None):
         if _closing:
             return
         _closing = True
+        _cancel_sim_lod()
         state["playing"] = False
         if _tick_id is not None:
             try:
@@ -967,6 +1162,7 @@ def show_simulation(root, points, on_complete=None):
                 pass
             _tick_id = None
         try:
+            sim_speed_collection.set_segments([])
             fast_cache.close()
         except Exception:
             pass
@@ -989,17 +1185,25 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     from .dh_thuan import fk_all, fk_all_joints_batch
     from .plot_data import (
         _close_mpl_figure,
+        _decimate_trail_with_timestamps,
         _ensure_geom_wire_constants,
+        _get_speed_heatmap_lut,
         _teardown_mpl_tk_widgets,
         compute_link_proximity_segments_batch,
+        compute_tcp_speed_profile,
         compute_trajectory_curvature,
+        decimate_drag_lod_points,
         decimate_peaks,
         get_cached_workspace_wireframe,
+        map_speeds_to_rgba_lut,
+        DRAG_LOD_MAX_SEGMENTS,
+        DRAG_LOD_POINT_THRESHOLD,
+        DRAG_LOD_RESTORE_MS,
     )
     win = tk.Toplevel(root)
     win.title(title)
-    win.geometry("1150x740+20+20")
-    top_ctrl = ttk.Frame(win, padding=4)
+    win.geometry("1200x760+20+20")
+    top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 4))
     top_ctrl.pack(fill="x")
     top_ctrl_row1 = ttk.Frame(top_ctrl)
     top_ctrl_row1.pack(fill="x", pady=(0, 2))
@@ -1029,6 +1233,8 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     ttk.Checkbutton(top_ctrl_row2, text="Elip linh hoạt", variable=show_ellipsoid, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_curvature = tk.BooleanVar(value=False)
     ttk.Checkbutton(top_ctrl_row2, text="Độ cong (Heatmap)", variable=show_curvature, command=_on_toggle_visibility).pack(side="left", padx=3)
+    show_speed_heatmap = tk.BooleanVar(value=False)
+    ttk.Checkbutton(top_ctrl_row2, text="Tốc độ TCP (Heatmap)", variable=show_speed_heatmap, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_error_hud = tk.BooleanVar(value=True)
     ttk.Checkbutton(top_ctrl_row2, text="Bảng sai lệch (HUD)", variable=show_error_hud, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_tcp_frame = tk.BooleanVar(value=False)
@@ -1057,6 +1263,10 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         for tag in ("calc", "stm", "enc"):
             _saved_trails[tag].clear()
             _trail_timestamps[tag].clear()
+        _last_trail_ingest_sig_w.clear()
+        _last_trail_draw_sig_w.clear()
+        _hm_cache_state["speed_sig"] = None
+        _hm_cache_state["curv_sig"] = None
         trail_calc.set_data_3d([], [], [])
         trail_stm.set_data_3d([], [], [])
         trail_enc.set_data_3d([], [], [])
@@ -1069,6 +1279,9 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         ellipsoid_artist.set_data_3d([], [], [])
         curvature_collection.set_segments([])
         curvature_collection.set_visible(False)
+        speed_heatmap_collection.set_segments([])
+        speed_heatmap_collection.set_visible(False)
+        _live_3d_blit.mark_dirty()
         if not show_error_hud.get():
             hud_artist.set_text("")
         nonlocal _last_hud_key_win
@@ -1100,9 +1313,9 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     robot_calc, = ax.plot([], [], [], "o-", lw=3.0, color="#2563eb", label="Robot Tính toán")
     robot_stm, = ax.plot([], [], [], "o-", lw=2.5, color="#16a34a", label="Robot STM32")
     robot_enc, = ax.plot([], [], [], "o-", lw=2.0, color="#ea580c", label="Robot Encoder")
-    trail_calc, = ax.plot([], [], [], ":", lw=1.5, color="#3b82f6", label="TCP Tính toán")
-    trail_stm, = ax.plot([], [], [], ".-", lw=1.5, markersize=3, color="#22c55e", label="TCP STM32")
-    trail_enc, = ax.plot([], [], [], ".-", lw=1.5, markersize=3, color="#f97316", label="TCP Encoder")
+    trail_calc, = ax.plot([], [], [], "--", lw=1.5, color="#3b82f6", label="TCP Tính toán")
+    trail_stm, = ax.plot([], [], [], ":", lw=1.5, color="#22c55e", label="TCP STM32")
+    trail_enc, = ax.plot([], [], [], "-.", lw=1.5, color="#f97316", label="TCP Encoder")
     ghost_calc, = ax.plot([], [], [], "-", lw=3.5, color="#3b82f6", alpha=0.35, label="Ghost Tính toán")
     ghost_stm, = ax.plot([], [], [], "-", lw=3.5, color="#22c55e", alpha=0.35, label="Ghost STM32")
     ghost_enc, = ax.plot([], [], [], "-", lw=3.5, color="#f97316", alpha=0.35, label="Ghost Encoder")
@@ -1127,6 +1340,15 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     except TypeError:
         ax.add_collection3d(curvature_collection)
     curvature_collection.set_visible(False)
+    speed_heatmap_cmap = mcolors.LinearSegmentedColormap.from_list(
+        "tcp_speed_heatmap_win", ["#0284c7", "#10b981", "#f59e0b", "#ef4444"]
+    )
+    speed_heatmap_collection = Line3DCollection([], cmap=speed_heatmap_cmap, lw=2.8, alpha=0.95)
+    try:
+        ax.add_collection3d(speed_heatmap_collection, autolim=False)
+    except TypeError:
+        ax.add_collection3d(speed_heatmap_collection)
+    speed_heatmap_collection.set_visible(False)
     envelope_artist, = ax.plot([], [], [], ":", lw=1.2, color="#64748b", alpha=0.7, label="Vùng bao không gian")
     tcp_frame_x, = ax.plot([], [], [], "-", lw=2.0, color="#ef4444", label="Trục TCP X (Đỏ)")
     tcp_frame_y, = ax.plot([], [], [], "-", lw=2.0, color="#22c55e", label="Trục TCP Y (Xanh lá)")
@@ -1139,7 +1361,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         horizontalalignment="right",
         verticalalignment="top",
         fontsize=8,
-        family="monospace",
+        family="sans-serif",
         bbox=dict(boxstyle="round,pad=0.5", facecolor="#0f172a", edgecolor="#475569", alpha=0.85),
         color="#f8fafc",
         zorder=100
@@ -1180,16 +1402,19 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         _cb_cids.append(canvas.mpl_connect("scroll_event", _on_scroll_3d_win))
     except Exception:
         pass
-    nav_ctrl = ttk.Frame(win, padding=(6, 2))
+    nav_ctrl = ttk.Frame(win, padding=(14, 4, 14, 4))
     nav_ctrl.pack(fill="x", before=main_frame)
     attach_unified_view_controls(
         win, fig, ax, canvas, is_3d=True, reset_cb=reset_view, parent_frame=nav_ctrl
     )
-    status = ttk.Label(win, text="Đồ họa 3D Robot 6-DOF · 3 Mô hình: Tính toán / Xung STM32 / Encoder")
-    status.pack(side="bottom", anchor="w", padx=6, pady=2)
+    status = ttk.Label(win, text="Đồ họa 3D Robot 6-DOF  |  3 Mô hình: Kế hoạch · Xung STM32 · Encoder")
+    status.pack(side="bottom", anchor="w", padx=(14, 14), pady=(6, 4))
     _last_angles = {"calc": None, "stm": None, "enc": None}
     _saved_trails = {"calc": [], "stm": [], "enc": []}
     _trail_timestamps = {"calc": [], "stm": [], "enc": []}
+    _last_trail_ingest_sig_w = {}
+    _last_trail_draw_sig_w = {}
+    _hm_cache_state = {"speed_sig": None, "curv_sig": None, "segs_buf": None, "rgba_buf": None}
     _last_label_texts = [["0.000°", "0.000°", "0.000°"] for _ in range(6)]
     _last_hud_key_win = None
     _closing = False
@@ -1220,6 +1445,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         if len(t_arr) >= n_new:
             return t_arr[-n_new:].tolist()
         return None
+    _win_lod_state = {"active": False, "down": False, "after_id": None, "last_call_t": 0.0, "dt_call": 1.0}
     def update_view(q_calc=None, q_stm=None, q_enc=None, trails=None, trail_times=None, motion_mode=None):
         if motion_mode is not None:
             set_robot3d_motion_mode_info(motion_mode)
@@ -1230,6 +1456,9 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                 return
         except Exception:
             return
+        _now_uv = time.monotonic()
+        _win_lod_state["dt_call"] = _now_uv - _win_lod_state["last_call_t"]
+        _win_lod_state["last_call_t"] = _now_uv
         saved_cam = (ax.elev, ax.azim, ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d())
         if q_calc is not None: _last_angles["calc"] = q_calc
         if q_stm is not None: _last_angles["stm"] = q_stm
@@ -1276,7 +1505,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                 _cached_tcp_views[tag] = (tuple(q_vec.tolist()), xyz[-1])
         elif len(active_models) == 1:
             tag, q_vec, artist = active_models[0]
-            xyz = fk_all(np.radians(q_vec))[:, :3, 3]
+            xyz = fk_all_joints_batch(np.radians(q_vec[None, :]))[0]
             artist.set_data_3d(xyz[:, 0], xyz[:, 1], xyz[:, 2])
             _cached_tcp_views[tag] = (tuple(q_vec.tolist()), xyz[-1])
         if trails is not None:
@@ -1287,7 +1516,29 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
             max_batch_n = max(batch_lens) if batch_lens else 0
             t_origin = now_mono - max(0, max_batch_n - 1) * dt_default
             for idx_tag, (tag, src_tr) in enumerate((("calc", c_tr), ("stm", s_tr), ("enc", e_tr))):
-                new_list = list(src_tr) if (src_tr is not None and len(src_tr)) else []
+                n_src = len(src_tr) if src_tr is not None else 0
+                if n_src > 0:
+                    p_first_w = src_tr[0]
+                    p_last_w = src_tr[-1]
+                    in_sig_w = (
+                        n_src,
+                        round(float(p_first_w[0]), 4),
+                        round(float(p_last_w[0]), 4),
+                        round(float(p_last_w[1]), 4),
+                        round(float(p_last_w[2]), 4),
+                    )
+                    if in_sig_w == _last_trail_ingest_sig_w.get(tag) and len(_saved_trails[tag]) == n_src:
+                        continue
+                    _last_trail_ingest_sig_w[tag] = in_sig_w
+                else:
+                    if _last_trail_ingest_sig_w.get(tag) == (0,) and len(_saved_trails[tag]) == 0:
+                        continue
+                    _last_trail_ingest_sig_w[tag] = (0,)
+                new_list = (
+                    src_tr[:, :3].copy()
+                    if (isinstance(src_tr, np.ndarray) and src_tr.ndim == 2 and src_tr.shape[1] >= 3)
+                    else (list(src_tr) if n_src > 0 else [])
+                )
                 prev_ts = _trail_timestamps[tag]
                 n_new = len(new_list)
                 n_old = len(prev_ts)
@@ -1307,6 +1558,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                         prev_ts[:-1] = prev_ts[1:]
                         prev_ts[-1] = now_mono
                 _saved_trails[tag] = new_list
+                _last_trail_draw_sig_w.pop(tag, None)
         tcp_vis = bool(show_tcp.get())
         if tcp_vis:
             for tag, flag_var, t_art in (
@@ -1318,17 +1570,33 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                 m_vis = bool(flag_var.get())
                 t_art.set_visible(m_vis)
                 if m_vis and len(tr_pts):
-                    p = tr_pts if (isinstance(tr_pts, np.ndarray) and tr_pts.dtype == np.float64) else np.asarray(tr_pts, dtype=np.float64)
-                    if p.size > 0 and not (float(np.sum(p)) * 0.0 == 0.0):
-                        p = p[np.all(np.isfinite(p), axis=1)]
-                    if len(p) > 300:
-                        t_dummy = np.arange(len(p), dtype=np.float64)
-                        _, p = decimate_peaks(t_dummy, p, max_points=300)
-                    t_art.set_data_3d(p[:, 0], p[:, 1], p[:, 2])
+                    last_tp = tr_pts[-1]
+                    n_tp = len(tr_pts)
+                    prev_nw = _last_trail_draw_sig_w.get(f"_n_{tag}", 0)
+                    _last_trail_draw_sig_w[f"_n_{tag}"] = n_tp
+                    lod_w = bool(_win_lod_state["active"])
+                    is_inc_w = (_win_lod_state["dt_call"] < 0.045) and (0 <= (n_tp - prev_nw) <= 8) and not lod_w
+                    draw_sig_w = (
+                        (n_tp // 4, lod_w, True)
+                        if (n_tp > 200 and is_inc_w)
+                        else (n_tp, round(float(last_tp[0]), 4), round(float(last_tp[1]), 4), round(float(last_tp[2]), 4), lod_w, is_inc_w)
+                    )
+                    if _last_trail_draw_sig_w.get(tag) != draw_sig_w:
+                        _last_trail_draw_sig_w[tag] = draw_sig_w
+                        p = tr_pts if (isinstance(tr_pts, np.ndarray) and tr_pts.dtype == np.float64) else np.asarray(tr_pts, dtype=np.float64)
+                        if p.size > 0 and not (float(np.sum(p)) * 0.0 == 0.0):
+                            p = p[np.all(np.isfinite(p), axis=1)]
+                        if is_inc_w and len(p) > 120:
+                            p = p[np.linspace(0, len(p) - 1, 120, dtype=np.intp)]
+                        else:
+                            p = decimate_drag_lod_points(p, active_drag=lod_w)
+                        t_art.set_data_3d(p[:, 0], p[:, 1], p[:, 2])
                 else:
+                    _last_trail_draw_sig_w[tag] = None
                     t_art.set_data_3d([], [], [])
         else:
-            for t_art in (trail_calc, trail_stm, trail_enc):
+            for tag, t_art in (("calc", trail_calc), ("stm", trail_stm), ("enc", trail_enc)):
+                _last_trail_draw_sig_w[tag] = None
                 t_art.set_visible(False)
                 t_art.set_data_3d([], [], [])
         if show_envelope.get():
@@ -1425,23 +1693,84 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         if show_curvature.get():
             tr = _saved_trails.get("calc", [])
             if len(tr) >= 3:
-                pts = np.asarray(tr, dtype=float)
-                if len(pts) > 300:
-                    t_dummy = np.arange(len(pts))
-                    _, pts = decimate_peaks(t_dummy, pts, max_points=300)
-                kappa = compute_trajectory_curvature(pts)
-                segments = np.stack([pts[:-1], pts[1:]], axis=1)
-                vmax = max(0.005, float(np.percentile(kappa, 95)) if len(kappa) > 0 else 0.01)
-                colors = curv_cmap(np.clip(kappa / vmax, 0.0, 1.0))
-                curvature_collection.set_segments(segments)
-                curvature_collection.set_color(colors)
+                lp_c = tr[-1]
+                curv_sig_w = (len(tr), round(float(lp_c[0]), 4), round(float(lp_c[1]), 4), round(float(lp_c[2]), 4), True)
+                if _hm_cache_state["curv_sig"] != curv_sig_w:
+                    _hm_cache_state["curv_sig"] = curv_sig_w
+                    pts = np.asarray(tr, dtype=float)
+                    if len(pts) > 160:
+                        pts = pts[np.linspace(0, len(pts) - 1, 160, dtype=np.intp)]
+                    kappa = compute_trajectory_curvature(pts)
+                    segments = np.stack([pts[:-1], pts[1:]], axis=1)
+                    vmax = max(0.005, float(np.percentile(kappa, 95)) if len(kappa) > 0 else 0.01)
+                    colors = curv_cmap(np.clip(kappa / vmax, 0.0, 1.0))
+                    curvature_collection.set_segments(segments)
+                    curvature_collection.set_color(colors)
+                    curvature_collection._proj_ver = getattr(curvature_collection, "_proj_ver", 0) + 1
                 curvature_collection.set_visible(True)
             else:
+                _hm_cache_state["curv_sig"] = None
                 curvature_collection.set_segments([])
                 curvature_collection.set_visible(False)
         else:
+            _hm_cache_state["curv_sig"] = None
             curvature_collection.set_segments([])
             curvature_collection.set_visible(False)
+        if show_speed_heatmap.get():
+            spd_tag_w = getattr(win, "speed_heatmap_robot", "calc")
+            if spd_tag_w not in ("calc", "stm", "enc"):
+                spd_tag_w = "calc"
+            tr_spd_w = _saved_trails.get(spd_tag_w, [])
+            if len(tr_spd_w) >= 2:
+                lp_s = tr_spd_w[-1]
+                vmax_cfg_w = getattr(win, "speed_heatmap_vmax", None)
+                n_sw_full = len(tr_spd_w)
+                if n_sw_full > 160:
+                    spd_sig_w = (spd_tag_w, n_sw_full // 6, True, vmax_cfg_w)
+                else:
+                    spd_sig_w = (
+                        spd_tag_w,
+                        n_sw_full,
+                        round(float(lp_s[0]), 4),
+                        round(float(lp_s[1]), 4),
+                        round(float(lp_s[2]), 4),
+                        True,
+                        vmax_cfg_w,
+                    )
+                if _hm_cache_state["speed_sig"] != spd_sig_w:
+                    _hm_cache_state["speed_sig"] = spd_sig_w
+                    pts_sw, ts_sw = _decimate_trail_with_timestamps(
+                        tr_spd_w, _trail_timestamps.get(spd_tag_w), max_points=108
+                    )
+                    speeds_w = compute_tcp_speed_profile(pts_sw, timestamps=ts_sw, dt_s=0.04)
+                    n_seg_w = len(speeds_w)
+                    if n_seg_w > 0:
+                        sb = _hm_cache_state["segs_buf"]
+                        if sb is None or len(sb) < n_seg_w:
+                            sb = np.empty((max(160, n_seg_w), 2, 3), dtype=np.float64)
+                            _hm_cache_state["segs_buf"] = sb
+                        segs_sw = sb[:n_seg_w]
+                        segs_sw[:, 0, :] = pts_sw[:-1]
+                        segs_sw[:, 1, :] = pts_sw[1:]
+                        rb = _hm_cache_state["rgba_buf"]
+                        if rb is None or len(rb) < n_seg_w:
+                            rb = np.empty((max(160, n_seg_w), 4), dtype=np.float32)
+                            _hm_cache_state["rgba_buf"] = rb
+                        colors_sw = map_speeds_to_rgba_lut(speeds_w, vmax_mm_s=vmax_cfg_w, out=rb[:n_seg_w])
+                        speed_heatmap_collection.set_segments(segs_sw)
+                        speed_heatmap_collection.set_color(colors_sw)
+                        speed_heatmap_collection._proj_ver = getattr(speed_heatmap_collection, "_proj_ver", 0) + 1
+                    else:
+                        speed_heatmap_collection.set_segments([])
+                speed_heatmap_collection.set_visible(len(speed_heatmap_collection._segments3d) > 0)
+            else:
+                _hm_cache_state["speed_sig"] = None
+                speed_heatmap_collection.set_segments([])
+                speed_heatmap_collection.set_visible(False)
+        else:
+            _hm_cache_state["speed_sig"] = None
+            speed_heatmap_collection.set_segments([])
+            speed_heatmap_collection.set_visible(False)
         if show_error_hud.get():
             try:
                 tcps = get_tcp_positions()
@@ -1505,7 +1834,20 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
             ax.set_ylim3d(saved_cam[3])
         if ax.get_zlim3d() != saved_cam[4]:
             ax.set_zlim3d(saved_cam[4])
-        canvas.draw_idle()
+        if not show_envelope.get():
+            if not _live_3d_blit.render_frame():
+                canvas.draw_idle()
+        else:
+            _live_3d_blit.mark_dirty()
+            canvas.draw_idle()
+    _live_3d_blit = FastBlitAxisCache(
+        ax, canvas,
+        [robot_calc, robot_stm, robot_enc, trail_calc, trail_stm, trail_enc,
+         ghost_calc, ghost_stm, ghost_enc, vel_calc, vel_stm, vel_enc,
+         ellipsoid_artist, curvature_collection, speed_heatmap_collection,
+         tcp_frame_x, tcp_frame_y, tcp_frame_z, hud_artist],
+    )
+    win.fast_cache = _live_3d_blit
     _poll_id = None
     _last_telemetry_sig = None
     def poll():
@@ -1550,6 +1892,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                             bool(show_velocity.get()),
                             bool(show_ellipsoid.get()),
                             bool(show_curvature.get()),
+                            bool(show_speed_heatmap.get()),
                             bool(show_error_hud.get()),
                             bool(show_tcp_frame.get()),
                         ),
@@ -1562,15 +1905,84 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         if not _closing:
             try:
                 if win.winfo_exists():
-                    _poll_id = win.after(40, poll)
+                    _poll_id = win.after(16, poll)
             except Exception:
                 _poll_id = None
     _cached_tcp_views = {}
+    def _cancel_win_lod():
+        aid = _win_lod_state["after_id"]
+        _win_lod_state["after_id"] = None
+        if aid is not None:
+            try:
+                win.after_cancel(aid)
+            except Exception:
+                pass
+    def _set_win_drag_lod_active(active=True):
+        _cancel_win_lod()
+        _win_lod_state["active"] = bool(active)
+        _live_3d_blit.set_drag_fast_mode(_win_lod_state["active"])
+        for _tg, _fv, _ta in (("calc", show_calc, trail_calc), ("stm", show_stm, trail_stm), ("enc", show_enc, trail_enc)):
+            _last_trail_draw_sig_w.pop(_tg, None)
+            _tr_p = _saved_trails.get(_tg, [])
+            if bool(_fv.get()) and bool(show_trail.get()) and len(_tr_p) > 0:
+                _arr_p = _tr_p if (isinstance(_tr_p, np.ndarray) and _tr_p.dtype == np.float64) else np.asarray(_tr_p, dtype=np.float64)
+                if _arr_p.size > 0 and not (float(np.sum(_arr_p)) * 0.0 == 0.0):
+                    _arr_p = _arr_p[np.all(np.isfinite(_arr_p), axis=1)]
+                _p_lod = decimate_drag_lod_points(_arr_p, active_drag=_win_lod_state["active"])
+                _ta.set_data_3d(_p_lod[:, 0], _p_lod[:, 1], _p_lod[:, 2])
+        _live_3d_blit.mark_dirty()
+        if not _closing:
+            if not _live_3d_blit.render_frame():
+                canvas.draw_idle()
+        return _get_win_drag_lod_state()
+    def _get_win_drag_lod_state():
+        full_n = max((len(_saved_trails.get(t, ())) for t in ("calc", "stm", "enc")), default=0)
+        disp_n = 0
+        for _ta in (trail_calc, trail_stm, trail_enc):
+            v3d = getattr(_ta, "_verts3d", None)
+            if v3d is not None and len(v3d) > 0:
+                disp_n = max(disp_n, len(v3d[0]))
+        return {
+            "active": bool(_win_lod_state["active"]),
+            "full_segments": max(0, int(full_n) - 1),
+            "displayed_segments": max(0, int(disp_n) - 1),
+            "threshold": DRAG_LOD_POINT_THRESHOLD,
+            "max_segments": DRAG_LOD_MAX_SEGMENTS,
+            "restore_ms": DRAG_LOD_RESTORE_MS,
+        }
+    def _win_on_press(evt):
+        if getattr(evt, "inaxes", ax) is not ax and getattr(evt, "inaxes", None) is not None:
+            return
+        _win_lod_state["down"] = True
+        _cancel_win_lod()
+    def _win_on_motion(_evt):
+        if not _win_lod_state["down"]:
+            return
+        max_pts_w = max((len(_saved_trails.get(t, ())) for t in ("calc", "stm", "enc")), default=0)
+        if max_pts_w > DRAG_LOD_POINT_THRESHOLD and not _win_lod_state["active"]:
+            _set_win_drag_lod_active(True)
+    def _win_on_release(_evt):
+        _win_lod_state["down"] = False
+        if _win_lod_state["active"]:
+            _cancel_win_lod()
+            try:
+                _win_lod_state["after_id"] = win.after(DRAG_LOD_RESTORE_MS, lambda: _set_win_drag_lod_active(False))
+                return
+            except Exception:
+                pass
+            _set_win_drag_lod_active(False)
+    try:
+        _cb_cids.append(canvas.mpl_connect("button_press_event", _win_on_press))
+        _cb_cids.append(canvas.mpl_connect("motion_notify_event", _win_on_motion))
+        _cb_cids.append(canvas.mpl_connect("button_release_event", _win_on_release))
+    except Exception:
+        pass
     def on_close_robot():
         nonlocal _closing, _poll_id
         if _closing:
             return
         _closing = True
+        _cancel_win_lod()
         if _poll_id is not None:
             try:
                 win.after_cancel(_poll_id)
@@ -1581,7 +1993,12 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         _saved_trails.clear()
         _last_angles.clear()
         try:
+            _live_3d_blit.close()
+        except Exception:
+            pass
+        try:
             curvature_collection.set_segments([])
+            speed_heatmap_collection.set_segments([])
             for _art in (robot_calc, robot_stm, robot_enc, trail_calc, trail_stm, trail_enc, ghost_calc, ghost_stm, ghost_enc, vel_calc, vel_stm, vel_enc, ellipsoid_artist, tcp_frame_x, tcp_frame_y, tcp_frame_z):
                 _art.set_data_3d([], [], [])
         except Exception:
@@ -1614,7 +2031,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                 if cached is not None and cached[0] == q_key:
                     tcp = cached[1]
                 else:
-                    tcp = fk_all(np.radians(q_val))[-1, :3, 3]
+                    tcp = fk_tcp_batch(np.radians(np.asarray(q_val[:6], dtype=np.float64)[None, :]))[0]
                     _cached_tcp_views[tag] = (q_key, tcp)
                 res[tag] = tuple(np.round(tcp, 4).tolist())
             else:
@@ -1861,6 +2278,8 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     win.get_tcp_positions = get_tcp_positions
     win.get_joint_angle_columns = get_joint_angle_columns
     win.get_joint_angles_table = get_joint_angles_table
+    win.set_drag_lod_active = _set_win_drag_lod_active
+    win.get_drag_lod_state = _get_win_drag_lod_state
     win.joint_labels = joint_labels
     win.export_tcp_trail_csv = export_tcp_trail_csv
     win.get_workspace_envelope = get_workspace_envelope
@@ -1881,6 +2300,43 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     win.set_show_curvature_heatmap = lambda val: (show_curvature.set(bool(val)), update_view())
     win.get_show_curvature_heatmap = lambda: show_curvature.get()
     win.get_curvature_values = get_curvature_values
+    win.speed_heatmap_vmax = None
+    win.speed_heatmap_robot = "calc"
+    win.speed_heatmap_collection = speed_heatmap_collection
+    def set_show_speed_heatmap_win(enable=True, vmax_mm_s=None, robot_type="calc"):
+        key = str(robot_type).lower() if robot_type is not None else "calc"
+        win.speed_heatmap_robot = "calc" if key in ("calc", "ly_thuyet", "theory", "tinh_toan", "1") else (
+            "stm" if key in ("stm", "xung_stm32", "stm32", "pulse", "2") else "enc"
+        )
+        win.speed_heatmap_vmax = float(vmax_mm_s) if (vmax_mm_s is not None and float(vmax_mm_s) > 0.0) else None
+        _hm_cache_state["speed_sig"] = None
+        show_speed_heatmap.set(bool(enable))
+        update_view()
+    def get_tcp_speed_heatmap_values_win(robot_type=None, dt_s=0.04):
+        key = str(robot_type).lower() if robot_type is not None else getattr(win, "speed_heatmap_robot", "calc")
+        tag = "calc" if key in ("calc", "ly_thuyet", "theory", "tinh_toan", "1") else (
+            "stm" if key in ("stm", "xung_stm32", "stm32", "pulse", "2") else "enc"
+        )
+        tr = _saved_trails.get(tag, [])
+        if len(tr) < 2:
+            return {"points_count": len(tr), "min_speed_mm_s": 0.0, "max_speed_mm_s": 0.0, "mean_speed_mm_s": 0.0, "speed_array": []}
+        pts = np.asarray(tr, dtype=np.float64)
+        speeds = compute_tcp_speed_profile(pts, timestamps=_trail_timestamps.get(tag), dt_s=dt_s)
+        if len(speeds) == 0:
+            return {"points_count": len(pts), "min_speed_mm_s": 0.0, "max_speed_mm_s": 0.0, "mean_speed_mm_s": 0.0, "speed_array": []}
+        return {
+            "points_count": int(len(pts)),
+            "min_speed_mm_s": float(np.min(speeds)),
+            "max_speed_mm_s": float(np.max(speeds)),
+            "mean_speed_mm_s": float(np.mean(speeds)),
+            "speed_array": speeds.tolist(),
+        }
+    win.set_show_speed_heatmap = set_show_speed_heatmap_win
+    win.set_show_tcp_speed_heatmap = set_show_speed_heatmap_win
+    win.get_show_speed_heatmap = lambda: bool(show_speed_heatmap.get())
+    win.get_show_tcp_speed_heatmap = win.get_show_speed_heatmap
+    win.get_tcp_speed_heatmap_values = get_tcp_speed_heatmap_values_win
+    win.get_speed_heatmap_values = get_tcp_speed_heatmap_values_win
     def set_trajectory(calc_pts=None, stm_pts=None, enc_pts=None, dt_s=0.04, trail_times=None, *, calc_trail=None, stm_trail=None, enc_trail=None):
         if calc_pts is None and calc_trail is not None:
             calc_pts = calc_trail
@@ -1895,6 +2351,10 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         t_origin = now_mono - max(0, max_n - 1) * max(0.0, dt_step)
         for idx_tag, (tag, pts_in) in enumerate((("calc", calc_pts), ("stm", stm_pts), ("enc", enc_pts))):
             if pts_in is not None:
+                _last_trail_ingest_sig_w.pop(tag, None)
+                _last_trail_draw_sig_w.pop(tag, None)
+                _hm_cache_state["speed_sig"] = None
+                _hm_cache_state["curv_sig"] = None
                 pts_list = np.asarray(pts_in, dtype=float).reshape((-1, 3)).tolist()
                 _saved_trails[tag] = pts_list
                 n_pts = len(pts_list)
@@ -1950,9 +2410,8 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         return {"x_mm": float(p[0]), "y_mm": float(p[1]), "z_mm": float(p[2]), "roll_deg": float(ori["roll_deg"]), "pitch_deg": float(ori["pitch_deg"]), "yaw_deg": float(ori["yaw_deg"])}
     def set_robot3d_motion_mode_info(info=None):
         from .plot_data import format_motion_mode_badge
-        txt = format_motion_mode_badge(info)
-        if txt:
-            robot3d_mode_badge_var.set(txt)
+        txt = format_motion_mode_badge(info) if info is not None else ""
+        robot3d_mode_badge_var.set(txt)
         return txt
     win.set_motion_mode_info = set_robot3d_motion_mode_info
     win.set_show_tcp_frame = set_show_tcp_frame
@@ -1975,11 +2434,11 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     }
     win = tk.Toplevel(root)
     win.title(title_map.get(mode_key, "ĐỒ THỊ KHÔNG GIAN KHỚP"))
-    win.geometry("1100x780+40+40")
-    top_ctrl = ttk.Frame(win, padding=4)
+    win.geometry("1220x820+40+40")
+    top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 4))
     top_ctrl.pack(fill="x")
     top_ctrl_row1 = ttk.Frame(top_ctrl)
-    top_ctrl_row1.pack(fill="x", pady=(0, 2))
+    top_ctrl_row1.pack(fill="x", pady=(0, 4))
     top_ctrl_row2 = ttk.Frame(top_ctrl)
     top_ctrl_row2.pack(fill="x")
     win.top_ctrl = top_ctrl
@@ -2035,11 +2494,15 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
         if getattr(dothi, "_last_data", None) is not None:
             t_s, t_e = getattr(dothi, "_last_time_axes", (None, None))
             t_lim = getattr(dothi, "t_end_limit", None)
-            sub_w.dothi.set_data(*dothi._last_data, t_stm=t_s, t_enc=t_e, t_end=t_lim)
+            qr, tr = getattr(dothi, "_last_raw", (None, None))
+            mm = getattr(dothi, "motion_mode_info", None)
+            sub_w.dothi.set_data(*dothi._last_data, t_stm=t_s, t_enc=t_e, t_end=t_lim, motion_mode=mm, q_raw=qr, raw_times=tr)
+            if mm is not None:
+                sub_w.set_motion_mode_info(mm)
         return sub_w
     ttk.Button(top_ctrl_row1, text="+ Mở riêng khớp", command=_open_detached_single_joint).pack(side="left", padx=3)
     ttk.Button(top_ctrl_row1, text="Reset View", command=dothi.reset_time_window).pack(side="left", padx=3)
-    nav_ctrl_joint = ttk.Frame(win, padding=(6, 2))
+    nav_ctrl_joint = ttk.Frame(win, padding=(14, 4, 14, 4))
     nav_ctrl_joint.pack(fill="x", before=dothi.canvas.get_tk_widget() if dothi.canvas is not None else None)
     attach_unified_view_controls(
         win, dothi.fig, dothi.axes, dothi.canvas, is_3d=False, reset_cb=dothi.reset_time_window,
@@ -2051,11 +2514,16 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     except Exception:
         pass
     mode_badge_var = tk.StringVar(master=win, value="")
-    ttk.Label(top_ctrl_row1, textvariable=mode_badge_var, foreground="#0f766e").pack(side="left", padx=6)
+    _joint_badge_tip = [""]
+    mode_badge_lbl = ttk.Label(top_ctrl_row1, textvariable=mode_badge_var, foreground="#0f766e", font=("Segoe UI", 9, "bold"))
+    mode_badge_lbl.pack(side="left", padx=(8, 4))
+    _bind_plot_tooltip(mode_badge_lbl, lambda: _joint_badge_tip[0])
     def set_motion_mode_info(info=None):
-        txt = dothi.set_motion_mode_info(info) if info is not None else dothi.set_motion_mode_info(None)
-        if txt:
-            mode_badge_var.set(txt)
+        from .plot_data import format_motion_mode_tooltip
+        txt = dothi.set_motion_mode_info(info) or ""
+        _joint_badge_tip[0] = format_motion_mode_tooltip(info) or txt
+        short_txt = txt if len(txt) <= 72 else (txt[:69].rstrip() + "…")
+        mode_badge_var.set(short_txt)
         return txt
     _poll_id = None
     _closing = False
@@ -2165,11 +2633,11 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
     from .plot_data import DoThiDescartes, lttb_downsampling
     win = tk.Toplevel(root)
     win.title("ĐỒ THỊ KHÔNG GIAN DESCARTES (TCP)")
-    win.geometry("1100x820+50+50")
-    top_ctrl = ttk.Frame(win, padding=4)
+    win.geometry("1220x840+50+50")
+    top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 4))
     top_ctrl.pack(fill="x")
     top_ctrl_row1 = ttk.Frame(top_ctrl)
-    top_ctrl_row1.pack(fill="x", pady=(0, 2))
+    top_ctrl_row1.pack(fill="x", pady=(0, 4))
     top_ctrl_row2 = ttk.Frame(top_ctrl)
     top_ctrl_row2.pack(fill="x")
     win.top_ctrl = top_ctrl
@@ -2229,13 +2697,18 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
             dothi.set_subplot_visibility(t_key, is_act)
     ttk.Button(top_ctrl_row2, text="Reset View", command=dothi.reset_time_window).pack(side="left", padx=4)
     cart_mode_badge_var = tk.StringVar(master=win, value="")
-    ttk.Label(top_ctrl_row2, textvariable=cart_mode_badge_var, foreground="#0f766e").pack(side="left", padx=6)
+    _cart_badge_tip = [""]
+    cart_mode_badge_lbl = ttk.Label(top_ctrl_row2, textvariable=cart_mode_badge_var, foreground="#0f766e", font=("Segoe UI", 9, "bold"))
+    cart_mode_badge_lbl.pack(side="left", padx=(8, 4))
+    _bind_plot_tooltip(cart_mode_badge_lbl, lambda: _cart_badge_tip[0])
     def set_cart_motion_mode_info(info=None):
-        txt = dothi.set_motion_mode_info(info) if info is not None else dothi.set_motion_mode_info(None)
-        if txt:
-            cart_mode_badge_var.set(txt)
+        from .plot_data import format_motion_mode_tooltip
+        txt = dothi.set_motion_mode_info(info) or ""
+        _cart_badge_tip[0] = format_motion_mode_tooltip(info) or txt
+        short_txt = txt if len(txt) <= 72 else (txt[:69].rstrip() + "…")
+        cart_mode_badge_var.set(short_txt)
         return txt
-    nav_ctrl_joint = ttk.Frame(win, padding=(6, 2))
+    nav_ctrl_joint = ttk.Frame(win, padding=(14, 4, 14, 4))
     nav_ctrl_joint.pack(fill="x", before=dothi.canvas.get_tk_widget() if dothi.canvas is not None else None)
     attach_unified_view_controls(
         win, dothi.fig, dothi.axes, dothi.canvas, is_3d=False, reset_cb=dothi.reset_time_window,
@@ -2254,7 +2727,7 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
         "t_stm", "stm_times", "xyz_stm", "stm_xyz",
         "t_enc", "enc_times", "xyz_enc", "enc_xyz",
         "rpy_plan", "rpy_calc", "rpy_stm", "rpy_enc",
-        "q_plan", "q_calc", "q_stm", "q_enc", "t_end", "preserve_view",
+        "q_plan", "q_calc", "q_stm", "q_enc", "t_end", "preserve_view", "motion_mode",
     )
     def _sig_val(item):
         if item is None:
@@ -2448,6 +2921,10 @@ def transfer_decimated_telemetry_to_joint(dothi, telemetry_data, *, preserve_vie
             kw["motion_mode"] = telemetry_data.get("motion_mode")
         if telemetry_data.get("q_raw") is not None:
             kw["q_raw"] = telemetry_data.get("q_raw")
+        if telemetry_data.get("t_raw") is not None:
+            kw["raw_times"] = telemetry_data.get("t_raw")
+        elif telemetry_data.get("raw_times") is not None:
+            kw["raw_times"] = telemetry_data.get("raw_times")
         t_stm = telemetry_data.get("t_stm")
         t_enc = telemetry_data.get("t_enc")
         if t_stm is not None or t_enc is not None:

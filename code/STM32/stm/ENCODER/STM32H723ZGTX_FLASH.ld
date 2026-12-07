@@ -35,15 +35,15 @@
 ENTRY(Reset_Handler)
 
 /* Highest address of the user mode stack */
-_estack = ORIGIN(RAM_D1) + LENGTH(RAM_D1);    /* end of RAM */
+_estack = ORIGIN(DTCMRAM) + LENGTH(DTCMRAM);    /* 550 MHz 0 wait-state DTCM top of stack */
 /* Generate a link error if heap and stack don't fit into RAM */
 _Min_Heap_Size = 0x200;      /* required amount of heap  */
-_Min_Stack_Size = 0x400; /* required amount of stack */
+_Min_Stack_Size = 0x4000; /* 16 KB stack guard covering worst-case nested ISR + dma_fill_half_pvt */
 
 /* Specify the memory areas */
 MEMORY
 {
-  ITCMRAM (xrw)    : ORIGIN = 0x00000000,   LENGTH = 64K
+  ITCMRAM (xrw)    : ORIGIN = 0x00000400,   LENGTH = 63K
   DTCMRAM (xrw)    : ORIGIN = 0x20000000,   LENGTH = 128K
   FLASH    (rx)    : ORIGIN = 0x08000000,   LENGTH = 1024K
   RAM_D1  (xrw)    : ORIGIN = 0x24000000,   LENGTH = 320K
@@ -121,7 +121,20 @@ SECTIONS
     KEEP (*(SORT(.fini_array.*)))
     KEEP (*(.fini_array*))
     PROVIDE_HIDDEN (__fini_array_end = .);
+    . = ALIGN(32); /* Align next LMA to 256-bit (32B) STM32H723 Flash ECC word boundary */
   } >FLASH
+
+  _siitcm = LOADADDR(.itcm_text);
+
+  .itcm_text :
+  {
+    . = ALIGN(4);
+    _sitcm = .;
+    *(.itcm_text)
+    *(.itcm_text*)
+    . = ALIGN(32); /* Pad .itcm_text LMA end to 32B Flash ECC word boundary before .data */
+    _eitcm = .;
+  } >ITCMRAM AT> FLASH
 
   /* used by the startup to initialize data */
   _sidata = LOADADDR(.data);
@@ -136,7 +149,7 @@ SECTIONS
     *(.RamFunc)        /* .RamFunc sections */
     *(.RamFunc*)       /* .RamFunc* sections */
 
-    . = ALIGN(4);
+    . = ALIGN(32); /* Pad .data LMA end to 32B Flash ECC word boundary */
     _edata = .;        /* define a global symbol at data end */
   } >RAM_D1 AT> FLASH
 
@@ -156,8 +169,19 @@ SECTIONS
     __bss_end__ = _ebss;
   } >RAM_D1
 
-  /* User_heap_stack section, used to check that there is enough RAM left */
-  ._user_heap_stack :
+  /* Ultra-fast 0 wait-state DTCM placed BEFORE heap/stack so _sbrk/_end never overlaps dtcm_vector_table or q[] */
+  .dtcm (NOLOAD) :
+  {
+    . = ALIGN(1024);
+    _sdtcm = .;
+    *(.dtcm)
+    *(.dtcm*)
+    . = ALIGN(8);
+    _edtcm = .;
+  } >DTCMRAM
+
+  /* User_heap_stack section on 0 wait-state 550 MHz DTCMRAM */
+  ._user_heap_stack (NOLOAD) :
   {
     . = ALIGN(8);
     PROVIDE ( end = . );
@@ -165,9 +189,9 @@ SECTIONS
     . = . + _Min_Heap_Size;
     . = . + _Min_Stack_Size;
     . = ALIGN(8);
-  } >RAM_D1
+  } >DTCMRAM
 
-  /* Dedicated Non-Cacheable DMA SRAM in D2 domain + ultra-fast DTCM */
+  /* Dedicated Non-Cacheable DMA SRAM in D2 domain */
   .d2_sram1 (NOLOAD) :
   {
     . = ALIGN(32);
@@ -183,14 +207,6 @@ SECTIONS
     *(.d2_sram2*)
     . = ALIGN(32);
   } >SRAM2_D2
-
-  .dtcm (NOLOAD) :
-  {
-    . = ALIGN(8);
-    *(.dtcm)
-    *(.dtcm*)
-    . = ALIGN(8);
-  } >DTCMRAM
 
   /* Remove information from the standard libraries */
   /DISCARD/ :

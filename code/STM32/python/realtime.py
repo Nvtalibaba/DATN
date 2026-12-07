@@ -10,6 +10,7 @@ import queue
 import struct
 import threading
 import time
+from binascii import crc_hqx as _crc_hqx
 import tkinter as tk
 from collections import deque
 from tkinter import ttk
@@ -43,6 +44,28 @@ os.environ.setdefault(
     ),
 )
 
+_MPL_UNICODE_FONT_CONFIGURED = False
+
+
+def _configure_matplotlib_unicode_fonts():
+    global _MPL_UNICODE_FONT_CONFIGURED
+    if _MPL_UNICODE_FONT_CONFIGURED:
+        return
+    mpl_mod = sys.modules.get("matplotlib")
+    if mpl_mod is None:
+        return
+    try:
+        rc = mpl_mod.rcParams
+        rc["font.family"] = "sans-serif"
+        cur_sans = list(rc.get("font.sans-serif") or ())
+        pref = ["Segoe UI", "Arial", "Tahoma", "DejaVu Sans"]
+        rc["font.sans-serif"] = pref + [f for f in cur_sans if f not in pref]
+        rc["axes.unicode_minus"] = False
+        _MPL_UNICODE_FONT_CONFIGURED = True
+    except Exception:
+        pass
+
+
 class _LazyMatplotlibProxy:
     __slots__ = ("_mod_name", "_attr_name", "_target")
 
@@ -56,6 +79,8 @@ class _LazyMatplotlibProxy:
         if tgt is None:
             import importlib
             mod = importlib.import_module(self._mod_name)
+            if self._mod_name.startswith("matplotlib"):
+                _configure_matplotlib_unicode_fonts()
             attr = self._attr_name
             tgt = getattr(mod, attr) if attr else mod
             self._target = tgt
@@ -94,8 +119,18 @@ PING, ARM, HOME, MOVE, STOP, STATUS, ACK, NACK = 1, 2, 3, 4, 5, 6, 7, 8
 DIAGNOSTIC = 10
 FIRMWARE_VERSION, ENABLE, APP_VERSION_QUERY, APP_VERSION_REPLY, BENCH = 10, 11, 12, 13, 14
 PAUSE, RESUME, CLEAR_HELD, BRAKE, BYPASS, MIN_PAUSE_APP_VERSION = 15, 16, 17, 18, 19, 29
-QUEUE_CAP = 16
+QUEUE_CAP = 64
+SUPPORTED_BAUDS = (460800, 921600, 2000000)
 NACK_QUEUE_FULL = 4
+NACK_UNKNOWN_COMMAND = 6
+PVT = 0x26
+SET_BAUD = ROBOT_SET_BAUD = 0x27
+FEED_OVERRIDE = CMD_FEED_OVERRIDE = ROBOT_FEED_OVERRIDE = 0x28
+PVT_BATCH = CMD_PVT_BATCH = ROBOT_PVT_BATCH = 0x29
+PVT_Q46 = CMD_PVT_Q46 = ROBOT_PVT_Q46 = 0x2A
+_PVT_STREAM_KINDS = (PVT, PVT_BATCH, PVT_Q46)
+SAFE_MOTOR_RPS_45V = (9.0, 8.5, 9.5, 10.0, 10.0, 6.0)
+SAFE_MOTOR_ACCEL_RPS2_45V = (25.0, 20.0, 22.0, 30.0, 30.0, 25.0)
 _SPARK_UNICODE_8 = (' ', '▂', '▃', '▄', '▅', '▆', '▇', '█')
 _LAZY_IMPORTS = {
     'Decoder': ('modules.protocol', 'Decoder', True, None),
@@ -110,32 +145,54 @@ _LAZY_IMPORTS = {
     '_decimate_minmax_envelope_batch': ('modules.views', 'decimate_minmax_envelope_batch', False, None),
     '_get_cached_workspace_wireframe': ('modules.plot_data', 'get_cached_workspace_wireframe', False, None),
     '_pack_command_burst_into': ('modules.protocol', 'pack_command_burst_into', False, None),
+    'apply_brush_lag_compensation': ('modules.trajectory', 'apply_brush_lag_compensation', False, None),
+    'apply_unified_zvd_shaper': ('modules.trajectory', 'apply_unified_zvd_shaper', False, None),
     'break_gaps': ('modules.plot_data', 'break_gaps', True, None),
+    'check_trajectory_workspace_clearance': ('modules.trajectory', 'check_trajectory_workspace_clearance', False, None),
+    'coalesce_collinear_pvt_segments': ('modules.trajectory', 'coalesce_collinear_pvt_segments', False, None),
     'compute_move_window_slots': ('modules.protocol', 'compute_move_window_slots', True, None),
+    'compute_tracking_rms_deg': ('modules.plot_data', 'compute_tracking_rms_deg', False, None),
     'decimate_min_max_pixels': ('modules.plot_data', 'decimate_min_max_pixels', False, None),
     'excel_cycle': ('modules.trajectory', 'excel_cycle', True, None),
     'extract_tcp_rpy_deg_from_joints': ('modules.plot_data', 'extract_tcp_rpy_deg_from_joints', True, None),
+    'feed_override_payload': ('modules.protocol', 'feed_override_payload', False, None),
     'fit_timing': ('modules.trajectory', 'fit_timing', True, None),
     'fk_all': ('modules.dh_thuan', 'fk_all', True, None),
     'fk_all_joints_batch': ('modules.dh_thuan', 'fk_all_joints_batch', False, None),
+    'fk_tcp_batch': ('modules.dh_thuan', 'fk_tcp_batch', False, None),
     'frame': ('modules.protocol', 'frame', True, None),
     'giai_ik': ('modules.trajectory_legacy', 'giai_ik', True, None),
     'load_csv': ('modules.trajectory', 'load_csv', True, None),
+    'manual_plan': ('modules.manual', 'plan_manual', True, None),
     'move_payload': ('modules.protocol', 'move_payload', True, None),
     'pack_frame_into': ('modules.protocol', 'pack_frame_into', True, None),
     'pack_move_frames_batch': ('modules.protocol', 'pack_move_frames_batch', False, None),
+    'pack_pvt_batch_frames': ('modules.protocol', 'pack_pvt_batch_frames', False, None),
+    'pack_pvt_frames_batch': ('modules.protocol', 'pack_pvt_frames_batch', True, None),
+    'pack_pvt_q46_frames': ('modules.protocol', 'pack_pvt_q46_frames', False, None),
     'parse_app_version': ('modules.protocol', 'parse_app_version', True, None),
     'parse_rx_diagnostics': ('modules.protocol', 'parse_rx_diagnostics', True, None),
     'parse_status': ('modules.protocol', 'parse_status', True, None),
     'parse_status_batch': ('modules.protocol', 'parse_status_batch', True, None),
     'pause_payload': ('modules.protocol', 'pause_payload', True, None),
+    'plan_manual': ('modules.manual', 'plan_manual', True, None),
+    'plan_manual_pvt': ('modules.manual', 'plan_manual_pvt', False, None),
     'plot_samples': ('modules.plot_data', 'plot_samples', True, None),
+    'precompute_q46_segments': ('modules.trajectory', 'precompute_q46_segments', False, None),
     'preflight_check_batch': ('modules.trajectory', 'preflight_check_batch', True, None),
+    'pvt_batch_payload': ('modules.protocol', 'pvt_batch_payload', False, None),
+    'pvt_payload': ('modules.protocol', 'pvt_payload', True, None),
+    'pvt_q46_payload': ('modules.protocol', 'pvt_q46_payload', False, None),
+    'unpack_pvt_q46_payload': ('modules.protocol', 'unpack_pvt_q46_payload', False, None),
     'quantities': ('modules.plot_data', 'quantities', True, None),
     'retime_phases': ('modules.trajectory', 'retime_phases', True, None),
     'segments_array_to_move_payloads': ('modules.trajectory', 'segments_array_to_move_payloads', True, None),
+    'set_baud_payload': ('modules.protocol', 'set_baud_payload', False, None),
+    'steps_per_degree_for_ppr': ('modules.thong_so_robot', 'steps_per_degree_for_ppr', False, None),
     'tao_d1_theo_buoc': ('modules.trajectory_legacy', 'tao_d1_theo_buoc', True, None),
+    'to_pvt_segments': ('modules.trajectory', 'to_pvt_segments', False, None),
     'to_segments': ('modules.trajectory', 'to_segments', True, None),
+    'toppra_time_parameterize': ('modules.trajectory', 'toppra_time_parameterize', False, None),
 }
 _UNRESOLVED_SYM = object()
 _LIST_PORTS_MOD = None
@@ -199,7 +256,7 @@ def get_diag_status_message(fault_mask: int, warning_type: str = None) -> tuple:
         return _DIAG_MSG_LUT[m]
     return ("alarm", f"ALARM mask lỗi {fault_mask}; cần đo và đối chiếu dây/driver")
 
-_FRAME_POOL = [bytearray(64) for _ in range(8)]
+_FRAME_POOL = [bytearray(136) for _ in range(8)]
 _FRAME_POOL_IDX = 0
 
 _STM32_PIDS = frozenset({0x5740, 0x374B, 0x3748, 0x3752, 0x374F})
@@ -428,8 +485,8 @@ class _TelemetryStats:
             ),
         }
 
-_FONT_HEADER = ("Segoe UI", 16, "bold")
-_FONT_SECTION = ("Segoe UI Semibold", 10)
+_FONT_HEADER = ("Segoe UI", 12, "bold")
+_FONT_SECTION = ("Segoe UI", 10, "bold")
 _FONT_DEFAULT = ("Segoe UI", 10)
 _FONT_BODY = ("Segoe UI", 10)
 _FONT_SMALL = ("Segoe UI", 9)
@@ -623,6 +680,25 @@ class _NumpyTelemetryRing(deque):
         full_data = np.concatenate((arr[h:], arr[:h]))
         return full_data[::step]
 
+    def get_tail_tracking_arrays(self, window=200):
+        cnt = self._count
+        arr = self._arr
+        if not cnt or arr is None:
+            empty = np.empty((0, 6), dtype=np.float64)
+            return empty, empty, empty
+        w = min(cnt, max(1, int(window or 200)))
+        if cnt < self._maxlen:
+            view = arr[cnt - w : cnt]
+        else:
+            h = self._head
+            if h >= w:
+                view = arr[h - w : h]
+            else:
+                part1 = arr[self._maxlen - (w - h) :]
+                part2 = arr[:h]
+                view = np.concatenate((part1, part2), axis=0) if h > 0 else part1
+        return view[:, 1:7], view[:, 7:13], view[:, 13:19]
+
     def get_direct_memoryviews(self):
         cnt = self._count
         arr = self._arr
@@ -641,9 +717,91 @@ class _NumpyTelemetryRing(deque):
         )
 
     def get_last_time(self):
-        if not self._count or self._arr is None:
-            return None
-        return float(self._arr[(self._head - 1) % self._maxlen, 0])
+        if self._count > 0 and self._arr is not None:
+            return float(self._arr[(self._head - 1) % self._maxlen, 0])
+        return self[-1][0] if len(self) else None
+
+
+class _AppPlotDataAdapter:
+    __slots__ = ("_app",)
+
+    def __init__(self, app):
+        self._app = app
+
+    def compute_tracking_rms_deg(self, window=200):
+        app = self._app
+        d = app.__dict__
+        hist = d.get("history")
+        w = max(1, int(window or 200))
+        fn = _rt_sym("compute_tracking_rms_deg")
+        ignore_enc = bool(d.get("ignore_encoder_hil", False))
+        if isinstance(hist, _NumpyTelemetryRing):
+            if hist._count <= 0:
+                return (0.0, 0.0)
+            act_w, cmd_w, plan_w = hist.get_tail_tracking_arrays(w)
+            has_act = (not ignore_enc) and act_w.size > 0 and bool(np.any(np.isfinite(act_w)))
+            has_cmd = cmd_w.size > 0 and bool(np.any(np.isfinite(cmd_w)))
+            has_plan = plan_w.size > 0 and bool(np.any(np.isfinite(plan_w)))
+            if has_act and has_cmd:
+                ref_arr, meas_arr = cmd_w, act_w
+            elif has_plan and has_cmd:
+                ref_arr, meas_arr = plan_w, cmd_w
+            elif has_plan and has_act:
+                ref_arr, meas_arr = plan_w, act_w
+            else:
+                return (0.0, 0.0)
+            if callable(fn):
+                try:
+                    res = fn(ref_arr, meas_arr, window=w)
+                    if isinstance(res, tuple) and len(res) >= 2:
+                        return (float(res[0]), float(res[1]))
+                    val = float(res)
+                    return (val, val)
+                except Exception:
+                    pass
+            diff = meas_arr - ref_arr
+            mask = np.isfinite(diff)
+            if not np.any(mask):
+                return (0.0, 0.0)
+            vals = np.abs(diff[mask])
+            return (float(np.sqrt(np.mean(vals * vals))), float(np.max(vals)))
+        if hist:
+            if callable(fn) and not ignore_enc:
+                try:
+                    res = fn(hist, window=w)
+                    if isinstance(res, tuple) and len(res) >= 2:
+                        return (float(res[0]), float(res[1]))
+                    val = float(res)
+                    return (val, val)
+                except Exception:
+                    pass
+            tail = list(hist)[-w:]
+            sq_sum = 0.0
+            peak = 0.0
+            cnt_v = 0
+            for item in tail:
+                if not isinstance(item, (tuple, list)) or len(item) < 3:
+                    continue
+                act_i = None if ignore_enc else item[1]
+                cmd_i = item[2]
+                plan_i = item[3] if len(item) >= 4 else None
+                pair_a, pair_b = (
+                    (cmd_i, act_i)
+                    if (act_i is not None and cmd_i is not None)
+                    else ((plan_i, cmd_i) if (plan_i is not None and cmd_i is not None) else (None, None))
+                )
+                if pair_a is None or pair_b is None:
+                    continue
+                for j in range(min(len(pair_a), len(pair_b), 6)):
+                    va, vb = float(pair_a[j]), float(pair_b[j])
+                    if math.isfinite(va) and math.isfinite(vb):
+                        dv = abs(vb - va)
+                        sq_sum += dv * dv
+                        if dv > peak:
+                            peak = dv
+                        cnt_v += 1
+            return ((math.sqrt(sq_sum / cnt_v), peak) if cnt_v > 0 else (0.0, 0.0))
+        return (0.0, 0.0)
 
 class _ParamHistoryRing:
     __slots__ = ("capacity", "_buf", "_scratch", "_head", "_count", "_cursor")
@@ -742,7 +900,7 @@ class ToolTip:
         widget.bind("<Enter>", self.show_tip, add="+")
 
     def show_tip(self, event=None):
-        txt = self.text
+        txt = self.text() if callable(self.text) else self.text
         if self.tip_window or not txt:
             return
         try:
@@ -790,17 +948,307 @@ def create_root():
             time.sleep(.15 * (attempt + 1))
     raise RuntimeError(f"Không thể khởi tạo Tkinter sau 4 lần thử: {last_error}") from last_error
 
+class _FastMultiAxisBlitCache:
+    """Zero-layout-churn multi-subplot FigureCanvasTkAgg blitter (< 3 ms/frame for 6 subplots)."""
+    __slots__ = ("axes", "canvas", "fig", "artists", "ax_artists", "bg_caches", "last_sig", "last_ax_data_sigs", "is_dirty")
+
+    def __init__(self, axes, canvas, dynamic_artists):
+        self.axes = tuple(axes)
+        self.canvas = canvas
+        self.fig = axes[0].figure if axes else None
+        arts = tuple(a for a in dynamic_artists if a is not None)
+        self.artists = arts
+        self.ax_artists = tuple(tuple(a for a in arts if a.axes is ax) for ax in self.axes)
+        self.bg_caches = None
+        self.last_sig = None
+        self.last_ax_data_sigs = None
+        self.is_dirty = True
+
+    def mark_dirty(self, *_args):
+        self.is_dirty = True
+
+    def close(self):
+        self.bg_caches = None
+        self.last_sig = None
+        self.last_ax_data_sigs = None
+        self.is_dirty = True
+
+    def _compute_sig(self):
+        fig = self.fig
+        if fig is None:
+            return None
+        fb = fig.bbox
+        w, h = int(round(fb.width)), int(round(fb.height))
+        if w < 16 or h < 16:
+            return None
+        lims = []
+        lims_append = lims.append
+        for ax in self.axes:
+            xl = ax.get_xlim()
+            yl = ax.get_ylim()
+            leg = ax.get_legend()
+            lims_append((
+                round(float(xl[0]), 7),
+                round(float(xl[1]), 7),
+                round(float(yl[0]), 7),
+                round(float(yl[1]), 7),
+                bool(leg is not None and leg.get_visible()),
+            ))
+        return (w, h, tuple(lims))
+
+    @staticmethod
+    def _ax_lines_sig(ax_arts):
+        out = []
+        out_append = out.append
+        for a in ax_arts:
+            vis = bool(a.get_visible())
+            if not vis:
+                out_append((False, 0, 0.0, 0.0))
+                continue
+            xd = a.get_xdata(orig=False)
+            n = len(xd) if xd is not None else 0
+            if n == 0:
+                out_append((True, 0, 0.0, 0.0))
+                continue
+            yd = a.get_ydata(orig=False)
+            tx = float(xd[-1]) if n else 0.0
+            ty = float(yd[-1]) if (yd is not None and len(yd)) else 0.0
+            out_append((True, n, tx, ty if math.isfinite(ty) else -999999.0))
+        return tuple(out)
+
+    def render_frame(self):
+        canvas = self.canvas
+        fig = self.fig
+        if canvas is None or fig is None or not hasattr(canvas, "copy_from_bbox") or not hasattr(canvas, "restore_region"):
+            return False
+        sig = self._compute_sig()
+        if sig is None:
+            return False
+        need_full = bool(self.is_dirty or self.bg_caches is None or sig != self.last_sig)
+        if need_full:
+            vis_saved = [a.get_visible() for a in self.artists]
+            try:
+                for a, v in zip(self.artists, vis_saved):
+                    if v:
+                        a.set_visible(False)
+                canvas.draw()
+                self.bg_caches = tuple(canvas.copy_from_bbox(ax.bbox) for ax in self.axes)
+                self.last_sig = self._compute_sig()
+                self.last_ax_data_sigs = None
+                self.is_dirty = False
+            finally:
+                for a, v in zip(self.artists, vis_saved):
+                    if v:
+                        a.set_visible(True)
+        cur_data_sigs = []
+        prev_sigs = self.last_ax_data_sigs
+        dirty_bboxes = []
+        for idx_ax, (ax, bg_ax, ax_arts) in enumerate(zip(self.axes, self.bg_caches, self.ax_artists)):
+            dsig = self._ax_lines_sig(ax_arts)
+            cur_data_sigs.append(dsig)
+            if not need_full and prev_sigs is not None and idx_ax < len(prev_sigs) and prev_sigs[idx_ax] == dsig:
+                continue
+            canvas.restore_region(bg_ax)
+            for a in ax_arts:
+                if a.get_visible():
+                    xd = a.get_xdata(orig=False)
+                    if xd is not None and len(xd) > 0:
+                        ax.draw_artist(a)
+            dirty_bboxes.append(ax.bbox)
+        self.last_ax_data_sigs = tuple(cur_data_sigs)
+        if len(dirty_bboxes) == 1:
+            canvas.blit(dirty_bboxes[0])
+        elif len(dirty_bboxes) > 1:
+            canvas.blit(dirty_bboxes[0].union(dirty_bboxes))
+        return True
+
+
+class _PreallocTrailRing:
+    """Zero-allocation O(1) double-mirror 3D TCP trail ring buffer (drop-in compatible with deque)."""
+    __slots__ = ("_maxlen", "_buf", "_head", "_size", "_last_item")
+
+    def __init__(self, maxlen=1000):
+        self._maxlen = max(1, int(maxlen))
+        self._buf = None
+        self._head = 0
+        self._size = 0
+        self._last_item = None
+
+    @property
+    def maxlen(self):
+        return self._maxlen
+
+    def __len__(self):
+        return self._size
+
+    def __bool__(self):
+        return self._size > 0
+
+    def clear(self):
+        self._head = 0
+        self._size = 0
+        self._last_item = None
+
+    def append(self, pt):
+        x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+        self._last_item = (x, y, z)
+        buf = self._buf
+        cap = self._maxlen
+        if buf is None:
+            buf = np.empty((cap * 2, 3), dtype=np.float64)
+            self._buf = buf
+        sz = self._size
+        if sz < cap:
+            buf[sz, 0] = x
+            buf[sz, 1] = y
+            buf[sz, 2] = z
+            buf[sz + cap, 0] = x
+            buf[sz + cap, 1] = y
+            buf[sz + cap, 2] = z
+            self._size = sz + 1
+        else:
+            hd = self._head
+            buf[hd, 0] = x
+            buf[hd, 1] = y
+            buf[hd, 2] = z
+            buf[hd + cap, 0] = x
+            buf[hd + cap, 1] = y
+            buf[hd + cap, 2] = z
+            nh = hd + 1
+            self._head = 0 if nh >= cap else nh
+
+    def get_continuous_array(self):
+        sz = self._size
+        if sz == 0 or self._buf is None:
+            return np.empty((0, 3), dtype=np.float64)
+        hd = self._head
+        return self._buf[hd : hd + sz]
+
+    def __getitem__(self, idx):
+        sz = self._size
+        if isinstance(idx, slice):
+            arr = self.get_continuous_array()[idx]
+            return [tuple(r) for r in arr.tolist()]
+        i = int(idx)
+        if i == -1 and sz > 0 and self._last_item is not None:
+            return self._last_item
+        if i < 0:
+            i += sz
+        if i < 0 or i >= sz:
+            raise IndexError("trail index out of range")
+        row = self._buf[self._head + i]
+        return (float(row[0]), float(row[1]), float(row[2]))
+
+    def __iter__(self):
+        arr = self.get_continuous_array()
+        for row in arr.tolist():
+            yield (row[0], row[1], row[2])
+
+    def __array__(self, dtype=None):
+        arr = self.get_continuous_array()
+        return arr.astype(dtype, copy=False) if dtype is not None else arr
+
+
+class _Q46SegmentsView:
+    """Zero-tuple lazy view over precompute_q46_segments(..., as_arrays=True) dict."""
+    __slots__ = ("_q46", "_start", "_stop")
+
+    def __init__(self, q46_dict, start=0, stop=None):
+        self._q46 = q46_dict
+        n = int(q46_dict.get("count", len(q46_dict["dt_slots"])))
+        s0 = max(0, min(int(start), n))
+        s1 = n if stop is None else max(s0, min(int(stop), n))
+        self._start = s0
+        self._stop = s1
+
+    def __len__(self):
+        return self._stop - self._start
+
+    def __bool__(self):
+        return self._stop > self._start
+
+    def as_q46_dict(self):
+        q = self._q46
+        n_full = int(len(q["dt_slots"]))
+        s0, s1 = self._start, self._stop
+        if s0 == 0 and s1 == n_full:
+            return q
+        out = {}
+        for k, v in q.items():
+            if k == "count":
+                out[k] = s1 - s0
+            elif hasattr(v, "__len__") and len(v) == n_full:
+                out[k] = v[s0:s1]
+            else:
+                out[k] = v
+        return out
+
+    def __array__(self, dtype=None):
+        m = self._stop - self._start
+        dt_t = dtype if dtype is not None else np.float64
+        if m <= 0:
+            return np.zeros((0, 19), dtype=dt_t)
+        q = self._q46
+        s0, s1 = self._start, self._stop
+        mat = np.empty((m, 19), dtype=np.float64)
+        mat[:, 0] = q["dt_slots"][s0:s1]
+        mat[:, 1:7] = q["dp"][s0:s1]
+        inv_vs = 1.0 / 0.16
+        v0_a = q.get("v0_raw")
+        v1_a = q.get("v1_raw")
+        if v0_a is not None:
+            mat[:, 7:13] = np.asarray(v0_a[s0:s1], dtype=np.float64) * inv_vs
+        else:
+            mat[:, 7:13] = 0.0
+        if v1_a is not None:
+            mat[:, 13:19] = np.asarray(v1_a[s0:s1], dtype=np.float64) * inv_vs
+        else:
+            mat[:, 13:19] = 0.0
+        return mat.astype(dt_t, copy=False) if dtype is not None else mat
+
+    def __getitem__(self, item):
+        if isinstance(item, slice):
+            s0, s1, step = item.indices(len(self))
+            if step == 1:
+                return _Q46SegmentsView(self._q46, self._start + s0, self._start + s1)
+            return tuple(self[i] for i in range(s0, s1, step))
+        idx = int(item)
+        n = len(self)
+        if idx < 0:
+            idx += n
+        if idx < 0 or idx >= n:
+            raise IndexError("Q46 segment index out of range")
+        pos = self._start + idx
+        q = self._q46
+        dt_i = int(q["dt_slots"][pos])
+        dp_t = tuple(int(x) for x in q["dp"][pos])
+        inv_vs = 1.0 / 0.16
+        v0_a = q.get("v0_raw")
+        v1_a = q.get("v1_raw")
+        v0_t = tuple(float(x) * inv_vs for x in v0_a[pos]) if v0_a is not None else (0.0,) * 6
+        v1_t = tuple(float(x) * inv_vs for x in v1_a[pos]) if v1_a is not None else (0.0,) * 6
+        return (dt_i, dp_t, v0_t, v1_t)
+
+    def __iter__(self):
+        for i in range(len(self)):
+            yield self[i]
+
+
 class Link:
     QUEUE_CAP = QUEUE_CAP
-    MAX_INFLIGHT_MOVE = 12
+    MAX_INFLIGHT_MOVE = 14
     MOVE_BURST_BATCH = 8
+    PVT_HIGH_WATERMARK = 48
+    PVT_MAX_UNACKED = 24
+    PVT_BURST_BATCH = 16
 
     def __init__(self, events):
         self.events = events
         self.port = None
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.seq = 0
         self.running = False
+        self.active_baud = 460800
         self.queue_cap = QUEUE_CAP
         self.queue_estimate = 0
         self.generation = 0
@@ -814,20 +1262,55 @@ class Link:
         self.stream_guard = threading.RLock()
         self.stream_segments = None
         self.stream_payloads_bytes = None
+        self.stream_cmd_kind = MOVE
+        self._supports_pvt_q46 = True
+        self.supports_pvt_batch = True
+        self.stream_nack_unknown_pvt = False
+        self.stream_nack_unknown_pvt_batch = False
+        self.stream_nack_unknown_pvt_q46 = False
+        self._q46_segments = None
         self.stream_index = 0
+        self.stream_acked_segments = 0
         self.stream_pending = {}
         self.stream_seq_to_idx = {}
+        self.stream_seq_batch_counts = {}
         self._pending_slots = [0.0] * 256
+        self._pending_seg_slots = [0] * 256
+        self._pending_dt_slots = [0] * 256
+        self._pending_cmd_kinds = [0] * 256
         self._pending_count = 0
+        self._pending_seg_count = 0
+        self._pending_dt_slots_total = 0
+        self._pvt_batch_map = None
+        self._pvt_slab_buf = None
+        self._pvt_slab_view = None
+        self._pvt_slab_spans = None
+        self._pvt_seg_to_span_idx = None
+        self._pvt_prefix_dt_slots = None
+        self.zero_copy_slab_writes = 0
+        self.zero_copy_slab_bytes = 0
+        self._ignored_legacy_pvt_batch_seqs = set()
         self.stream_queued = 0
+        self._est_mcu_pvt_queued = 0.0
+        self._est_mcu_pvt_slots = 0.0
+        self._est_pvt_queued = 0.0
+        self._est_pvt_rem_s = 0.0
+        self._est_pvt_seg_dt_s = 0.01
+        self._feed_override_scale = 1.0
+        self._last_status_uptime_ms = None
+        self._last_raw_uptime_u32 = None
+        self._unwrapped_uptime_ms = 0
         self.stream_nack_retries = 0
         self._nack_rewind_index = None
         self._nack_resync_target = None
+        self._nack_rewind_wait_until = 0.0
         self._queue_full_backoff_until = 0.0
+        self._last_nack_qfull_stamp = 0.0
         self.stream_moving = False
         self.stream_paused = False
         self.stream_pausing = False
         self._pause_cmd_latch_until = 0.0
+        self._host_pause_latched = False
         self.stream_done = False
         self.stream_error = None
         self.last_heartbeat = 0.0
@@ -839,6 +1322,131 @@ class Link:
         self._cmd_burst_scratch = bytearray(4096)
         self._cmd_burst_scratch_view = memoryview(self._cmd_burst_scratch)
         self._unpacker = None
+        self._bg_pump_event = threading.Event()
+        self._bg_pump_thread = None
+
+    def _ensure_bg_pump_thread(self, generation=None):
+        d = self.__dict__
+        if not d.get("running", False):
+            return
+        t = d.get("_bg_pump_thread")
+        if t is not None and t.is_alive():
+            return
+        gen = int(d.get("generation", 0) if generation is None else generation)
+        t_new = threading.Thread(target=self._bg_stream_pump_worker, args=(gen,), daemon=True)
+        self._bg_pump_thread = t_new
+        t_new.start()
+
+    def start_background_pump(self):
+        with self.lock:
+            self.running = True
+            gen = int(self.__dict__.get("generation", 0))
+        self._ensure_bg_pump_thread(gen)
+        self._bg_pump_event.set()
+
+    def stop_background_pump(self):
+        d = self.__dict__
+        with self.lock:
+            if d.get("_reader_thread") is None:
+                self.running = False
+                self.generation = int(d.get("generation", 0)) + 1
+        ev = d.get("_bg_pump_event")
+        if ev is not None:
+            ev.set()
+        tp = d.get("_bg_pump_thread")
+        if tp is not None and tp is not threading.current_thread():
+            self._bg_pump_thread = None
+            try:
+                if tp.is_alive():
+                    tp.join(timeout=0.05)
+            except Exception:
+                pass
+
+    def _bg_stream_pump_worker(self, generation):
+        d = self.__dict__
+        ev = d.get("_bg_pump_event")
+        if ev is None:
+            ev = threading.Event()
+            self._bg_pump_event = ev
+        service_fn = self._service_stream
+        mono_fn = time.monotonic
+        try:
+            while d.get("running", False) and generation == d.get("generation", 0):
+                has_active_stream = (
+                    d.get("stream_segments") is not None
+                    and not d.get("stream_paused", False)
+                    and not d.get("stream_pausing", False)
+                    and not d.get("_host_pause_latched", False)
+                )
+                if has_active_stream:
+                    try:
+                        service_fn(mono_fn())
+                    except Exception:
+                        pass
+                    ev.wait(0.0015)
+                    ev.clear()
+                else:
+                    ev.wait(0.05)
+                    ev.clear()
+        except Exception:
+            pass
+
+    @property
+    def supports_pvt_q46(self) -> bool:
+        return bool(self.__dict__.get("_supports_pvt_q46", True))
+
+    @supports_pvt_q46.setter
+    def supports_pvt_q46(self, val):
+        self._supports_pvt_q46 = bool(val)
+
+    @property
+    def in_flight_segs(self) -> int:
+        return int(self.__dict__.get("_pending_seg_count", 0) or 0)
+
+    @property
+    def in_flight_dt_slots(self) -> int:
+        return int(self.__dict__.get("_pending_dt_slots_total", 0) or 0)
+
+    @property
+    def mcu_cushion_ms(self) -> float:
+        d = self.__dict__
+        segs = d.get("stream_segments")
+        if segs is None:
+            return 0.0
+        q_raw = int(d.get("stream_queued", 0) or 0)
+        moving = bool(d.get("stream_moving", False))
+        p_segs = int(d.get("_pending_seg_count", d.get("_pending_count", 0)) or 0)
+        p_dt = int(d.get("_pending_dt_slots_total", 0) or 0)
+        mcu_slots = float(d.get("_est_mcu_pvt_slots", 0.0) or 0.0)
+        est_mcu_q = float(d.get("_est_mcu_pvt_queued", 0.0) or 0.0)
+        if q_raw <= 0 and not moving and p_segs <= 0 and mcu_slots <= 0.0 and est_mcu_q <= 0.0:
+            return 0.0
+        feed_scale = max(0.05, float(d.get("_feed_override_scale", 1.0) or 1.0))
+        cmd_k = int(d.get("stream_cmd_kind", MOVE))
+        if cmd_k not in _PVT_STREAM_KINDS:
+            rem_mv_slots = float(max(0, q_raw) + max(0, int(d.get("_pending_count", 0) or 0))) * 4000.0
+            return round(max(0.0, rem_mv_slots / (400.0 * feed_scale)), 3)
+        prefix = d.get("_pvt_prefix_dt_slots")
+        if mcu_slots > 0.0 or p_dt > 0:
+            total_slots = max(0.0, mcu_slots) + float(max(0, p_dt))
+            if moving and not d.get("stream_paused", False):
+                last_st = float(d.get("stream_last_status", 0.0) or 0.0)
+                if last_st > 0.0:
+                    dt_el = max(0.0, min(0.05, time.monotonic() - last_st))
+                    total_slots = max(float(max(0, p_dt)), total_slots - dt_el * 400000.0 * feed_scale)
+        elif isinstance(prefix, (list, tuple, np.ndarray)) and len(prefix) == len(segs) + 1:
+            n_s = len(segs)
+            cap_c = int(d.get("queue_cap", QUEUE_CAP) or QUEUE_CAP)
+            eff_q = max(float(q_raw), float(d.get("_est_pvt_queued", 0.0) or 0.0) - float(p_segs), est_mcu_q) if (q_raw >= 31 and cap_c >= 32) else float(q_raw)
+            q_cnt_i = max(0, int(round(eff_q)) + p_segs)
+            end_i = min(n_s, max(q_cnt_i, int(d.get("stream_index", 0) or 0)))
+            start_i = max(0, end_i - q_cnt_i)
+            total_slots = float(prefix[end_i] - prefix[start_i])
+        else:
+            eff_total_q = max(float(q_raw + p_segs), float(d.get("_est_pvt_queued", 0.0) or 0.0))
+            seg_dt_s = max(0.001, float(d.get("_est_pvt_seg_dt_s", 0.01) or 0.01))
+            total_slots = eff_total_q * seg_dt_s * 400000.0
+        return round(max(0.0, total_slots / (400.0 * feed_scale)), 3)
 
     def _clear_pending(self):
         d = self.__dict__
@@ -846,71 +1454,315 @@ class Link:
         seq_map = d.get("stream_seq_to_idx")
         if seq_map:
             seq_map.clear()
+        cnt_map = d.get("stream_seq_batch_counts")
+        if cnt_map:
+            cnt_map.clear()
         slots = d.get("_pending_slots")
         if isinstance(slots, list) and len(slots) == 256:
             if self._pending_count:
                 slots[:] = [0.0] * 256
         else:
             self._pending_slots = [0.0] * 256
+        seg_slots = d.get("_pending_seg_slots")
+        if isinstance(seg_slots, list) and len(seg_slots) == 256:
+            if d.get("_pending_seg_count", 0):
+                seg_slots[:] = [0] * 256
+        else:
+            self._pending_seg_slots = [0] * 256
+        dt_slots = d.get("_pending_dt_slots")
+        if isinstance(dt_slots, list) and len(dt_slots) == 256:
+            if d.get("_pending_dt_slots_total", 0):
+                dt_slots[:] = [0] * 256
+        else:
+            self._pending_dt_slots = [0] * 256
+        cmd_slots = d.get("_pending_cmd_kinds")
+        if isinstance(cmd_slots, list) and len(cmd_slots) == 256:
+            cmd_slots[:] = [0] * 256
+        else:
+            self._pending_cmd_kinds = [0] * 256
         self._pending_count = 0
+        self._pending_seg_count = 0
+        self._pending_dt_slots_total = 0
         self._nack_rewind_index = None
         self._nack_resync_target = None
+        self._nack_rewind_wait_until = 0.0
         self._queue_full_backoff_until = 0.0
+        self._last_nack_qfull_stamp = 0.0
 
-    def _track_pending(self, seq, stamp, seg_idx=None):
-        s = seq & 255
+    def _sync_est_pvt_queued(self):
+        d = self.__dict__
+        mcu_q = max(0.0, float(d.get("_est_mcu_pvt_queued", 0.0) or 0.0))
+        p_segs = max(0, int(d.get("_pending_seg_count", d.get("_pending_count", 0)) or 0))
+        seg_dt_avg = max(0.001, float(d.get("_est_pvt_seg_dt_s", 0.01) or 0.01))
+        total_q = mcu_q + float(p_segs)
+        self._est_pvt_queued = total_q
+        mcu_sl = float(d.get("_est_mcu_pvt_slots", 0.0) or 0.0)
+        p_sl = int(d.get("_pending_dt_slots_total", 0) or 0)
+        if mcu_sl > 0.0 or p_sl > 0:
+            self._est_pvt_rem_s = max(0.0, (mcu_sl + float(p_sl)) * 2.5e-6)
+        else:
+            self._est_pvt_rem_s = total_q * seg_dt_avg
+
+    def _unwrap_uptime_ms(self, raw_up_ms):
+        if raw_up_ms is None:
+            return None, 0.0
+        d = self.__dict__
+        raw_u32 = int(raw_up_ms) & 0xFFFFFFFF
+        prev_u32 = d.get("_last_raw_uptime_u32")
+        if prev_u32 is None:
+            self._last_raw_uptime_u32 = raw_u32
+            self._unwrapped_uptime_ms = raw_u32
+            return raw_u32, 0.0
+        delta_u32 = (raw_u32 - int(prev_u32)) & 0xFFFFFFFF
+        if delta_u32 < 0x80000000:
+            self._last_raw_uptime_u32 = raw_u32
+            unw = int(d.get("_unwrapped_uptime_ms", prev_u32)) + delta_u32
+            self._unwrapped_uptime_ms = unw
+            return unw, delta_u32 * 0.001
+        return int(d.get("_unwrapped_uptime_ms", prev_u32)), 0.0
+
+    def _untrack_pending_rollback(self, seqs):
+        d = self.__dict__
         slots = self._pending_slots
+        seg_slots = d.get("_pending_seg_slots") or [0] * 256
+        dt_slots = d.get("_pending_dt_slots") or [0] * 256
+        cmd_slots = d.get("_pending_cmd_kinds") or [0] * 256
+        sp = self.stream_pending
+        seq_map = d.get("stream_seq_to_idx")
+        cnt_map = d.get("stream_seq_batch_counts")
+        for sq in seqs:
+            s = sq & 255
+            k_s = int(seg_slots[s] or 0)
+            dt_s = int(dt_slots[s] or 0)
+            if slots[s] > 0.0:
+                slots[s] = 0.0
+                cnt = self._pending_count - 1
+                self._pending_count = cnt if cnt > 0 else 0
+                if k_s > 0:
+                    sc = int(d.get("_pending_seg_count", 0) or 0) - k_s
+                    self._pending_seg_count = sc if sc > 0 else 0
+                if dt_s > 0:
+                    dsc = int(d.get("_pending_dt_slots_total", 0) or 0) - dt_s
+                    self._pending_dt_slots_total = dsc if dsc > 0 else 0
+            seg_slots[s] = 0
+            dt_slots[s] = 0
+            cmd_slots[s] = 0
+            sp.pop(sq, None)
+            if seq_map is not None:
+                seq_map.pop(s, None)
+            if cnt_map is not None:
+                cnt_map.pop(s, None)
+        if int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
+            self._sync_est_pvt_queued()
+
+    def _track_pending(self, seq, stamp, seg_idx=None, seg_count=1, cmd_kind=None, dt_slots_sum=None):
+        d = self.__dict__
+        s = seq & 255
+        ign_seqs = d.get("_ignored_legacy_pvt_batch_seqs")
+        if ign_seqs:
+            ign_seqs.discard(s)
+        abs_ui_seqs = d.get("_absorbed_ui_nack_seqs")
+        if abs_ui_seqs:
+            abs_ui_seqs.discard(s)
+        k_c = max(1, int(seg_count or 1))
+        eff_k = int(d.get("stream_cmd_kind", MOVE) if cmd_kind is None else cmd_kind)
+        if dt_slots_sum is not None:
+            dt_c = max(0, int(dt_slots_sum))
+        else:
+            prefix = d.get("_pvt_prefix_dt_slots")
+            if seg_idx is not None and isinstance(prefix, (list, tuple, np.ndarray)) and 0 <= int(seg_idx) and (int(seg_idx) + k_c) < len(prefix):
+                dt_c = max(0, int(prefix[int(seg_idx) + k_c] - prefix[int(seg_idx)]))
+            elif eff_k in _PVT_STREAM_KINDS:
+                dt_c = int(round(k_c * max(0.001, float(d.get("_est_pvt_seg_dt_s", 0.01) or 0.01)) * 400000.0))
+            else:
+                dt_c = 0
+        slots = self._pending_slots
+        seg_slots = d.get("_pending_seg_slots")
+        if seg_slots is None:
+            seg_slots = [0] * 256
+            self._pending_seg_slots = seg_slots
+        dt_slots = d.get("_pending_dt_slots")
+        if dt_slots is None:
+            dt_slots = [0] * 256
+            self._pending_dt_slots = dt_slots
+        cmd_slots = d.get("_pending_cmd_kinds")
+        if cmd_slots is None:
+            cmd_slots = [0] * 256
+            self._pending_cmd_kinds = cmd_slots
         if slots[s] == 0.0:
             self._pending_count += 1
+            self._pending_seg_count = int(d.get("_pending_seg_count", 0) or 0) + k_c
+            self._pending_dt_slots_total = int(d.get("_pending_dt_slots_total", 0) or 0) + dt_c
+        else:
+            prev_k = int(seg_slots[s] or 1)
+            prev_dt = int(dt_slots[s] or 0)
+            self._pending_seg_count = max(0, int(d.get("_pending_seg_count", 0) or 0) - prev_k) + k_c
+            self._pending_dt_slots_total = max(0, int(d.get("_pending_dt_slots_total", 0) or 0) - prev_dt) + dt_c
         slots[s] = stamp
+        seg_slots[s] = k_c
+        dt_slots[s] = dt_c
+        cmd_slots[s] = eff_k
         self.stream_pending[seq] = stamp
+        cnt_map = d.get("stream_seq_batch_counts")
+        if cnt_map is None:
+            cnt_map = {}
+            self.stream_seq_batch_counts = cnt_map
+        cnt_map[s] = k_c
         if seg_idx is not None:
-            seq_map = self.__dict__.get("stream_seq_to_idx")
+            seq_map = d.get("stream_seq_to_idx")
             if seq_map is None:
                 seq_map = {}
                 self.stream_seq_to_idx = seq_map
             seq_map[s] = int(seg_idx)
+        if eff_k in _PVT_STREAM_KINDS or int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
+            self._sync_est_pvt_queued()
 
-    def _ack_pending(self, seq, stamp):
+    def _ack_pending_ex(self, seq, stamp, is_ack=True):
+        d = self.__dict__
         s = seq & 255
         matched = False
         slots = self._pending_slots
+        seg_slots = d.get("_pending_seg_slots")
+        dt_slots = d.get("_pending_dt_slots")
+        cmd_slots = d.get("_pending_cmd_kinds")
+        cnt_map = d.get("stream_seq_batch_counts")
+        k_acked = int(seg_slots[s]) if (isinstance(seg_slots, list) and seg_slots[s] > 0) else (
+            int(cnt_map.get(s, 1)) if isinstance(cnt_map, dict) else 1
+        )
+        dt_acked = int(dt_slots[s]) if (isinstance(dt_slots, list) and dt_slots[s] > 0) else 0
+        pkt_kind = int(cmd_slots[s]) if (isinstance(cmd_slots, list) and cmd_slots[s] > 0) else int(d.get("stream_cmd_kind", MOVE))
         if slots[s] > 0.0:
             slots[s] = 0.0
             cnt = self._pending_count - 1
             self._pending_count = cnt if cnt > 0 else 0
+            sc = int(d.get("_pending_seg_count", 0) or 0) - k_acked
+            self._pending_seg_count = sc if sc > 0 else 0
+            dsc = int(d.get("_pending_dt_slots_total", 0) or 0) - dt_acked
+            self._pending_dt_slots_total = dsc if dsc > 0 else 0
             matched = True
+        if isinstance(seg_slots, list):
+            seg_slots[s] = 0
+        if isinstance(dt_slots, list):
+            dt_slots[s] = 0
+        if isinstance(cmd_slots, list):
+            cmd_slots[s] = 0
         sp = self.stream_pending
         if seq in sp:
             sp.pop(seq, None)
+            if not matched:
+                sc = int(d.get("_pending_seg_count", 0) or 0) - k_acked
+                self._pending_seg_count = sc if sc > 0 else 0
+                dsc = int(d.get("_pending_dt_slots_total", 0) or 0) - dt_acked
+                self._pending_dt_slots_total = dsc if dsc > 0 else 0
             matched = True
-        seq_map = self.__dict__.get("stream_seq_to_idx")
+        seq_map = d.get("stream_seq_to_idx")
+        seg_idx_acked = seq_map.get(s) if isinstance(seq_map, dict) else None
         if seq_map is not None:
             seq_map.pop(s, None)
-        return matched
+        if cnt_map is not None:
+            cnt_map.pop(s, None)
+        if matched:
+            self.last_stream_progress_at = float(stamp)
+            if is_ack:
+                self.stream_acked_segments = int(d.get("stream_acked_segments", 0) or 0) + k_acked
+                if seg_idx_acked is not None:
+                    end_ack_i = int(seg_idx_acked) + max(1, int(k_acked)) - 1
+                    if end_ack_i > int(d.get("_highest_acked_seg_idx", -1)):
+                        self._highest_acked_seg_idx = end_ack_i
+            if pkt_kind in _PVT_STREAM_KINDS or int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
+                if is_ack:
+                    self._est_mcu_pvt_queued = float(d.get("_est_mcu_pvt_queued", 0.0) or 0.0) + float(k_acked)
+                    if dt_acked > 0:
+                        self._est_mcu_pvt_slots = float(d.get("_est_mcu_pvt_slots", 0.0) or 0.0) + float(dt_acked)
+                self._sync_est_pvt_queued()
+        return matched, k_acked, pkt_kind
+
+    def _ack_pending(self, seq, stamp, is_ack=True):
+        return self._ack_pending_ex(seq, stamp, is_ack=is_ack)[0]
 
     def _drop_pending_from_seg_idx(self, min_seg_idx):
         d = self.__dict__
         seq_map = d.get("stream_seq_to_idx")
+        cnt_map = d.get("stream_seq_batch_counts")
         slots = d.get("_pending_slots")
+        seg_slots = d.get("_pending_seg_slots")
+        dt_slots = d.get("_pending_dt_slots")
+        cmd_slots = d.get("_pending_cmd_kinds")
         sp = d.get("stream_pending")
         if seq_map:
+            abs_ui = d.get("_absorbed_ui_nack_seqs")
+            if abs_ui is None:
+                abs_ui = set()
+                self._absorbed_ui_nack_seqs = abs_ui
             to_drop = [s_key for s_key, s_idx in list(seq_map.items()) if s_idx >= min_seg_idx]
             for s_key in to_drop:
+                abs_ui.add(int(s_key) & 255)
                 seq_map.pop(s_key, None)
+                k_d = int(seg_slots[s_key]) if (isinstance(seg_slots, list) and 0 <= s_key < len(seg_slots) and seg_slots[s_key] > 0) else (
+                    int(cnt_map.get(s_key, 1)) if isinstance(cnt_map, dict) else 1
+                )
+                dt_d = int(dt_slots[s_key]) if (isinstance(dt_slots, list) and 0 <= s_key < len(dt_slots) and dt_slots[s_key] > 0) else 0
+                if cnt_map is not None:
+                    cnt_map.pop(s_key, None)
                 if isinstance(slots, list) and 0 <= s_key < len(slots) and slots[s_key] > 0.0:
                     slots[s_key] = 0.0
                     cnt = d.get("_pending_count", 0) - 1
                     self._pending_count = cnt if cnt > 0 else 0
+                    sc = int(d.get("_pending_seg_count", 0) or 0) - k_d
+                    self._pending_seg_count = sc if sc > 0 else 0
+                    dsc = int(d.get("_pending_dt_slots_total", 0) or 0) - dt_d
+                    self._pending_dt_slots_total = dsc if dsc > 0 else 0
+                if isinstance(seg_slots, list) and 0 <= s_key < len(seg_slots):
+                    seg_slots[s_key] = 0
+                if isinstance(dt_slots, list) and 0 <= s_key < len(dt_slots):
+                    dt_slots[s_key] = 0
+                if isinstance(cmd_slots, list) and 0 <= s_key < len(cmd_slots):
+                    cmd_slots[s_key] = 0
                 if isinstance(sp, dict):
                     sp.pop(s_key, None)
+            if int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
+                self._sync_est_pvt_queued()
             return len(to_drop)
         self._clear_pending()
+        if int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
+            self._sync_est_pvt_queued()
         return 0
 
-    def _has_timeout(self, now, timeout=1.0):
+    def _alloc_free_seq_locked(self, count=1):
+        d = self.__dict__
+        n = max(1, int(count or 1))
+        cur = int(d.get("seq", 0)) & 255
+        if int(d.get("_pending_count", 0) or 0) > 0:
+            slots = d.get("_pending_slots")
+            if isinstance(slots, list) and len(slots) == 256:
+                if n == 1:
+                    for _ in range(256):
+                        if slots[cur] == 0.0:
+                            break
+                        cur = (cur + 1) & 255
+                elif n < 256:
+                    for _ in range(256):
+                        ok = True
+                        for j in range(n):
+                            if slots[(cur + j) & 255] > 0.0:
+                                cur = (cur + j + 1) & 255
+                                ok = False
+                                break
+                        if ok:
+                            break
+        self.seq = (cur + n) & 255
+        return cur
+
+    def _has_timeout(self, now, timeout=3.0):
         if self._pending_count == 0:
             return False
+        d = self.__dict__
+        if d.get("stream_paused", False) or d.get("stream_pausing", False) or d.get("_host_pause_latched", False):
+            self.last_stream_progress_at = float(now)
+            return False
+        last_prog = float(d.get("last_stream_progress_at", 0.0) or 0.0)
+        if last_prog > 0.0:
+            return (now - last_prog) > timeout
         slots = self._pending_slots
         for s in range(256):
             stamp = slots[s]
@@ -945,9 +1797,33 @@ class Link:
         self.close()
         self.rx_bytes = self.bad_frames = 0
         self.status_dropped = 0
+        self._supports_pvt_q46 = True
+        self.supports_pvt_batch = True
+        self.stream_nack_unknown_pvt_batch = False
+        self.stream_nack_unknown_pvt_q46 = False
+        self._ignored_legacy_pvt_batch_seqs = set()
         self.last_status_received = 0.0
         self.last_heartbeat = 0.0
-        port = serial.Serial(name, baud_int, timeout=0.05, write_timeout=0.25)
+        ser_cls = serial.Serial
+        if getattr(ser_cls, "__module__", "").startswith("serial"):
+            port = ser_cls(
+                None,
+                baud_int,
+                timeout=0.005,
+                write_timeout=0.25,
+                rtscts=False,
+                dsrdtr=False,
+            )
+            port.port = name
+            try:
+                port.dtr = False
+                port.rts = False
+            except Exception:
+                pass
+            port.open()
+        else:
+            port = ser_cls(name, baud_int, timeout=0.005, write_timeout=0.25)
+        self.active_baud = baud_int
         for _buf_fn in ("reset_input_buffer", "reset_output_buffer"):
             _fn = getattr(port, _buf_fn, None)
             if callable(_fn):
@@ -962,6 +1838,7 @@ class Link:
         t = threading.Thread(target=self._reader, args=(port, gen), daemon=True)
         self._reader_thread = t
         t.start()
+        self._ensure_bg_pump_thread(gen)
         try:
             return self.send(APP_VERSION_QUERY)
         except Exception:
@@ -991,6 +1868,13 @@ class Link:
         self.status_dropped = 0
         self.last_status_received = 0.0
         self.last_heartbeat = 0.0
+        self._last_raw_uptime_u32 = None
+        self._unwrapped_uptime_ms = 0
+        self._supports_pvt_q46 = True
+        self.supports_pvt_batch = True
+        self.stream_nack_unknown_pvt_batch = False
+        self.stream_nack_unknown_pvt_q46 = False
+        self._ignored_legacy_pvt_batch_seqs = set()
 
     def close(self):
         self.cancel_stream()
@@ -1000,11 +1884,23 @@ class Link:
             self.running = False
             port = d.get("port")
             self.port = None
+        ev_bg = d.get("_bg_pump_event")
+        if ev_bg is not None:
+            ev_bg.set()
         if port is not None:
             try:
                 port.close()
             except Exception:
                 pass
+        tp_bg = d.get("_bg_pump_thread")
+        if tp_bg is not None:
+            self._bg_pump_thread = None
+            if callable(getattr(tp_bg, "is_alive", None)) and tp_bg is not threading.current_thread():
+                try:
+                    if tp_bg.is_alive():
+                        tp_bg.join(timeout=0.05)
+                except Exception:
+                    pass
         t = d.get("_reader_thread")
         if t is not None:
             self._reader_thread = None
@@ -1032,11 +1928,10 @@ class Link:
             port = d.get("port")
             if not port or not port.is_open:
                 raise ConnectionError("STM32 disconnected")
-            seq = d.get("seq", 0)
-            self.seq = (seq + 1) & 255
+            seq = self._alloc_free_seq_locked(1)
             buf = _FRAME_POOL[_FRAME_POOL_IDX]
             _FRAME_POOL_IDX = (_FRAME_POOL_IDX + 1) & 7
-            if len(payload) <= 56:
+            if len(payload) <= 128:
                 pack_fn = globals().get("pack_frame_into", _UNRESOLVED_SYM)
                 if pack_fn is _UNRESOLVED_SYM:
                     pack_fn = __getattr__("pack_frame_into")
@@ -1050,27 +1945,734 @@ class Link:
 
     send_packet = send
 
-    def start_stream(self, segments, prepacked_payloads=None):
+    def start_stream(self, segments, prepacked_payloads=None, cmd_kind=MOVE, velocities_prescaled=None, prepacked_batch=None, prepacked_slab=None):
+        try:
+            self._start_stream_locked(
+                segments,
+                prepacked_payloads=prepacked_payloads,
+                cmd_kind=cmd_kind,
+                velocities_prescaled=velocities_prescaled,
+                prepacked_batch=prepacked_batch,
+                prepacked_slab=prepacked_slab,
+            )
+        finally:
+            d_ss = self.__dict__
+            if d_ss.get("stream_segments") is not None and d_ss.get("running", False):
+                self._ensure_bg_pump_thread()
+                ev_ss = d_ss.get("_bg_pump_event")
+                if ev_ss is not None:
+                    ev_ss.set()
+
+    @staticmethod
+    def _extract_pvt_seg_fields(s, velocities_prescaled=False):
+        if isinstance(s, dict):
+            dt_sl = s.get("dt_slots", s.get("slots"))
+            if dt_sl is None and "dt_us" in s:
+                dt_sl = float(s["dt_us"]) / 2.5
+            dp = s["dp"]
+            v0 = s.get("v0", s.get("v0_step_s", (0.0,) * 6))
+            v1 = s.get("v1", s.get("v1_step_s", (0.0,) * 6))
+        else:
+            dt_sl, dp, v0, v1 = s[0], s[1], s[2], s[3]
+        ds = int(round(float(dt_sl)))
+        dpi = tuple(int(round(float(x))) for x in dp[:6])
+        if velocities_prescaled:
+            v0q = tuple(max(-32768, min(32767, int(round(float(x))))) for x in v0[:6])
+            v1q = tuple(max(-32768, min(32767, int(round(float(x))))) for x in v1[:6])
+        else:
+            vs_in = getattr(s, "_vel_scale", None)
+            mul_s = (0.16 / float(vs_in)) if (vs_in is not None and float(vs_in) > 0.0) else 0.16
+            v0q = tuple(max(-32000, min(32000, int(round(float(x) * mul_s)))) for x in v0[:6])
+            v1q = tuple(max(-32000, min(32000, int(round(float(x) * mul_s)))) for x in v1[:6])
+        return ds, dpi, v0q, v1q
+
+    @classmethod
+    def _pack_pvt_batch_slice_one(cls, segs_slice, velocities_prescaled=False):
+        if not segs_slice:
+            return PVT_BATCH, b"", 0
+        if not velocities_prescaled:
+            pack_batch_fn = _rt_sym("pack_pvt_batch_frames")
+            if callable(pack_batch_fn):
+                try:
+                    res = pack_batch_fn(segs_slice, start_seq=0, max_per_frame=len(segs_slice), as_bytes=False, return_counts=True)
+                    if isinstance(res, tuple) and len(res) == 2 and res[0] and res[1]:
+                        f0 = res[0][0]
+                        k0 = int(res[1][0])
+                        return int(f0[2]), bytes(f0[6:-2]), k0
+                except Exception:
+                    pass
+        s_rec = struct.Struct("<HH6h6h6h")
+        s_single = struct.Struct("<I6i6h6h")
+        recs = []
+        for idx_s, seg in enumerate(segs_slice[:3]):
+            ds, dpi, v0q, v1q = cls._extract_pvt_seg_fields(seg, velocities_prescaled=velocities_prescaled)
+            if any(x < -32768 or x > 32767 for x in dpi):
+                if idx_s == 0:
+                    return PVT, s_single.pack(ds, *dpi, *v0q, *v1q), 1
+                break
+            recs.append(s_rec.pack(ds, 0, *dpi, *v0q, *v1q))
+        return PVT_BATCH, b"".join(recs), len(recs)
+
+    @classmethod
+    def _build_pvt_prefix_dt_slots(cls, segs_tup):
+        if segs_tup is None:
+            return (0,)
+        if isinstance(segs_tup, _Q46SegmentsView):
+            q_d = segs_tup._q46
+            dt_sub = np.asarray(q_d["dt_slots"][segs_tup._start : segs_tup._stop], dtype=np.int64)
+            if dt_sub.size <= 0:
+                return (0,)
+            out_arr = np.empty(dt_sub.size + 1, dtype=np.int64)
+            out_arr[0] = 0
+            np.cumsum(np.maximum(dt_sub, 0), out=out_arr[1:])
+            return out_arr
+        if isinstance(segs_tup, dict) and "dt_slots" in segs_tup:
+            dt_sub = np.asarray(segs_tup["dt_slots"], dtype=np.int64)
+            if dt_sub.size <= 0:
+                return (0,)
+            out_arr = np.empty(dt_sub.size + 1, dtype=np.int64)
+            out_arr[0] = 0
+            np.cumsum(np.maximum(dt_sub, 0), out=out_arr[1:])
+            return out_arr
+        if isinstance(segs_tup, np.ndarray) and segs_tup.ndim == 2 and segs_tup.shape[1] >= 1:
+            if segs_tup.shape[0] <= 0:
+                return (0,)
+            dt_sub = np.maximum(np.rint(segs_tup[:, 0]).astype(np.int64), 0)
+            out_arr = np.empty(dt_sub.size + 1, dtype=np.int64)
+            out_arr[0] = 0
+            np.cumsum(dt_sub, out=out_arr[1:])
+            return out_arr
+        if len(segs_tup) <= 0:
+            return (0,)
+        out = [0] * (len(segs_tup) + 1)
+        acc = 0
+        for i, s in enumerate(segs_tup):
+            if isinstance(s, dict):
+                dt_sl = s.get("dt_slots", s.get("slots"))
+                if dt_sl is None and "dt_us" in s:
+                    dt_sl = float(s["dt_us"]) / 2.5
+            else:
+                dt_sl = s[0]
+            acc += max(0, int(round(float(dt_sl))))
+            out[i + 1] = acc
+        return out
+
+    @classmethod
+    def _pack_pvt_slab(cls, segs_tup, velocities_prescaled=False, start_seq=0, base_seg_offset=0):
+        n_total = len(segs_tup) if segs_tup is not None else 0
+        if n_total <= 0:
+            empty_b = bytearray()
+            return empty_b, memoryview(empty_b), (), {}
+        b_off = int(base_seg_offset)
+        prefix = cls._build_pvt_prefix_dt_slots(segs_tup)
+        if not velocities_prescaled:
+            pack_batch_fn = _rt_sym("pack_pvt_batch_frames")
+            if callable(pack_batch_fn):
+                try:
+                    raw_b, spans_in = pack_batch_fn(segs_tup, start_seq=int(start_seq) & 0xFF, max_per_frame=3, return_spans=True)
+                    if isinstance(raw_b, (bytes, bytearray, memoryview)) and spans_in:
+                        slab_buf = raw_b if isinstance(raw_b, bytearray) else bytearray(raw_b)
+                        spans_list_in = []
+                        seg_to_span = {}
+                        cur_s = 0
+                        for si, sp in enumerate(spans_in):
+                            k_sp = int(sp[2])
+                            dt_sp = int(sp[3]) if len(sp) >= 4 else int(prefix[min(n_total, cur_s + k_sp)] - prefix[min(n_total, cur_s)])
+                            spans_list_in.append((int(sp[0]), int(sp[1]), k_sp, dt_sp))
+                            seg_to_span[b_off + cur_s] = si
+                            cur_s += k_sp
+                        if cur_s == n_total:
+                            return slab_buf, memoryview(slab_buf), tuple(spans_list_in), seg_to_span
+                except TypeError:
+                    pass
+                except Exception:
+                    pass
+        pack_fn = _rt_sym("pack_frame_into")
+        slab_chunks = bytearray()
+        spans_list = []
+        seg_to_span = {}
+        cur = 0
+        sq = int(start_seq) & 0xFF
+        tmp_f = bytearray(136)
+        while cur < n_total:
+            k_try = min(3, n_total - cur)
+            fk, pl, kc = cls._pack_pvt_batch_slice_one(segs_tup[cur : cur + k_try], velocities_prescaled=velocities_prescaled)
+            if kc <= 0:
+                break
+            fl = pack_fn(tmp_f, 0, fk, sq, pl)
+            off = len(slab_chunks)
+            slab_chunks.extend(memoryview(tmp_f)[:fl])
+            dt_sum = int(prefix[cur + kc] - prefix[cur])
+            seg_to_span[b_off + cur] = len(spans_list)
+            spans_list.append((off, fl, int(kc), dt_sum))
+            cur += int(kc)
+            sq = (sq + 1) & 0xFF
+        return slab_chunks, memoryview(slab_chunks), tuple(spans_list), seg_to_span
+
+    @staticmethod
+    def _compute_cubic_q46_one(dt_slots, dp_i, v0_raw_i, v1_raw_i):
+        T = int(dt_slots)
+        dp = int(dp_i)
+        if dp == 0 and v0_raw_i == 0 and v1_raw_i == 0:
+            return 0, 0, 0
+        one_q46_i = 1 << 46
+        one_q46 = float(one_q46_i)
+        inv_rate = 1.0 / 64000.0
+        v0s = float(v0_raw_i) * inv_rate
+        v1s = float(v1_raw_i) * inv_rate
+        dp_f = float(dp)
+        invT = 1.0 / float(T)
+        invT2 = invT * invT
+        invT3 = invT2 * invT
+        a = (v0s + v1s) * invT2 - 2.0 * dp_f * invT3
+        b = 3.0 * dp_f * invT2 - (2.0 * v0s + v1s) * invT
+
+        def _r64(x):
+            return int(math.floor(x + 0.5)) if x >= 0.0 else -int(math.floor((-x) + 0.5))
+
+        vel = _r64((a + b + v0s) * one_q46)
+        acc = _r64((6.0 * a + 2.0 * b) * one_q46)
+        jrk = _r64((6.0 * a) * one_q46)
+        sigma = T * vel + ((T * (T - 1)) // 2) * acc + ((T * (T - 1) * (T - 2)) // 6) * jrk
+        rem = (dp * one_q46_i) - sigma
+        if rem != 0 and T > 0:
+            half_t = T >> 1
+            vel += int((rem + half_t) // T) if rem >= 0 else -int(((-rem) + half_t) // T)
+        return vel, acc, jrk
+
+    @classmethod
+    def _pack_pvt_q46_one_payload(cls, seg, velocities_prescaled=False):
+        if isinstance(seg, dict) and ("vel_q46" in seg or "vel_lo" in seg):
+            q46_pl_fn = _rt_sym("pvt_q46_payload")
+            if callable(q46_pl_fn):
+                try:
+                    return PVT_Q46, q46_pl_fn(seg)
+                except Exception:
+                    pass
+        ds, dpi, v0q, v1q = cls._extract_pvt_seg_fields(seg, velocities_prescaled=velocities_prescaled)
+        if ds < 1 or ds > 65535 or any(x < -32768 or x > 32767 for x in dpi):
+            return PVT, struct.Struct("<I6i6h6h").pack(ds, *dpi, *v0q, *v1q)
+        vel_lo = [0] * 6
+        vel_hi = [0] * 6
+        acc_lo = [0] * 6
+        acc_hi = [0] * 6
+        jrk_l = [0] * 6
+        lim_hz = (200000.0, 200000.0, 200000.0, 50000.0, 50000.0, 50000.0)
+        dt_s = float(ds) / 400000.0
+        inv_vs = 1.0 / 0.16
+        i48_min = -(1 << 47)
+        i48_max = (1 << 47) - 1
+        sf_pm = 1500
+        for ax in range(6):
+            vq, aq, jq = cls._compute_cubic_q46_one(ds, dpi[ax], v0q[ax], v1q[ax])
+            if vq < i48_min or vq > i48_max or aq < i48_min or aq > i48_max or jq < -2147483648 or jq > 2147483647:
+                return PVT, struct.Struct("<I6i6h6h").pack(ds, *dpi, *v0q, *v1q)
+            vel_lo[ax] = vq & 0xFFFFFFFF
+            vel_hi[ax] = vq >> 32
+            acc_lo[ax] = aq & 0xFFFFFFFF
+            acc_hi[ax] = aq >> 32
+            jrk_l[ax] = jq
+            if not (dpi[ax] == 0 and v0q[ax] == 0 and v1q[ax] == 0):
+                v0_hz = float(v0q[ax]) * inv_vs
+                v1_hz = float(v1q[ax]) * inv_vs
+                v_avg = float(dpi[ax]) / dt_s
+                pk = max(abs(v0_hz), abs(v1_hz), abs(v_avg))
+                c2 = 3.0 * v_avg - 2.0 * v0_hz - v1_hz
+                c3 = v0_hz + v1_hz - 2.0 * v_avg
+                if abs(c3) > 1e-9:
+                    u_star = -c2 / (3.0 * c3)
+                    if 0.0 < u_star < 1.0:
+                        pk = max(pk, abs(v0_hz - (c2 * c2) / (3.0 * c3)))
+                if pk > 1.0:
+                    perm_ax = max(50, min(1500, int(math.floor((lim_hz[ax] * 1000.0) / pk))))
+                    if perm_ax < sf_pm:
+                        sf_pm = perm_ax
+        pl = struct.Struct("<HH6h6h6I6h6I6h6i").pack(ds, sf_pm, *dpi, *v1q, *vel_lo, *vel_hi, *acc_lo, *acc_hi, *jrk_l)
+        return PVT_Q46, pl
+
+    @classmethod
+    def _q46_batch_dict_to_pvt_tuples(cls, q46_dict):
+        dt_l = np.asarray(q46_dict["dt_slots"], dtype=np.int64).tolist()
+        dp_l = np.asarray(q46_dict["dp"], dtype=np.int64).tolist()
+        inv_vs = 1.0 / 0.16
+        v0_l = (np.asarray(q46_dict.get("v0_raw", np.zeros((len(dt_l), 6))), dtype=np.float64) * inv_vs).tolist()
+        v1_l = (np.asarray(q46_dict.get("v1_raw", np.zeros((len(dt_l), 6))), dtype=np.float64) * inv_vs).tolist()
+        return tuple((int(dt_l[i]), tuple(dp_l[i]), tuple(v0_l[i]), tuple(v1_l[i])) for i in range(len(dt_l)))
+
+    @classmethod
+    def _slice_q46_batch(cls, q46_obj, start_idx):
+        if not isinstance(q46_obj, dict) or "dt_slots" not in q46_obj:
+            return None
+        s_i = max(0, int(start_idx))
+        if s_i == 0:
+            return q46_obj
+        out = {}
+        n_q = int(len(q46_obj["dt_slots"]))
+        if s_i >= n_q:
+            return None
+        for k, v in q46_obj.items():
+            if k == "count":
+                out[k] = n_q - s_i
+            elif hasattr(v, "__len__") and len(v) == n_q:
+                out[k] = v[s_i:]
+            else:
+                out[k] = v
+        return out
+
+    @classmethod
+    def _pack_pvt_q46_slab(cls, segs_tup, velocities_prescaled=False, start_seq=0, base_seg_offset=0, q46_segs=None):
+        if segs_tup is None:
+            empty_b = bytearray()
+            return empty_b, memoryview(empty_b), (), {}, None
+        in_dict = segs_tup if (isinstance(segs_tup, dict) and "dt_slots" in segs_tup) else (segs_tup.as_q46_dict() if isinstance(segs_tup, _Q46SegmentsView) else None)
+        if in_dict is not None:
+            n_total = int(in_dict.get("count", len(in_dict["dt_slots"])))
+        else:
+            n_total = len(segs_tup)
+        if n_total <= 0:
+            empty_b = bytearray()
+            return empty_b, memoryview(empty_b), (), {}, None
+        b_off = int(base_seg_offset)
+        q46_src = q46_segs if q46_segs is not None else in_dict
+        if isinstance(q46_src, _Q46SegmentsView):
+            q46_src = q46_src.as_q46_dict()
+        if not velocities_prescaled:
+            if q46_src is None:
+                precomp_fn = _rt_sym("precompute_q46_segments")
+                if callable(precomp_fn):
+                    try:
+                        vs_kw = None
+                        if not isinstance(segs_tup, np.ndarray):
+                            first_s = segs_tup[0]
+                            if not isinstance(first_s, (dict, np.ndarray)) and getattr(first_s, "_vel_scale", None) is None:
+                                vs_kw = 0.16 if cls._detect_pvt_prescaled(segs_tup) else 1.0
+                        kw_q = {
+                            "as_arrays": True,
+                            "max_rate": (200000.0, 200000.0, 200000.0, 50000.0, 50000.0, 50000.0),
+                        }
+                        if vs_kw is not None:
+                            kw_q["vel_scale"] = vs_kw
+                        try:
+                            q46_src = precomp_fn(segs_tup, **kw_q)
+                        except TypeError:
+                            kw_q.pop("as_arrays", None)
+                            try:
+                                q46_src = precomp_fn(segs_tup, **kw_q)
+                            except TypeError:
+                                q46_src = precomp_fn(segs_tup)
+                    except Exception:
+                        q46_src = None
+            pack_q46_fn = _rt_sym("pack_pvt_q46_frames")
+            if callable(pack_q46_fn):
+                try:
+                    src_for_pack = q46_src if q46_src is not None else segs_tup
+                    raw_b, spans_in = pack_q46_fn(src_for_pack, start_seq=int(start_seq) & 0xFF, return_spans=True)
+                    if isinstance(raw_b, (bytes, bytearray, memoryview)) and spans_in is not None and len(spans_in) > 0:
+                        slab_buf = raw_b if isinstance(raw_b, bytearray) else bytearray(raw_b)
+                        if isinstance(spans_in, np.ndarray) and spans_in.ndim == 2 and spans_in.shape == (n_total, 4):
+                            spans_tup = tuple(map(tuple, spans_in.tolist()))
+                            seg_to_span = dict(zip(range(b_off, b_off + n_total), range(n_total)))
+                            return slab_buf, memoryview(slab_buf), spans_tup, seg_to_span, q46_src
+                        if (
+                            isinstance(spans_in, (list, tuple))
+                            and len(spans_in) == n_total
+                            and len(spans_in[0]) == 4
+                            and int(spans_in[0][2]) == 1
+                            and int(spans_in[-1][2]) == 1
+                        ):
+                            spans_tup = spans_in if isinstance(spans_in, tuple) else tuple(spans_in)
+                            seg_to_span = dict(zip(range(b_off, b_off + n_total), range(n_total)))
+                            return slab_buf, memoryview(slab_buf), spans_tup, seg_to_span, q46_src
+                        prefix = None
+                        spans_list_in = []
+                        seg_to_span = {}
+                        cur_s = 0
+                        for si, sp in enumerate(spans_in):
+                            k_sp = int(sp[2])
+                            if len(sp) >= 4:
+                                dt_sp = int(sp[3])
+                            else:
+                                if prefix is None:
+                                    prefix = cls._build_pvt_prefix_dt_slots(q46_src if q46_src is not None else segs_tup)
+                                dt_sp = int(prefix[min(n_total, cur_s + k_sp)] - prefix[min(n_total, cur_s)])
+                            spans_list_in.append((int(sp[0]), int(sp[1]), k_sp, dt_sp))
+                            seg_to_span[b_off + cur_s] = si
+                            cur_s += k_sp
+                        if cur_s == n_total:
+                            return slab_buf, memoryview(slab_buf), tuple(spans_list_in), seg_to_span, q46_src
+                except TypeError:
+                    pass
+                except Exception:
+                    pass
+        prefix = cls._build_pvt_prefix_dt_slots(q46_src if q46_src is not None else segs_tup)
+        pack_fn = _rt_sym("pack_frame_into")
+        slab_chunks = bytearray()
+        spans_list = []
+        seg_to_span = {}
+        sq = int(start_seq) & 0xFF
+        tmp_f = bytearray(136)
+        iter_src = _Q46SegmentsView(in_dict) if in_dict is not None else segs_tup
+        for cur in range(n_total):
+            fk, pl = cls._pack_pvt_q46_one_payload(iter_src[cur], velocities_prescaled=velocities_prescaled)
+            fl = pack_fn(tmp_f, 0, fk, sq, pl)
+            off = len(slab_chunks)
+            slab_chunks.extend(memoryview(tmp_f)[:fl])
+            dt_sum = int(prefix[cur + 1] - prefix[cur])
+            seg_to_span[b_off + cur] = len(spans_list)
+            spans_list.append((off, fl, 1, dt_sum))
+            sq = (sq + 1) & 0xFF
+        return slab_chunks, memoryview(slab_chunks), tuple(spans_list), seg_to_span, q46_src
+
+    @classmethod
+    def _pack_pvt_batch_map(cls, segs_tup, velocities_prescaled=False):
+        n_total = len(segs_tup) if segs_tup is not None else 0
+        if n_total <= 0:
+            return {}
+        out_map = {}
+        if not velocities_prescaled:
+            pack_batch_fn = _rt_sym("pack_pvt_batch_frames")
+            if callable(pack_batch_fn):
+                try:
+                    frames_l, counts_l = pack_batch_fn(segs_tup, start_seq=0, max_per_frame=3, as_bytes=False, return_counts=True)
+                    if frames_l and counts_l and len(frames_l) == len(counts_l):
+                        cur = 0
+                        for fb, kc in zip(frames_l, counts_l):
+                            k_i = int(kc)
+                            out_map[cur] = (int(fb[2]), bytes(fb[6:-2]), k_i)
+                            cur += k_i
+                        if cur == n_total:
+                            return out_map
+                        out_map.clear()
+                except Exception:
+                    out_map.clear()
+        cur = 0
+        while cur < n_total:
+            k_try = min(3, n_total - cur)
+            fk, pl, kc = cls._pack_pvt_batch_slice_one(segs_tup[cur : cur + k_try], velocities_prescaled=velocities_prescaled)
+            if kc <= 0:
+                break
+            out_map[cur] = (fk, pl, kc)
+            cur += kc
+        return out_map
+
+    def _ensure_pvt_single_payloads_locked(self):
+        d = self.__dict__
+        segs_tup = d.get("stream_segments")
+        if not segs_tup:
+            return None
+        expected_52 = len(segs_tup) * 52
+        cur_bytes = d.get("stream_payloads_bytes")
+        if isinstance(cur_bytes, (bytes, bytearray)) and len(cur_bytes) == expected_52:
+            if d.get("_stream_payloads_view") is None:
+                self._stream_payloads_view = memoryview(cur_bytes)
+                self._stream_payloads_src_id = id(cur_bytes)
+            self._stream_payload_stride = 52
+            return cur_bytes
+        prescaled = bool(d.get("_pvt_velocities_prescaled", False))
+        if prescaled:
+            raw_pl = self._pack_prescaled_pvt_payloads(segs_tup)
+            self.stream_payloads_bytes = raw_pl
+            self._stream_payloads_view = memoryview(raw_pl)
+            self._stream_payloads_src_id = id(raw_pl)
+            self._stream_payload_stride = 52
+            return raw_pl
+        try:
+            pack_pvt_fn = _rt_sym("pack_pvt_frames_batch")
+            raw_frames = pack_pvt_fn(segs_tup, as_bytes=True)
+            if isinstance(raw_frames, (bytes, bytearray)) and len(raw_frames) == len(segs_tup) * 60:
+                import numpy as _np
+                arr_u8 = _np.frombuffer(raw_frames, dtype=_np.uint8).reshape((len(segs_tup), 60))
+                raw_pl = _np.ascontiguousarray(arr_u8[:, 6:58]).tobytes()
+                self.stream_payloads_bytes = raw_pl
+                self._stream_payloads_view = memoryview(raw_pl)
+                self._stream_payloads_src_id = id(raw_pl)
+                self._stream_payload_stride = 52
+                return raw_pl
+        except Exception:
+            pass
+        try:
+            pvt_pl_fn = _rt_sym("pvt_payload")
+            raw_pl = b"".join(pvt_pl_fn(s[0], s[1], s[2], s[3]) for s in segs_tup)
+            self.stream_payloads_bytes = raw_pl
+            self._stream_payloads_view = memoryview(raw_pl)
+            self._stream_payloads_src_id = id(raw_pl)
+            self._stream_payload_stride = 52
+            return raw_pl
+        except Exception:
+            self.stream_payloads_bytes = None
+            return None
+
+    def _downgrade_pvt_q46_to_batch_locked(self, failed_seg_idx=None, failed_seq=None, stamp=0.0):
+        d = self.__dict__
+        segs = d.get("stream_segments")
+        if segs is None:
+            self._supports_pvt_q46 = False
+            self.stream_nack_unknown_pvt_q46 = True
+            return 0
+        seq_map = d.get("stream_seq_to_idx") or {}
+        cnt_map = d.get("stream_seq_batch_counts") or {}
+        slots = d.get("_pending_slots") or [0.0] * 256
+        seg_slots = d.get("_pending_seg_slots") or [0] * 256
+        dt_slots = d.get("_pending_dt_slots") or [0] * 256
+        cmd_slots = d.get("_pending_cmd_kinds") or [0] * 256
+        sp = d.get("stream_pending") or {}
+        ign = d.get("_ignored_legacy_pvt_batch_seqs")
+        if ign is None:
+            ign = set()
+            self._ignored_legacy_pvt_batch_seqs = ign
+        cand_indices = []
+        if failed_seg_idx is not None:
+            cand_indices.append(int(failed_seg_idx))
+        to_remove = []
+        for s_key in range(256):
+            if slots[s_key] > 0.0 and int(cmd_slots[s_key] or 0) in _PVT_STREAM_KINDS:
+                to_remove.append(s_key)
+                if s_key in seq_map:
+                    cand_indices.append(int(seq_map[s_key]))
+        abs_ui = d.get("_absorbed_ui_nack_seqs")
+        if abs_ui is None:
+            abs_ui = set()
+            self._absorbed_ui_nack_seqs = abs_ui
+        for s_key in to_remove:
+            ign.add(s_key)
+            abs_ui.add(s_key)
+            k_rm = int(seg_slots[s_key] or cnt_map.get(s_key, 1) or 1)
+            dt_rm = int(dt_slots[s_key] or 0)
+            slots[s_key] = 0.0
+            seg_slots[s_key] = 0
+            dt_slots[s_key] = 0
+            cmd_slots[s_key] = 0
+            self._pending_count = max(0, int(d.get("_pending_count", 0) or 0) - 1)
+            self._pending_seg_count = max(0, int(d.get("_pending_seg_count", 0) or 0) - k_rm)
+            self._pending_dt_slots_total = max(0, int(d.get("_pending_dt_slots_total", 0) or 0) - dt_rm)
+            seq_map.pop(s_key, None)
+            cnt_map.pop(s_key, None)
+            sp.pop(s_key, None)
+        if cand_indices:
+            resume_idx = max(0, min(cand_indices))
+        else:
+            resume_idx = max(0, min(int(d.get("stream_acked_segments", 0) or 0), len(segs)))
+        self._supports_pvt_q46 = False
+        self.stream_nack_unknown_pvt_q46 = True
+        self._q46_segments = None
+        self._nack_rewind_index = None
+        self._nack_resync_target = None
+        self._queue_full_backoff_until = 0.0
+        if bool(d.get("supports_pvt_batch", True)):
+            self.stream_cmd_kind = PVT_BATCH
+            self.stream_index = resume_idx
+            rem_segs = segs[resume_idx:]
+            if rem_segs:
+                self._pvt_slab_buf, self._pvt_slab_view, self._pvt_slab_spans, self._pvt_seg_to_span_idx = self._pack_pvt_slab(
+                    rem_segs,
+                    velocities_prescaled=bool(d.get("_pvt_velocities_prescaled", False)),
+                    start_seq=int(d.get("seq", 0)) & 0xFF,
+                    base_seg_offset=resume_idx,
+                )
+            else:
+                self._pvt_slab_buf = None
+                self._pvt_slab_view = None
+                self._pvt_slab_spans = None
+                self._pvt_seg_to_span_idx = None
+        else:
+            self.stream_cmd_kind = PVT
+            self.stream_index = resume_idx
+            self._pvt_slab_buf = None
+            self._pvt_slab_view = None
+            self._pvt_slab_spans = None
+            self._pvt_seg_to_span_idx = None
+            self._ensure_pvt_single_payloads_locked()
+        self._sync_est_pvt_queued()
+        return resume_idx
+
+    def _downgrade_pvt_batch_to_single_locked(self, failed_seg_idx=None, failed_seq=None, stamp=0.0):
+        d = self.__dict__
+        segs = d.get("stream_segments")
+        if segs is None:
+            self.supports_pvt_batch = False
+            self.stream_nack_unknown_pvt_batch = True
+            return 0
+        seq_map = d.get("stream_seq_to_idx") or {}
+        cnt_map = d.get("stream_seq_batch_counts") or {}
+        slots = d.get("_pending_slots") or [0.0] * 256
+        seg_slots = d.get("_pending_seg_slots") or [0] * 256
+        dt_slots = d.get("_pending_dt_slots") or [0] * 256
+        cmd_slots = d.get("_pending_cmd_kinds") or [0] * 256
+        sp = d.get("stream_pending") or {}
+        ign = d.get("_ignored_legacy_pvt_batch_seqs")
+        if ign is None:
+            ign = set()
+            self._ignored_legacy_pvt_batch_seqs = ign
+        cand_indices = []
+        if failed_seg_idx is not None:
+            cand_indices.append(int(failed_seg_idx))
+        to_remove = []
+        for s_key in range(256):
+            if slots[s_key] > 0.0 and int(cmd_slots[s_key] or 0) in _PVT_STREAM_KINDS:
+                to_remove.append(s_key)
+                if s_key in seq_map:
+                    cand_indices.append(int(seq_map[s_key]))
+        abs_ui = d.get("_absorbed_ui_nack_seqs")
+        if abs_ui is None:
+            abs_ui = set()
+            self._absorbed_ui_nack_seqs = abs_ui
+        for s_key in to_remove:
+            ign.add(s_key)
+            abs_ui.add(s_key)
+            k_rm = int(seg_slots[s_key] or cnt_map.get(s_key, 1) or 1)
+            dt_rm = int(dt_slots[s_key] or 0)
+            slots[s_key] = 0.0
+            seg_slots[s_key] = 0
+            dt_slots[s_key] = 0
+            cmd_slots[s_key] = 0
+            self._pending_count = max(0, int(d.get("_pending_count", 0) or 0) - 1)
+            self._pending_seg_count = max(0, int(d.get("_pending_seg_count", 0) or 0) - k_rm)
+            self._pending_dt_slots_total = max(0, int(d.get("_pending_dt_slots_total", 0) or 0) - dt_rm)
+            seq_map.pop(s_key, None)
+            cnt_map.pop(s_key, None)
+            sp.pop(s_key, None)
+        if cand_indices:
+            resume_idx = max(0, min(cand_indices))
+        else:
+            resume_idx = max(0, min(int(d.get("stream_acked_segments", 0) or 0), len(segs)))
+        self.supports_pvt_batch = False
+        self.stream_nack_unknown_pvt_batch = True
+        self.stream_cmd_kind = PVT
+        self.stream_index = resume_idx
+        self._pvt_slab_buf = None
+        self._pvt_slab_view = None
+        self._pvt_slab_spans = None
+        self._pvt_seg_to_span_idx = None
+        self._nack_rewind_index = None
+        self._nack_resync_target = None
+        self._queue_full_backoff_until = 0.0
+        self._ensure_pvt_single_payloads_locked()
+        self._sync_est_pvt_queued()
+        return resume_idx
+
+    def _start_stream_locked(self, segments, prepacked_payloads=None, cmd_kind=MOVE, velocities_prescaled=None, prepacked_batch=None, prepacked_slab=None):
         with self.stream_guard:
             d = self.__dict__
             if d.get("stream_segments") is not None:
                 raise RuntimeError("A MOVE stream is already active")
-            segs_tup = segments if isinstance(segments, tuple) else tuple(segments)
+            eff_cmd = int(cmd_kind) if cmd_kind is not None else MOVE
+            if eff_cmd not in (MOVE, PVT, PVT_BATCH, PVT_Q46):
+                raise ValueError(f"cmd_kind phải là MOVE ({MOVE}), PVT ({PVT}), PVT_BATCH ({PVT_BATCH}) hoặc PVT_Q46 ({PVT_Q46}), nhận {cmd_kind!r}")
+            if eff_cmd == PVT_Q46 and not bool(d.get("_supports_pvt_q46", True)):
+                eff_cmd = PVT_BATCH if bool(d.get("supports_pvt_batch", True)) else PVT
+            if eff_cmd == PVT_BATCH and not bool(d.get("supports_pvt_batch", True)):
+                eff_cmd = PVT
+            in_q46_dict = (
+                segments
+                if (isinstance(segments, dict) and "dt_slots" in segments)
+                else (segments.as_q46_dict() if isinstance(segments, _Q46SegmentsView) else None)
+            )
+            if in_q46_dict is not None:
+                segs_tup = segments if isinstance(segments, _Q46SegmentsView) else _Q46SegmentsView(in_q46_dict)
+            elif isinstance(segments, np.ndarray) and segments.ndim == 2:
+                segs_tup = segments
+            else:
+                segs_tup = segments if isinstance(segments, tuple) else tuple(segments)
             self.stream_segments = segs_tup
+            self.stream_cmd_kind = eff_cmd
+            self.stream_nack_unknown_pvt = False
+            self.stream_nack_unknown_pvt_batch = False
+            self.stream_nack_unknown_pvt_q46 = False
+            self._q46_segments = in_q46_dict
             self.stream_index = 0
+            self.stream_acked_segments = 0
+            self._highest_acked_seg_idx = -1
             self._clear_pending()
+            self._ignored_legacy_pvt_batch_seqs = set()
+            self._absorbed_ui_nack_seqs = set()
             self.stream_queued = 0
+            self._est_mcu_pvt_queued = 0.0
+            self._est_mcu_pvt_slots = 0.0
+            self._est_pvt_queued = 0.0
+            self._est_pvt_rem_s = 0.0
+            self._last_status_uptime_ms = None
+            self._last_raw_uptime_u32 = None
+            self._unwrapped_uptime_ms = 0
+            self._pvt_slab_buf = None
+            self._pvt_slab_view = None
+            self._pvt_slab_spans = None
+            self._pvt_seg_to_span_idx = None
+            self._pvt_prefix_dt_slots = None
+            self.zero_copy_slab_writes = 0
+            self.zero_copy_slab_bytes = 0
+            if eff_cmd in _PVT_STREAM_KINDS and len(segs_tup) > 0:
+                self._pvt_prefix_dt_slots = self._build_pvt_prefix_dt_slots(in_q46_dict if in_q46_dict is not None else segs_tup)
+                try:
+                    step_k = max(1, len(segs_tup) // 16)
+                    if in_q46_dict is not None:
+                        dt_arr_s = np.asarray(in_q46_dict["dt_slots"][::step_k], dtype=np.float64) * 2.5e-6
+                        dts = sorted(float(x) for x in dt_arr_s if x > 0.0)
+                    elif isinstance(segs_tup, np.ndarray) and segs_tup.ndim == 2:
+                        dt_arr_s = np.asarray(segs_tup[::step_k, 0], dtype=np.float64) * 2.5e-6
+                        dts = sorted(float(x) for x in dt_arr_s if x > 0.0)
+                    else:
+                        dts = sorted(float(s[0]) * 2.5e-6 for s in segs_tup[::step_k] if float(s[0]) > 0.0)
+                    dt_med = dts[len(dts) // 2] if dts else 0.01
+                    self._est_pvt_seg_dt_s = dt_med if dt_med >= 0.001 else 0.01
+                except Exception:
+                    self._est_pvt_seg_dt_s = 0.01
+            else:
+                self._est_pvt_seg_dt_s = 0.01
             self.stream_moving = False
             self.stream_paused = False
             self.stream_pausing = False
             self._pause_cmd_latch_until = 0.0
+            self._host_pause_latched = False
+            self._pvt_velocities_prescaled = False
+            self._pvt_batch_map = None
             self.stream_done = False
             self.stream_error = None
             self.stream_last_ack = 0.0
             self.stream_last_status = 0.0
+            self.last_stream_progress_at = time.monotonic()
             self.stream_payloads_bytes = None
             self._stream_payloads_view = None
             self._stream_payloads_src_id = None
+            if eff_cmd in _PVT_STREAM_KINDS:
+                self._stream_payload_stride = 52
+                needed_scratch = max(4096, int(getattr(self, "MOVE_BURST_BATCH", 16)) * 2 * 128)
+                cur_scratch = d.get("_burst_scratch_buffer")
+                if cur_scratch is None or len(cur_scratch) < needed_scratch:
+                    self._burst_scratch_buffer = bytearray(needed_scratch)
+                    self._burst_scratch_view = memoryview(self._burst_scratch_buffer)
+                prescaled = False if in_q46_dict is not None else (self._detect_pvt_prescaled(segs_tup, velocities_prescaled) if len(segs_tup) > 0 else False)
+                self._pvt_velocities_prescaled = prescaled
+                expected_52 = len(segs_tup) * 52
+                if isinstance(prepacked_payloads, (bytes, bytearray, memoryview)) and len(prepacked_payloads) == expected_52 and len(segs_tup) > 0:
+                    raw_pl = prepacked_payloads.obj if isinstance(prepacked_payloads, memoryview) and isinstance(prepacked_payloads.obj, (bytes, bytearray)) and len(prepacked_payloads) == len(prepacked_payloads.obj) else prepacked_payloads
+                    self.stream_payloads_bytes = raw_pl
+                    self._stream_payloads_view = prepacked_payloads if isinstance(prepacked_payloads, memoryview) else memoryview(raw_pl)
+                    self._stream_payloads_src_id = id(raw_pl)
+                elif eff_cmd == PVT and len(segs_tup) > 0:
+                    self._ensure_pvt_single_payloads_locked()
+                if eff_cmd in (PVT_BATCH, PVT_Q46) and len(segs_tup) > 0:
+                    if (
+                        isinstance(prepacked_slab, tuple)
+                        and len(prepacked_slab) == 4
+                        and isinstance(prepacked_slab[0], bytearray)
+                        and isinstance(prepacked_slab[1], memoryview)
+                        and prepacked_slab[2]
+                    ):
+                        self._pvt_slab_buf, self._pvt_slab_view, self._pvt_slab_spans, self._pvt_seg_to_span_idx = prepacked_slab
+                    elif eff_cmd == PVT_Q46:
+                        self._pvt_slab_buf, self._pvt_slab_view, self._pvt_slab_spans, self._pvt_seg_to_span_idx, self._q46_segments = self._pack_pvt_q46_slab(
+                            segs_tup,
+                            velocities_prescaled=(False if in_q46_dict is not None else prescaled),
+                            start_seq=int(d.get("seq", 0)) & 0xFF,
+                            q46_segs=in_q46_dict,
+                        )
+                    else:
+                        self._pvt_slab_buf, self._pvt_slab_view, self._pvt_slab_spans, self._pvt_seg_to_span_idx = self._pack_pvt_slab(
+                            segs_tup, velocities_prescaled=prescaled, start_seq=int(d.get("seq", 0)) & 0xFF
+                        )
+                    if eff_cmd == PVT_BATCH and isinstance(prepacked_batch, dict) and prepacked_batch:
+                        self._pvt_batch_map = prepacked_batch
+                return
             self._stream_payload_stride = 28
             expected_28 = len(segs_tup) * 28
             expected_16 = len(segs_tup) * 16
@@ -1125,46 +2727,190 @@ class Link:
             if chunk:
                 yield tuple(chunk)
 
-    def _send_move_burst(self, payloads_list, now, start_seg_idx=None, *, payloads_view=None, count=0):
+    def _send_stream_single_tracked(self, kind, payload, now, seg_idx, seg_count=1):
+        global _FRAME_POOL_IDX
+        with self.stream_guard:
+            with self.lock:
+                d = self.__dict__
+                port = d.get("port")
+                if not port or not port.is_open:
+                    raise ConnectionError("STM32 disconnected")
+                prev_seq = int(d.get("seq", 0)) & 255
+                seq = self._alloc_free_seq_locked(1)
+                buf = _FRAME_POOL[_FRAME_POOL_IDX]
+                _FRAME_POOL_IDX = (_FRAME_POOL_IDX + 1) & 7
+                if len(payload) <= 128:
+                    pack_fn = globals().get("pack_frame_into", _UNRESOLVED_SYM)
+                    if pack_fn is _UNRESOLVED_SYM:
+                        pack_fn = __getattr__("pack_frame_into")
+                    tot = pack_fn(buf, 0, kind, seq, payload)
+                    wire = memoryview(buf)[:tot]
+                else:
+                    wire = _rt_sym("frame")(kind, seq, payload)
+                if float(d.get("last_stream_progress_at", 0.0) or 0.0) <= 0.0:
+                    self.last_stream_progress_at = float(now)
+                self._track_pending(seq, now, seg_idx=seg_idx, seg_count=seg_count, cmd_kind=kind)
+                try:
+                    written = port.write(wire)
+                    if written != len(wire):
+                        raise ConnectionError("Cổng serial chỉ gửi được một phần gói lệnh")
+                except Exception:
+                    self.seq = prev_seq
+                    self._untrack_pending_rollback((seq,))
+                    raise
+                return seq
+
+    def _send_pvt_slab_range(self, span_start_idx, span_count, seg_start_idx, now):
+        if span_count <= 0:
+            return 0, 0
+        with self.stream_guard:
+            with self.lock:
+                d = self.__dict__
+                port = d.get("port")
+                if not port or not port.is_open:
+                    raise ConnectionError("STM32 disconnected")
+                slab_buf = d.get("_pvt_slab_buf")
+                slab_view = d.get("_pvt_slab_view")
+                spans = d.get("_pvt_slab_spans")
+                if slab_buf is None or slab_view is None or not spans:
+                    raise RuntimeError("Missing PVT slab buffer")
+                prev_seq = int(d.get("seq", 0)) & 255
+                start_seq = self._alloc_free_seq_locked(span_count)
+                tracked = []
+                cur_seg = int(seg_start_idx)
+                total_segs_sent = 0
+                for j in range(span_count):
+                    off_j, ln_j, k_j, dt_j = spans[span_start_idx + j]
+                    sq = (start_seq + j) & 255
+                    kind_j = int(slab_buf[off_j + 2])
+                    if slab_buf[off_j + 3] != sq:
+                        slab_buf[off_j + 3] = sq
+                        crc_v = _crc_hqx(slab_view[off_j + 2 : off_j + ln_j - 2], 0xFFFF)
+                        slab_buf[off_j + ln_j - 2] = crc_v & 0xFF
+                        slab_buf[off_j + ln_j - 1] = (crc_v >> 8) & 0xFF
+                    tracked.append((sq, kind_j, cur_seg, int(k_j), int(dt_j)))
+                    cur_seg += int(k_j)
+                    total_segs_sent += int(k_j)
+                off_0 = spans[span_start_idx][0]
+                off_last, ln_last, _, _ = spans[span_start_idx + span_count - 1]
+                total_bytes = (off_last + ln_last) - off_0
+                wire_mv = slab_view[off_0 : off_last + ln_last]
+                if float(d.get("last_stream_progress_at", 0.0) or 0.0) <= 0.0:
+                    self.last_stream_progress_at = float(now)
+                track_fn = self._track_pending
+                for sq, kind_j, seg_j, k_j, dt_j in tracked:
+                    track_fn(sq, now, seg_idx=seg_j, seg_count=k_j, cmd_kind=kind_j, dt_slots_sum=dt_j)
+                try:
+                    written = port.write(wire_mv)
+                    if written != total_bytes:
+                        raise ConnectionError("Cổng serial chỉ gửi được một phần lát cắt slab PVT_BATCH")
+                except Exception:
+                    self.seq = prev_seq
+                    self._untrack_pending_rollback(tuple(t[0] for t in tracked))
+                    raise
+                self.zero_copy_slab_writes = int(d.get("zero_copy_slab_writes", 0) or 0) + 1
+                self.zero_copy_slab_bytes = int(d.get("zero_copy_slab_bytes", 0) or 0) + total_bytes
+                return span_count, total_segs_sent
+
+    def _send_pvt_batch_burst(self, packet_specs, now):
+        n = len(packet_specs) if packet_specs else 0
+        if n <= 0:
+            return 0, 0
+        with self.stream_guard:
+            with self.lock:
+                d = self.__dict__
+                port = d.get("port")
+                if not port or not port.is_open:
+                    raise ConnectionError("STM32 disconnected")
+                prev_seq = int(d.get("seq", 0)) & 255
+                start_seq = self._alloc_free_seq_locked(n)
+                total_len = 0
+                for _, pl_b, _, _ in packet_specs:
+                    total_len += 8 + len(pl_b)
+                scratch = d.get("_burst_scratch_buffer")
+                if scratch is not None and total_len <= len(scratch):
+                    buf = scratch
+                    out_view = d["_burst_scratch_view"][:total_len]
+                else:
+                    buf = bytearray(max(total_len, 4096))
+                    self._burst_scratch_buffer = buf
+                    self._burst_scratch_view = memoryview(buf)
+                    out_view = self._burst_scratch_view[:total_len]
+                pack_fn = _rt_sym("pack_frame_into")
+                pos = 0
+                tracked_seqs = []
+                total_segs_sent = 0
+                for i, (kind_i, pl_i, seg_start_i, k_i) in enumerate(packet_specs):
+                    sq = (start_seq + i) & 255
+                    pos += pack_fn(buf, pos, kind_i, sq, pl_i)
+                    tracked_seqs.append((sq, kind_i, seg_start_i, k_i))
+                    total_segs_sent += int(k_i)
+                if float(d.get("last_stream_progress_at", 0.0) or 0.0) <= 0.0:
+                    self.last_stream_progress_at = float(now)
+                track_fn = self._track_pending
+                for sq, kind_i, seg_start_i, k_i in tracked_seqs:
+                    track_fn(sq, now, seg_idx=seg_start_i, seg_count=k_i, cmd_kind=kind_i)
+                try:
+                    written = port.write(out_view)
+                    if written != total_len:
+                        raise ConnectionError("Cổng serial chỉ gửi được một phần burst PVT_BATCH")
+                except Exception:
+                    self.seq = prev_seq
+                    self._untrack_pending_rollback(tuple(t[0] for t in tracked_seqs))
+                    raise
+                return n, total_segs_sent
+
+    def _send_move_burst(self, payloads_list, now, start_seg_idx=None, *, payloads_view=None, count=0, cmd_kind=None):
         n = int(count) if payloads_view is not None else len(payloads_list)
         if n <= 0:
             return 0
-        with self.lock:
-            d = self.__dict__
-            port = d.get("port")
-            if not port or not port.is_open:
-                raise ConnectionError("STM32 disconnected")
-            start_seq = d.get("seq", 0)
-            stride = int(d.get("_stream_payload_stride", 28)) if payloads_view is not None else (len(payloads_list[0]) if payloads_list else 28)
-            frame_sz = 8 + stride
-            total_len = n * frame_sz
-            scratch = d.get("_burst_scratch_buffer")
-            if scratch is not None and total_len <= len(scratch):
-                buf = scratch
-                out_view = d["_burst_scratch_view"][:total_len]
-            else:
-                buf = bytearray(total_len)
-                out_view = memoryview(buf)
-            pack_fn = _rt_sym("pack_frame_into")
-            if payloads_view is not None and start_seg_idx is not None:
-                base_off = int(start_seg_idx) * stride
-                for i in range(n):
-                    s = (start_seq + i) & 255
-                    off_i = base_off + i * stride
-                    pack_fn(buf, i * frame_sz, MOVE, s, payloads_view[off_i : off_i + stride])
-            else:
-                for i, pl in enumerate(payloads_list):
-                    s = (start_seq + i) & 255
-                    pack_fn(buf, i * frame_sz, MOVE, s, pl)
-            written = port.write(out_view)
-            if written != total_len:
-                raise ConnectionError("Cổng serial chỉ gửi được một phần burst")
-            self.seq = (start_seq + n) & 255
-            track_fn = self._track_pending
-            for i in range(n):
-                seg_i = (start_seg_idx + i) if start_seg_idx is not None else None
-                track_fn((start_seq + i) & 255, now, seg_idx=seg_i)
-            return n
+        with self.stream_guard:
+            with self.lock:
+                d = self.__dict__
+                port = d.get("port")
+                if not port or not port.is_open:
+                    raise ConnectionError("STM32 disconnected")
+                prev_seq = int(d.get("seq", 0)) & 255
+                start_seq = self._alloc_free_seq_locked(n)
+                eff_cmd = int(d.get("stream_cmd_kind", MOVE) if cmd_kind is None else cmd_kind)
+                default_stride = 52 if eff_cmd == PVT else 28
+                stride = int(d.get("_stream_payload_stride", default_stride)) if payloads_view is not None else (len(payloads_list[0]) if payloads_list else default_stride)
+                frame_sz = 8 + stride
+                total_len = n * frame_sz
+                scratch = d.get("_burst_scratch_buffer")
+                if scratch is not None and total_len <= len(scratch):
+                    buf = scratch
+                    out_view = d["_burst_scratch_view"][:total_len]
+                else:
+                    buf = bytearray(total_len)
+                    out_view = memoryview(buf)
+                pack_fn = _rt_sym("pack_frame_into")
+                if payloads_view is not None and start_seg_idx is not None:
+                    base_off = int(start_seg_idx) * stride
+                    for i in range(n):
+                        s = (start_seq + i) & 255
+                        off_i = base_off + i * stride
+                        pack_fn(buf, i * frame_sz, eff_cmd, s, payloads_view[off_i : off_i + stride])
+                else:
+                    for i, pl in enumerate(payloads_list):
+                        s = (start_seq + i) & 255
+                        pack_fn(buf, i * frame_sz, eff_cmd, s, pl)
+                tracked_seqs = tuple((start_seq + i) & 255 for i in range(n))
+                if float(d.get("last_stream_progress_at", 0.0) or 0.0) <= 0.0:
+                    self.last_stream_progress_at = float(now)
+                track_fn = self._track_pending
+                for i, sq in enumerate(tracked_seqs):
+                    seg_i = (start_seg_idx + i) if start_seg_idx is not None else None
+                    track_fn(sq, now, seg_idx=seg_i, seg_count=1, cmd_kind=eff_cmd)
+                try:
+                    written = port.write(out_view)
+                    if written != total_len:
+                        raise ConnectionError("Cổng serial chỉ gửi được một phần burst")
+                except Exception:
+                    self.seq = prev_seq
+                    self._untrack_pending_rollback(tracked_seqs)
+                    raise
+                return n
 
     def pack_command_burst_zero_copy(self, commands, out_buffer=None, offset=0):
         d = self.__dict__
@@ -1179,10 +2925,17 @@ class Link:
             resolved = commands
             seq_cursor = (commands[-1][1] + 1) & 255
         else:
-            seq_cursor = d.get("seq", 0)
+            seq_cursor = int(d.get("seq", 0)) & 255
+            slots_c = d.get("_pending_slots") if int(d.get("_pending_count", 0) or 0) > 0 else None
+            has_slots_c = isinstance(slots_c, list) and len(slots_c) == 256
             resolved = []
             resolved_append = resolved.append
             for cmd in commands:
+                if has_slots_c:
+                    for _ in range(256):
+                        if slots_c[seq_cursor] == 0.0:
+                            break
+                        seq_cursor = (seq_cursor + 1) & 255
                 kind = cmd[0]
                 payload = cmd[1] if len(cmd) > 1 else b""
                 resolved_append((kind, seq_cursor, payload))
@@ -1224,16 +2977,169 @@ class Link:
             self.seq = next_seq
             return len(commands)
 
+    @staticmethod
+    def _detect_pvt_prescaled(segs_tup, explicit=None):
+        if explicit is not None:
+            return bool(explicit)
+        if isinstance(segs_tup, (_Q46SegmentsView, dict)):
+            return False
+        if isinstance(segs_tup, np.ndarray) and segs_tup.ndim == 2 and segs_tup.shape[1] >= 19:
+            n_sub = min(len(segs_tup), 16)
+            if n_sub <= 0:
+                return False
+            sub = segs_tup[:n_sub]
+            max_abs_v = float(np.max(np.abs(sub[:, 7:19])))
+            if max_abs_v > 32767.5:
+                return False
+            dt_s = sub[:, 0:1] * 2.5e-6
+            valid = dt_s > 0.0
+            if not np.any(valid):
+                return False
+            r_dp = np.where(valid, np.abs(sub[:, 1:7]) / np.where(valid, dt_s, 1.0), 0.0)
+            v_avg = 0.5 * np.abs(sub[:, 7:13] + sub[:, 13:19])
+            mask = r_dp >= 100.0
+            sum_dp_rate = float(np.sum(r_dp[mask]))
+            if sum_dp_rate >= 200.0:
+                return (float(np.sum(v_avg[mask])) / sum_dp_rate) < 0.35
+            return False
+        max_abs_v = 0.0
+        sum_v_avg = 0.0
+        sum_dp_rate = 0.0
+        for s in segs_tup:
+            if isinstance(s, dict):
+                if "prescaled" in s:
+                    return bool(s["prescaled"])
+                if "vel_scale" in s:
+                    return abs(float(s["vel_scale"]) - 1.0) > 1e-6
+                dt_sl = s.get("dt_slots", s.get("slots"))
+                if dt_sl is None and "dt_us" in s:
+                    dt_sl = float(s["dt_us"]) / 2.5
+                dp = s["dp"]
+                v0 = s.get("v0", s.get("v0_step_s", (0,) * 6))
+                v1 = s.get("v1", s.get("v1_step_s", (0,) * 6))
+            elif len(s) >= 4:
+                dt_sl, dp, v0, v1 = s[0], s[1], s[2], s[3]
+            else:
+                continue
+            dt_s = float(dt_sl) * 2.5e-6
+            if dt_s <= 0.0:
+                continue
+            inv_dt = 1.0 / dt_s
+            for j in range(6):
+                av0 = abs(float(v0[j]))
+                av1 = abs(float(v1[j]))
+                if av0 > max_abs_v:
+                    max_abs_v = av0
+                if av1 > max_abs_v:
+                    max_abs_v = av1
+                r_dp = abs(float(dp[j])) * inv_dt
+                if r_dp >= 100.0:
+                    sum_dp_rate += r_dp
+                    sum_v_avg += 0.5 * abs(float(v0[j]) + float(v1[j]))
+        if max_abs_v > 32767.5:
+            return False
+        if sum_dp_rate >= 200.0:
+            return (sum_v_avg / sum_dp_rate) < 0.35
+        return False
+
+    @staticmethod
+    def _pack_prescaled_pvt_payloads(segs_tup):
+        s_pvt = struct.Struct("<I6i6h6h")
+        out = bytearray(len(segs_tup) * 52)
+        off = 0
+        for s in segs_tup:
+            if isinstance(s, dict):
+                dt_sl = s.get("dt_slots", s.get("slots"))
+                if dt_sl is None and "dt_us" in s:
+                    dt_sl = float(s["dt_us"]) / 2.5
+                dp = s["dp"]
+                v0 = s.get("v0", s.get("v0_step_s", (0,) * 6))
+                v1 = s.get("v1", s.get("v1_step_s", (0,) * 6))
+            else:
+                dt_sl, dp, v0, v1 = s[0], s[1], s[2], s[3]
+            ds = int(round(float(dt_sl)))
+            dpi = (int(round(float(dp[0]))), int(round(float(dp[1]))), int(round(float(dp[2]))),
+                   int(round(float(dp[3]))), int(round(float(dp[4]))), int(round(float(dp[5]))))
+            v0q = tuple(max(-32768, min(32767, int(round(float(x))))) for x in v0)
+            v1q = tuple(max(-32768, min(32767, int(round(float(x))))) for x in v1)
+            s_pvt.pack_into(out, off, ds, *dpi, *v0q, *v1q)
+            off += 52
+        return bytes(out)
+
+    def can_port_set_baudrate(self, baud, restore_baud=None):
+        """Pre-flight check whether OS/USB-UART port driver accepts target baud before sending 0x27."""
+        baud_int = int(baud)
+        if baud_int <= 0:
+            return False
+        with self.lock:
+            port = self.__dict__.get("port")
+            if port is None:
+                return True
+            old_b = int(restore_baud or self.__dict__.get("active_baud", getattr(port, "baudrate", 460800)) or 460800)
+            try:
+                port.baudrate = baud_int
+                return True
+            except Exception:
+                return False
+            finally:
+                try:
+                    port.baudrate = old_b
+                except Exception:
+                    pass
+
+    def set_baudrate(self, baud):
+        baud_int = int(baud)
+        if baud_int <= 0:
+            raise ValueError(f"Tốc độ baud phải là số nguyên dương (nhận {baud!r})")
+        with self.lock:
+            port = self.__dict__.get("port")
+            if port is not None:
+                port.baudrate = baud_int
+                self.active_baud = baud_int
+                for _buf_fn in ("reset_input_buffer", "reset_output_buffer"):
+                    _fn = getattr(port, _buf_fn, None)
+                    if callable(_fn):
+                        try:
+                            _fn()
+                        except Exception:
+                            pass
+            unpacker = self.__dict__.get("_unpacker")
+            if unpacker is not None:
+                _rfn = getattr(unpacker, "reset", None) or getattr(unpacker, "reconnect_reset", None)
+                if callable(_rfn):
+                    try:
+                        _rfn()
+                    except Exception:
+                        pass
+
     def cancel_stream(self):
         with self.stream_guard:
             self.stream_segments = None
             self.stream_payloads_bytes = None
             self._stream_payloads_view = None
             self._stream_payloads_src_id = None
+            self._pvt_batch_map = None
+            self._pvt_slab_buf = None
+            self._pvt_slab_view = None
+            self._pvt_slab_spans = None
+            self._pvt_seg_to_span_idx = None
+            self._pvt_prefix_dt_slots = None
+            self.stream_cmd_kind = MOVE
+            self.stream_queued = 0
+            self._est_mcu_pvt_queued = 0.0
+            self._est_mcu_pvt_slots = 0.0
+            self._est_pvt_queued = 0.0
+            self._est_pvt_rem_s = 0.0
+            self._last_status_uptime_ms = None
+            self._last_raw_uptime_u32 = None
+            self._unwrapped_uptime_ms = 0
             self.stream_moving = False
             self.stream_paused = False
             self.stream_pausing = False
             self._pause_cmd_latch_until = 0.0
+            self._host_pause_latched = False
+            self.last_stream_progress_at = 0.0
+            self._highest_acked_seg_idx = -1
             self._clear_pending()
 
     def _service_stream(self, now):
@@ -1245,106 +3151,436 @@ class Link:
             if now - d.get("last_status_received", 0.0) > .5:
                 self._abort_stream("Mất STATUS từ STM32 quá 500 ms")
                 return
-            if self._has_timeout(now, 1.0):
-                self._abort_stream("Timeout ACK MOVE quá 1 s")
+            feed_sc_to = max(0.1, float(d.get("_feed_override_scale", 1.0) or 1.0))
+            no_prog_limit = max(3.0, 3.0 / feed_sc_to)
+            if self._has_timeout(now, no_prog_limit):
+                cmd_to_lbl = "PVT" if int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS else "MOVE"
+                self._abort_stream(f"Timeout không có tiến triển luồng {cmd_to_lbl} quá {no_prog_limit:.1f} s")
                 return
             total_segs = len(segs)
             idx = d.get("stream_index", 0)
             pending_cnt = d.get("_pending_count", 0)
+            pending_segs = int(d.get("_pending_seg_count", pending_cnt) or 0)
             nack_rewind = d.get("_nack_rewind_index")
             if nack_rewind is None:
                 nack_rewind = d.get("_nack_resync_target")
+            stale_inflight_hold = False
             if nack_rewind is not None:
                 if pending_cnt > 0:
-                    return
+                    wait_until = float(d.get("_nack_rewind_wait_until", 0.0) or 0.0)
+                    if wait_until > 0.0 and now >= wait_until:
+                        seq_map_rw = d.get("stream_seq_to_idx")
+                        safe_floor_rw = int(d.get("_highest_acked_seg_idx", -1)) + 1
+                        if isinstance(seq_map_rw, dict) and seq_map_rw:
+                            min_pend_rw = min(seq_map_rw.values())
+                            if min_pend_rw < nack_rewind:
+                                nack_rewind = max(safe_floor_rw, int(min_pend_rw))
+                        self._drop_pending_from_seg_idx(nack_rewind)
+                        if int(d.get("_pending_count", 0) or 0) > 0:
+                            abs_ui_rw = d.get("_absorbed_ui_nack_seqs")
+                            if abs_ui_rw is None:
+                                abs_ui_rw = set()
+                                self._absorbed_ui_nack_seqs = abs_ui_rw
+                            slots_rw = d.get("_pending_slots")
+                            if isinstance(slots_rw, list):
+                                for s_i, st_v in enumerate(slots_rw):
+                                    if st_v > 0.0:
+                                        abs_ui_rw.add(s_i & 255)
+                            self._clear_pending()
+                        pending_cnt = 0
+                        pending_segs = 0
+                    if pending_cnt > 0:
+                        return
                 if nack_rewind < idx:
                     idx = nack_rewind
                     self.stream_index = idx
                 self._nack_rewind_index = None
                 self._nack_resync_target = None
+                self._nack_rewind_wait_until = 0.0
+            elif (
+                pending_cnt > 0
+                and not d.get("stream_paused", False)
+                and not d.get("stream_pausing", False)
+                and not d.get("_host_pause_latched", False)
+            ):
+                slots_chk = d.get("_pending_slots")
+                oldest_st = 0.0
+                if isinstance(slots_chk, list):
+                    for st_v in slots_chk:
+                        if st_v > 0.0 and (oldest_st == 0.0 or st_v < oldest_st):
+                            oldest_st = st_v
+                if oldest_st > 0.0:
+                    age_st = now - oldest_st
+                    if age_st >= 0.065:
+                        seq_map_or = d.get("stream_seq_to_idx")
+                        safe_floor_or = int(d.get("_highest_acked_seg_idx", -1)) + 1
+                        min_unacked_or = (
+                            min(seq_map_or.values())
+                            if (isinstance(seq_map_or, dict) and seq_map_or)
+                            else max(0, idx - max(1, pending_segs))
+                        )
+                        rewind_or = max(safe_floor_or, int(min_unacked_or))
+                        abs_ui_or = d.get("_absorbed_ui_nack_seqs")
+                        if abs_ui_or is None:
+                            abs_ui_or = set()
+                            self._absorbed_ui_nack_seqs = abs_ui_or
+                        if isinstance(slots_chk, list):
+                            for s_i, st_v in enumerate(slots_chk):
+                                if st_v > 0.0:
+                                    abs_ui_or.add(s_i & 255)
+                        self._clear_pending()
+                        pending_cnt = 0
+                        pending_segs = 0
+                        if rewind_or < idx:
+                            idx = rewind_or
+                            self.stream_index = idx
+                        if int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
+                            self._sync_est_pvt_queued()
+                    elif age_st >= 0.008:
+                        stale_inflight_hold = True
             queued = d.get("stream_queued", 0)
             cap = int(d.get("queue_cap", QUEUE_CAP))
-            max_inflight = min(self.MAX_INFLIGHT_MOVE, max(1, cap - 2))
-            safety_margin = 1 if cap > 4 else 0
-            room = cap - safety_margin - queued - pending_cnt
-            burst_limit = 1 if (queued + pending_cnt >= cap - 2 or queued >= (cap - safety_margin - 2)) else (2 if room <= 3 else self.MOVE_BURST_BATCH)
+            cmd_kind = int(d.get("stream_cmd_kind", MOVE))
+            if cmd_kind == PVT_Q46 and not bool(d.get("_supports_pvt_q46", True)):
+                cmd_kind = PVT_BATCH if bool(d.get("supports_pvt_batch", True)) else PVT
+                self.stream_cmd_kind = cmd_kind
+            if cmd_kind == PVT_BATCH and not bool(d.get("supports_pvt_batch", True)):
+                cmd_kind = PVT
+                self.stream_cmd_kind = PVT
+            is_pvt_stream = (cmd_kind in _PVT_STREAM_KINDS)
+            baud_now = int(d.get("active_baud", 460800) or 460800)
+            if is_pvt_stream and cap >= 32:
+                # At 460800 baud keep watermark <= 28 (< 31 5-bit STATUS clamp, 36 slots below 64 DTCM full -> 0 NACK_QUEUE_FULL ever);
+                # at >= 921600 / 2 Mbps exploit 48 slots with exact prefix_dt_slots tracking.
+                cfg_hwm = int(getattr(self, "PVT_HIGH_WATERMARK", 48))
+                baud_hwm_cap = 28 if baud_now < 921600 else max(16, cap - 16)
+                high_watermark = min(cfg_hwm, max(16, cap - 16), baud_hwm_cap)
+                est_q = float(d.get("_est_pvt_queued", 0.0) or 0.0)
+                last_st_t = max(
+                    float(d.get("stream_last_status", 0.0) or 0.0),
+                    float(d.get("_last_nack_qfull_stamp", 0.0) or 0.0),
+                )
+                if (
+                    d.get("stream_moving", False)
+                    and not d.get("stream_paused", False)
+                    and not d.get("stream_pausing", False)
+                    and not d.get("_host_pause_latched", False)
+                    and int(queued) >= 31
+                    and last_st_t > 0.0
+                    and now > last_st_t
+                ):
+                    prefix_inter = d.get("_pvt_prefix_dt_slots")
+                    acked_inter = int(d.get("stream_acked_segments", 0) or 0)
+                    cur_sl_inter = float(d.get("_est_mcu_pvt_slots", 0.0) or 0.0)
+                    if (
+                        cur_sl_inter > 0.0
+                        and isinstance(prefix_inter, (list, tuple, np.ndarray))
+                        and 0 < acked_inter < len(prefix_inter)
+                    ):
+                        rem_sl_inter = max(0.0, cur_sl_inter - (now - last_st_t) * 400000.0 * feed_sc_to)
+                        exec_sl_inter = max(0.0, float(prefix_inter[acked_inter]) - rem_sl_inter)
+                        head_i_inter = max(0, min(acked_inter, bisect.bisect_right(prefix_inter, exec_sl_inter) - 1))
+                        exact_mcu_q_inter = float(acked_inter - head_i_inter)
+                        est_q = max(float(31 + pending_segs), exact_mcu_q_inter + float(pending_segs))
+                    else:
+                        seg_dt_s = max(0.001, float(d.get("_est_pvt_seg_dt_s", 0.01) or 0.01))
+                        drained_inter = ((now - last_st_t) * feed_sc_to) / seg_dt_s
+                        est_q = max(float(31 + pending_segs), est_q - drained_inter)
+                eff_queued = max(int(queued) + pending_segs, int(math.ceil(est_q)))
+                used_slots = eff_queued
+                pvt_cfg_burst = max(8, int(getattr(self, "PVT_BURST_BATCH", 16)))
+                eff_burst_cap = (pvt_cfg_burst * 2 if cmd_kind == PVT_BATCH else pvt_cfg_burst) if baud_now >= 2000000 else (min(pvt_cfg_burst * 2 if cmd_kind == PVT_BATCH else pvt_cfg_burst, 18 if cmd_kind == PVT_BATCH else 12) if baud_now >= 921600 else min(pvt_cfg_burst, 12 if cmd_kind == PVT_BATCH else (5 if cmd_kind == PVT_Q46 else 8)))
+                # Keep total un-ACKed wire bytes strictly < 1024B STM32 RX DMA ring (0x2A is 132B/frame: 5*132 = 660B @ 460800)
+                wire_frame_cap = (
+                    (12 if baud_now >= 2000000 else (7 if baud_now >= 921600 else 5))
+                    if cmd_kind == PVT_Q46
+                    else (
+                        (16 if baud_now >= 2000000 else (10 if baud_now >= 921600 else 7))
+                        if cmd_kind == PVT_BATCH
+                        else (24 if baud_now >= 2000000 else (16 if baud_now >= 921600 else 12))
+                    )
+                )
+                recent_qfull = ((now - float(d.get("_last_nack_qfull_stamp", 0.0) or 0.0)) < 0.20) and (int(queued) >= 20 or used_slots >= high_watermark - 12)
+                near_ceiling = (used_slots >= high_watermark - 3) or (int(queued) >= 28 and baud_now < 921600) or recent_qfull
+                max_inflight_frames = 1 if near_ceiling else min(int(getattr(self, "PVT_MAX_UNACKED", 24)), high_watermark, wire_frame_cap)
+                max_inflight_segs = min(high_watermark, max_inflight_frames * (3 if cmd_kind == PVT_BATCH else 1))
+                room = high_watermark - used_slots
+                burst_limit = 1 if (near_ceiling or used_slots >= high_watermark - 1) else (3 if room <= 3 else eff_burst_cap)
+            elif is_pvt_stream:
+                high_watermark = max(1, cap - (1 if cap > 4 else 0))
+                eff_burst_cap = min(12, max(3, high_watermark))
+                max_inflight_frames = high_watermark
+                max_inflight_segs = high_watermark
+                used_slots = int(queued) + pending_segs
+                room = high_watermark - used_slots
+                burst_limit = max(1, min(eff_burst_cap, room))
+            else:
+                # Keep legacy MOVE <= 14 inflight/watermark
+                mv_cap_hw = min(int(getattr(self, "MAX_INFLIGHT_MOVE", 14)), max(1, cap - (1 if cap > 4 else 0)))
+                high_watermark = mv_cap_hw
+                eff_burst_cap = min(8, int(getattr(self, "MOVE_BURST_BATCH", 8)))
+                max_inflight_frames = high_watermark
+                max_inflight_segs = high_watermark
+                room = high_watermark - queued - pending_cnt
+                burst_limit = 1 if (queued + pending_cnt >= high_watermark - 2 or queued >= high_watermark - 2) else (2 if room <= 3 else eff_burst_cap)
             avail_slots = min(
-                max_inflight - pending_cnt,
+                max_inflight_segs - pending_segs,
                 room,
                 burst_limit,
             )
             backoff_until = d.get("_queue_full_backoff_until", 0.0)
             if (
                 avail_slots > 0
+                and not stale_inflight_hold
+                and pending_cnt < max_inflight_frames
+                and d.get("_nack_rewind_index") is None
                 and not d.get("stream_paused", False)
                 and not d.get("stream_pausing", False)
+                and not d.get("_host_pause_latched", False)
                 and idx < total_segs
                 and now >= backoff_until
             ):
-                to_send = min(avail_slots, total_segs - idx)
-                payloads_bytes = d.get("stream_payloads_bytes")
-                payloads_view = d.get("_stream_payloads_view")
-                stride = int(d.get("_stream_payload_stride", 28)) or 28
-                if payloads_bytes is not None and (payloads_view is None or d.get("_stream_payloads_src_id") != id(payloads_bytes)):
-                    payloads_view = memoryview(payloads_bytes)
-                    self._stream_payloads_view = payloads_view
-                    self._stream_payloads_src_id = id(payloads_bytes)
-                burst_ok = False
-                port_obj = d.get("port")
-                if to_send >= 2 and port_obj and port_obj.is_open:
-                    try:
-                        if payloads_view is not None and len(payloads_view) >= (idx + to_send) * stride:
-                            sent_count = self._send_move_burst(
-                                None, now, start_seg_idx=idx, payloads_view=payloads_view, count=to_send
+                if cmd_kind in (PVT_BATCH, PVT_Q46):
+                    slab_view = d.get("_pvt_slab_view")
+                    slab_spans = d.get("_pvt_slab_spans")
+                    seg_to_span = d.get("_pvt_seg_to_span_idx")
+                    if slab_view is None or not slab_spans or not isinstance(seg_to_span, dict) or idx not in seg_to_span:
+                        if cmd_kind == PVT_Q46:
+                            q46_sub = self._slice_q46_batch(d.get("_q46_segments"), idx)
+                            self._pvt_slab_buf, slab_view, slab_spans, seg_to_span, _ = self._pack_pvt_q46_slab(
+                                segs[idx:],
+                                velocities_prescaled=bool(d.get("_pvt_velocities_prescaled", False)),
+                                start_seq=int(d.get("seq", 0)) & 0xFF,
+                                base_seg_offset=idx,
+                                q46_segs=q46_sub,
                             )
                         else:
-                            mv_pl = _rt_sym("move_payload")
-                            batch_pls = [mv_pl(segs[idx + j][0], segs[idx + j][1]) for j in range(to_send)]
-                            sent_count = self._send_move_burst(batch_pls, now, start_seg_idx=idx)
-                        if sent_count == to_send:
-                            queued += to_send
-                            idx += to_send
-                            burst_ok = True
-                    except Exception:
-                        burst_ok = False
-                if not burst_ok:
-                    send = self.send
-                    MOVE_CMD = MOVE
-                    mv_payload = _rt_sym("move_payload")
-                    track_fn = self._track_pending
-                    try:
-                        if payloads_view is not None and len(payloads_view) >= (idx + to_send) * stride:
-                            for _ in range(to_send):
-                                payload = payloads_view[idx * stride : (idx + 1) * stride]
-                                seq = send(MOVE_CMD, payload)
-                                track_fn(seq, now, seg_idx=idx)
-                                queued += 1
-                                idx += 1
-                        else:
-                            for _ in range(to_send):
-                                interval, target = segs[idx]
-                                seq = send(MOVE_CMD, mv_payload(interval, target))
-                                track_fn(seq, now, seg_idx=idx)
-                                queued += 1
-                                idx += 1
-                    except Exception as exc:
-                        self._abort_stream(f"Mất kết nối USB-UART khi đang phát xung MOVE: {exc}")
-                        with self.lock:
-                            self.running = False
-                            p_old = d.get("port")
-                            self.port = None
-                        if p_old is not None:
+                            self._pvt_slab_buf, slab_view, slab_spans, seg_to_span = self._pack_pvt_slab(
+                                segs[idx:],
+                                velocities_prescaled=bool(d.get("_pvt_velocities_prescaled", False)),
+                                start_seq=int(d.get("seq", 0)) & 0xFF,
+                                base_seg_offset=idx,
+                            )
+                        self._pvt_slab_view = slab_view
+                        self._pvt_slab_spans = slab_spans
+                        self._pvt_seg_to_span_idx = seg_to_span
+                    max_frames_now = min(
+                        max_inflight_frames - pending_cnt,
+                        (6 if cmd_kind == PVT_Q46 else 8) if baud_now >= 2000000 else ((4 if cmd_kind == PVT_Q46 else 6) if baud_now >= 921600 else (3 if cmd_kind == PVT_Q46 else 4)),
+                    )
+                    port_obj = d.get("port")
+                    span_i0 = seg_to_span.get(idx) if isinstance(seg_to_span, dict) else None
+                    slab_span_cnt = 0
+                    if span_i0 is not None and port_obj and port_obj.is_open:
+                        sim_used = used_slots
+                        sim_inf_segs = pending_segs
+                        sim_idx = idx
+                        n_spans = len(slab_spans)
+                        while (
+                            (span_i0 + slab_span_cnt) < n_spans
+                            and slab_span_cnt < max_frames_now
+                            and (sim_idx - idx) < avail_slots
+                        ):
+                            rem_cap = min(
+                                high_watermark - sim_used,
+                                cap - sim_used,
+                                max_inflight_segs - sim_inf_segs,
+                                avail_slots - (sim_idx - idx),
+                            )
+                            sp_k = slab_spans[span_i0 + slab_span_cnt][2]
+                            if sp_k <= 0 or sp_k > rem_cap or (sim_used + sp_k) > high_watermark or (sim_used + sp_k) > cap:
+                                break
+                            slab_span_cnt += 1
+                            sim_idx += sp_k
+                            sim_used += sp_k
+                            sim_inf_segs += sp_k
+                    if slab_span_cnt > 0:
+                        try:
+                            _, sent_segs = self._send_pvt_slab_range(span_i0, slab_span_cnt, idx, now)
+                            idx += sent_segs
+                            self.stream_index = idx
+                        except Exception as exc:
+                            mode_err_lbl = "Q46·Host" if cmd_kind == PVT_Q46 else "PVT×3"
+                            self._abort_stream(f"Mất kết nối USB-UART khi đang phát xung {mode_err_lbl}: {exc}")
+                            with self.lock:
+                                self.running = False
+                                p_old = d.get("port")
+                                self.port = None
+                            if p_old is not None:
+                                try:
+                                    p_old.close()
+                                except Exception:
+                                    pass
                             try:
-                                p_old.close()
+                                self.events.put_nowait(("serial", d.get("generation", 0), ("disconnect", str(exc))))
                             except Exception:
                                 pass
+                            return
+                    elif cmd_kind == PVT_Q46:
+                        to_send_q = min(avail_slots, max_frames_now, total_segs - idx)
+                        if to_send_q > 0 and port_obj and port_obj.is_open:
+                            try:
+                                send_tracked = self._send_stream_single_tracked
+                                presc_q = bool(d.get("_pvt_velocities_prescaled", False))
+                                for _ in range(to_send_q):
+                                    fk_q, pl_q = self._pack_pvt_q46_one_payload(segs[idx], velocities_prescaled=presc_q)
+                                    send_tracked(fk_q, pl_q, now, idx, seg_count=1)
+                                    idx += 1
+                                self.stream_index = idx
+                            except Exception as exc:
+                                self._abort_stream(f"Mất kết nối USB-UART khi đang phát xung Q46·Host: {exc}")
+                                with self.lock:
+                                    self.running = False
+                                    p_old = d.get("port")
+                                    self.port = None
+                                if p_old is not None:
+                                    try:
+                                        p_old.close()
+                                    except Exception:
+                                        pass
+                                try:
+                                    self.events.put_nowait(("serial", d.get("generation", 0), ("disconnect", str(exc))))
+                                except Exception:
+                                    pass
+                                return
+                    else:
+                        batch_map = d.get("_pvt_batch_map")
+                        packet_specs = []
+                        sim_used = used_slots
+                        sim_inf_segs = pending_segs
+                        sim_idx = idx
+                        presc_flag = bool(d.get("_pvt_velocities_prescaled", False))
+                        while (
+                            sim_idx < total_segs
+                            and len(packet_specs) < max_frames_now
+                            and (sim_idx - idx) < avail_slots
+                        ):
+                            rem_cap = min(
+                                high_watermark - sim_used,
+                                cap - sim_used,
+                                max_inflight_segs - sim_inf_segs,
+                                avail_slots - (sim_idx - idx),
+                            )
+                            if rem_cap <= 0:
+                                break
+                            b_entry = batch_map.get(sim_idx) if isinstance(batch_map, dict) else None
+                            if b_entry is not None and b_entry[2] <= rem_cap and (sim_used + b_entry[2]) <= high_watermark:
+                                kind_b, pl_b, k_b = b_entry
+                            else:
+                                k_slice = min(3, rem_cap, total_segs - sim_idx)
+                                kind_b, pl_b, k_b = self._pack_pvt_batch_slice_one(segs[sim_idx : sim_idx + k_slice], velocities_prescaled=presc_flag)
+                            if k_b <= 0 or (sim_used + k_b) > high_watermark or (sim_used + k_b) > cap:
+                                break
+                            packet_specs.append((kind_b, pl_b, sim_idx, k_b))
+                            sim_idx += k_b
+                            sim_used += k_b
+                            sim_inf_segs += k_b
+                        if packet_specs:
+                            try:
+                                if len(packet_specs) >= 2 and port_obj and port_obj.is_open:
+                                    _, sent_segs = self._send_pvt_batch_burst(packet_specs, now)
+                                    idx += sent_segs
+                                else:
+                                    send_tracked = self._send_stream_single_tracked
+                                    for kind_b, pl_b, seg_start_b, k_b in packet_specs:
+                                        send_tracked(kind_b, pl_b, now, seg_start_b, seg_count=k_b)
+                                        idx += k_b
+                            except Exception as exc:
+                                self._abort_stream(f"Mất kết nối USB-UART khi đang phát xung PVT×3: {exc}")
+                                with self.lock:
+                                    self.running = False
+                                    p_old = d.get("port")
+                                    self.port = None
+                                if p_old is not None:
+                                    try:
+                                        p_old.close()
+                                    except Exception:
+                                        pass
+                                try:
+                                    self.events.put_nowait(("serial", d.get("generation", 0), ("disconnect", str(exc))))
+                                except Exception:
+                                    pass
+                                return
+                            self.stream_index = idx
+                else:
+                    to_send = min(avail_slots, max_inflight_frames - pending_cnt, total_segs - idx)
+                    cmd_kind = int(d.get("stream_cmd_kind", MOVE))
+                    if cmd_kind == PVT and d.get("_stream_payloads_view") is None and d.get("stream_payloads_bytes") is None:
+                        self._ensure_pvt_single_payloads_locked()
+                    payloads_bytes = d.get("stream_payloads_bytes")
+                    payloads_view = d.get("_stream_payloads_view")
+                    default_stride = 52 if cmd_kind == PVT else 28
+                    stride = int(d.get("_stream_payload_stride", default_stride)) or default_stride
+                    if payloads_bytes is not None and (payloads_view is None or d.get("_stream_payloads_src_id") != id(payloads_bytes)):
+                        payloads_view = memoryview(payloads_bytes)
+                        self._stream_payloads_view = payloads_view
+                        self._stream_payloads_src_id = id(payloads_bytes)
+                    burst_ok = False
+                    port_obj = d.get("port")
+                    if to_send >= 2 and port_obj and port_obj.is_open:
                         try:
-                            self.events.put_nowait(("serial", d.get("generation", 0), ("disconnect", str(exc))))
+                            if payloads_view is not None and len(payloads_view) >= (idx + to_send) * stride:
+                                sent_count = self._send_move_burst(
+                                    None, now, start_seg_idx=idx, payloads_view=payloads_view, count=to_send, cmd_kind=cmd_kind
+                                )
+                            else:
+                                if cmd_kind == PVT:
+                                    pvt_pl = _rt_sym("pvt_payload")
+                                    batch_pls = [pvt_pl(segs[idx + j][0], segs[idx + j][1], segs[idx + j][2], segs[idx + j][3]) for j in range(to_send)]
+                                else:
+                                    mv_pl = _rt_sym("move_payload")
+                                    batch_pls = [mv_pl(segs[idx + j][0], segs[idx + j][1]) for j in range(to_send)]
+                                sent_count = self._send_move_burst(batch_pls, now, start_seg_idx=idx, cmd_kind=cmd_kind)
+                            if sent_count == to_send:
+                                if not is_pvt_stream:
+                                    queued += to_send
+                                idx += to_send
+                                burst_ok = True
                         except Exception:
-                            pass
-                        return
-                self.stream_queued = queued
-                self.stream_index = idx
+                            burst_ok = False
+                    if not burst_ok and to_send > 0:
+                        send_tracked = self._send_stream_single_tracked
+                        try:
+                            if payloads_view is not None and len(payloads_view) >= (idx + to_send) * stride:
+                                for _ in range(to_send):
+                                    payload = payloads_view[idx * stride : (idx + 1) * stride]
+                                    send_tracked(cmd_kind, payload, now, idx, seg_count=1)
+                                    if not is_pvt_stream:
+                                        queued += 1
+                                    idx += 1
+                            elif cmd_kind == PVT:
+                                pvt_pl_fn = _rt_sym("pvt_payload")
+                                for _ in range(to_send):
+                                    dt_sl, dp_v, v0_v, v1_v = segs[idx][:4]
+                                    send_tracked(cmd_kind, pvt_pl_fn(dt_sl, dp_v, v0_v, v1_v), now, idx, seg_count=1)
+                                    idx += 1
+                            else:
+                                mv_payload = _rt_sym("move_payload")
+                                for _ in range(to_send):
+                                    interval, target = segs[idx]
+                                    send_tracked(cmd_kind, mv_payload(interval, target), now, idx, seg_count=1)
+                                    queued += 1
+                                    idx += 1
+                        except Exception as exc:
+                            cmd_lbl = "PVT" if cmd_kind == PVT else "MOVE"
+                            self._abort_stream(f"Mất kết nối USB-UART khi đang phát xung {cmd_lbl}: {exc}")
+                            with self.lock:
+                                self.running = False
+                                p_old = d.get("port")
+                                self.port = None
+                            if p_old is not None:
+                                try:
+                                    p_old.close()
+                                except Exception:
+                                    pass
+                            try:
+                                self.events.put_nowait(("serial", d.get("generation", 0), ("disconnect", str(exc))))
+                            except Exception:
+                                pass
+                            return
+                    if not is_pvt_stream:
+                        self.stream_queued = queued
+                    self.stream_index = idx
 
             if (d.get("stream_index", 0) == total_segs and
                     d.get("_pending_count", 0) == 0 and not d.get("stream_pending") and not d.get("stream_queued", 0) and not d.get("stream_moving", False) and
@@ -1355,6 +3591,13 @@ class Link:
                 self.stream_payloads_bytes = None
                 self._stream_payloads_view = None
                 self._stream_payloads_src_id = None
+                self._pvt_batch_map = None
+                self._pvt_slab_buf = None
+                self._pvt_slab_view = None
+                self._pvt_slab_spans = None
+                self._pvt_seg_to_span_idx = None
+                self._pvt_prefix_dt_slots = None
+                self._est_mcu_pvt_slots = 0.0
 
     def _abort_stream(self, reason):
         self.stream_error = reason
@@ -1362,10 +3605,23 @@ class Link:
         self.stream_payloads_bytes = None
         self._stream_payloads_view = None
         self._stream_payloads_src_id = None
+        self._pvt_slab_buf = None
+        self._pvt_slab_view = None
+        self._pvt_slab_spans = None
+        self._pvt_seg_to_span_idx = None
+        self._pvt_prefix_dt_slots = None
         self.stream_moving = False
+        self._est_mcu_pvt_queued = 0.0
+        self._est_mcu_pvt_slots = 0.0
+        self._est_pvt_queued = 0.0
+        self._est_pvt_rem_s = 0.0
+        self._last_status_uptime_ms = None
+        self._last_raw_uptime_u32 = None
+        self._unwrapped_uptime_ms = 0
         self.stream_paused = False
         self.stream_pausing = False
         self._pause_cmd_latch_until = 0.0
+        self._host_pause_latched = False
         self._clear_pending()
         try:
             self.send(STOP)
@@ -1387,20 +3643,81 @@ class Link:
                 if d.get("stream_segments") is not None:
                     with self.stream_guard:
                         if d.get("stream_segments") is not None:
+                            prev_q_obs = int(d.get("stream_queued", 0) or 0)
                             q_val = status['queued']
                             self.stream_queued = q_val
-                            if q_val < int(d.get("queue_cap", QUEUE_CAP)) - 1:
-                                self._queue_full_backoff_until = 0.0
+                            cap_obs = int(d.get("queue_cap", QUEUE_CAP))
+                            cmd_obs = int(d.get("stream_cmd_kind", MOVE))
+                            is_pvt_obs = (cmd_obs in _PVT_STREAM_KINDS and cap_obs >= 32)
                             fl = status['flags']
-                            self.stream_moving = bool(fl & 8)
+                            mv_obs = bool(fl & 8)
+                            cur_up_ms = status.get("uptime_ms")
+                            unw_up_ms, delta_s = self._unwrap_uptime_ms(cur_up_ms)
+                            self._last_status_uptime_ms = unw_up_ms
+                            if (
+                                bool(fl & 64)
+                                or bool(fl & 128)
+                                or bool(d.get("_host_pause_latched", False))
+                                or (mv_obs and (delta_s > 0.0 or cur_up_ms is None))
+                                or (q_val < prev_q_obs)
+                            ):
+                                self.last_stream_progress_at = float(stamp)
+                            seg_dt_avg = max(0.001, float(d.get("_est_pvt_seg_dt_s", 0.01) or 0.01))
+                            feed_sc_obs = max(0.05, float(d.get("_feed_override_scale", 1.0) or 1.0))
+                            if q_val == 0 and not mv_obs:
+                                self._est_mcu_pvt_queued = 0.0
+                                self._est_mcu_pvt_slots = 0.0
+                            elif q_val < 31:
+                                self._est_mcu_pvt_queued = float(q_val)
+                                cur_sl = float(d.get("_est_mcu_pvt_slots", 0.0) or 0.0)
+                                if mv_obs and delta_s > 0.0 and not bool(fl & 64):
+                                    cur_sl = max(0.0, cur_sl - delta_s * 400000.0 * feed_sc_obs)
+                                prefix_obs = d.get("_pvt_prefix_dt_slots")
+                                acked_obs = int(d.get("stream_acked_segments", 0) or 0)
+                                if q_val > 0 and isinstance(prefix_obs, (list, tuple)) and 0 < acked_obs < len(prefix_obs):
+                                    lo_i = min(acked_obs, max(0, acked_obs - q_val + 1))
+                                    hi_i = max(0, acked_obs - q_val - 1)
+                                    min_sl = float(prefix_obs[acked_obs] - prefix_obs[lo_i])
+                                    max_sl = float(prefix_obs[acked_obs] - prefix_obs[hi_i])
+                                    cur_sl = max(min_sl, min(max_sl, cur_sl)) if cur_sl > 0.0 else float(prefix_obs[acked_obs] - prefix_obs[max(0, acked_obs - q_val)])
+                                self._est_mcu_pvt_slots = cur_sl
+                            else:
+                                cur_mcu_q = max(31.0, float(d.get("_est_mcu_pvt_queued", 31.0) or 31.0))
+                                cur_sl = float(d.get("_est_mcu_pvt_slots", 0.0) or 0.0)
+                                prefix_obs = d.get("_pvt_prefix_dt_slots")
+                                acked_obs = int(d.get("stream_acked_segments", 0) or 0)
+                                if mv_obs and delta_s > 0.0 and not bool(fl & 64):
+                                    cur_sl = max(31.0 * seg_dt_avg * 400000.0 * 0.25, cur_sl - delta_s * 400000.0 * feed_sc_obs)
+                                    if (
+                                        cur_sl > 0.0
+                                        and isinstance(prefix_obs, (list, tuple, np.ndarray))
+                                        and 0 < acked_obs < len(prefix_obs)
+                                    ):
+                                        exec_sl_obs = max(0.0, float(prefix_obs[acked_obs]) - cur_sl)
+                                        head_i_obs = max(0, min(acked_obs, bisect.bisect_right(prefix_obs, exec_sl_obs) - 1))
+                                        cur_mcu_q = max(31.0, float(acked_obs - head_i_obs))
+                                    else:
+                                        drained = (delta_s * feed_sc_obs) / seg_dt_avg
+                                        cur_mcu_q = max(31.0, cur_mcu_q - drained)
+                                self._est_mcu_pvt_queued = cur_mcu_q
+                                self._est_mcu_pvt_slots = cur_sl
+                            self._sync_est_pvt_queued()
+                            baud_obs = int(d.get("active_baud", 460800) or 460800)
+                            hwm_obs = min(int(getattr(self, "PVT_HIGH_WATERMARK", 48)), max(16, cap_obs - 16), 28 if baud_obs < 921600 else max(16, cap_obs - 16))
+                            eff_q_obs = max(int(q_val), int(math.ceil(float(d.get("_est_pvt_queued", 0.0) or 0.0)))) if is_pvt_obs else int(q_val)
+                            clear_thr = (hwm_obs - 2) if is_pvt_obs else min(int(getattr(self, "MAX_INFLIGHT_MOVE", 14)), max(1, cap_obs - 1))
+                            if eff_q_obs < clear_thr:
+                                self._queue_full_backoff_until = 0.0
+                            self.stream_moving = mv_obs
                             p_now = bool(fl & 64)
                             pg_now = bool(fl & 128)
                             latch_until = float(d.get("_pause_cmd_latch_until", 0.0) or 0.0)
+                            host_latched = bool(d.get("_host_pause_latched", False))
                             if (p_now or pg_now):
                                 self._pause_cmd_latch_until = 0.0
                                 self.stream_paused = p_now
                                 self.stream_pausing = pg_now
-                            elif stamp < latch_until and (d.get("stream_pausing", False) or d.get("stream_paused", False)):
+                            elif host_latched or (stamp < latch_until and (d.get("stream_pausing", False) or d.get("stream_paused", False))):
                                 pass
                             else:
                                 self.stream_paused = p_now
@@ -1433,6 +3750,11 @@ class Link:
                                         self._nack_resync_target = None
                                 self._queue_full_backoff_until = stamp + 0.005
                             self.stream_last_status = stamp
+                            tp_st = d.get("_bg_pump_thread")
+                            if tp_st is not None and tp_st.is_alive() and d.get("running", False) and d.get("stream_segments") is not None and not d.get("stream_paused", False) and not d.get("stream_pausing", False) and not d.get("_host_pause_latched", False):
+                                ev_st = d.get("_bg_pump_event")
+                                if ev_st is not None:
+                                    ev_st.set()
             except ValueError:
                 pass
         elif kind == DIAGNOSTIC:
@@ -1445,17 +3767,30 @@ class Link:
             else:
                 self.last_diagnostic = payload
         elif kind in (ACK, NACK):
-            if self._pending_count or d.get("stream_pending"):
-                with self.stream_guard:
+            with self.stream_guard:
+                ign_seqs = d.get("_ignored_legacy_pvt_batch_seqs")
+                if ign_seqs and (seq & 255) in ign_seqs:
+                    ign_seqs.discard(seq & 255)
+                    if kind == ACK or (kind == NACK and (payload[0] if payload else None) == NACK_UNKNOWN_COMMAND):
+                        return "IGNORED_LEGACY_PVT_BATCH_NACK" if kind == NACK else None
+                abs_ui_seqs = d.get("_absorbed_ui_nack_seqs")
+                if abs_ui_seqs and (seq & 255) in abs_ui_seqs:
+                    abs_ui_seqs.discard(seq & 255)
+                    if kind == NACK and (payload[0] if payload else None) == NACK_QUEUE_FULL:
+                        self.last_stream_progress_at = float(stamp)
+                        return None
+                if self._pending_count or d.get("stream_pending"):
                     seq_map = d.get("stream_seq_to_idx")
                     seg_idx = seq_map.get(seq & 255) if seq_map is not None else None
-                    if self._ack_pending(seq, stamp):
+                    matched_ack, k_acked_obs, pkt_kind_obs = self._ack_pending_ex(seq, stamp, is_ack=(kind == ACK))
+                    if matched_ack:
                         self.stream_last_ack = stamp
+                        self.last_stream_progress_at = float(stamp)
                         if kind == NACK:
                             nack_code = payload[0] if payload else None
                             if nack_code == NACK_QUEUE_FULL and self.stream_segments is not None:
                                 cur_idx = self.stream_index
-                                rewind_idx = seg_idx if seg_idx is not None else (cur_idx - 1 if cur_idx > 0 else 0)
+                                rewind_idx = seg_idx if seg_idx is not None else max(0, cur_idx - max(1, int(k_acked_obs)))
                                 prev_rewind = d.get("_nack_rewind_index")
                                 if prev_rewind is None:
                                     prev_rewind = d.get("_nack_resync_target")
@@ -1465,15 +3800,44 @@ class Link:
                                 self._nack_resync_target = target_rewind
                                 if self._pending_count > 0:
                                     self._nack_rewind_index = target_rewind
+                                    if float(d.get("_nack_rewind_wait_until", 0.0) or 0.0) <= 0.0:
+                                        self._nack_rewind_wait_until = float(stamp) + 0.025
                                 else:
                                     self._nack_rewind_index = None
                                     self._nack_resync_target = None
-                                sq = self.stream_queued - 1
+                                    self._nack_rewind_wait_until = 0.0
+                                sq = self.stream_queued - max(1, int(k_acked_obs))
                                 self.stream_queued = sq if sq > 0 else 0
+                                if int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
+                                    self._est_mcu_pvt_queued = max(float(d.get("_est_mcu_pvt_queued", 0.0) or 0.0), 56.0)
+                                    self._last_nack_qfull_stamp = stamp
+                                    self._sync_est_pvt_queued()
+                                elif int(d.get("stream_cmd_kind", MOVE)) == MOVE and self.stream_queued <= 16 and int(d.get("queue_cap", QUEUE_CAP)) > 16 and (self.stream_queued + self._pending_count) <= 17:
+                                    self.queue_cap = 16
                                 self.stream_nack_retries = d.get("stream_nack_retries", 0) + 1
                                 self._queue_full_backoff_until = stamp + 0.005
                             else:
-                                self._abort_stream(f"STM32 NACK MOVE seq {seq}, mã {nack_code if nack_code is not None else '?'}")
+                                cur_cmd = int(d.get("stream_cmd_kind", MOVE))
+                                if (pkt_kind_obs == PVT_Q46 or cur_cmd == PVT_Q46) and nack_code == NACK_UNKNOWN_COMMAND:
+                                    self._downgrade_pvt_q46_to_batch_locked(failed_seg_idx=seg_idx, failed_seq=seq, stamp=stamp)
+                                    tp_dg0 = d.get("_bg_pump_thread")
+                                    if tp_dg0 is not None and tp_dg0.is_alive() and d.get("running", False) and self.stream_segments is not None and not d.get("stream_paused", False) and not d.get("stream_pausing", False) and not d.get("_host_pause_latched", False):
+                                        ev_dg0 = d.get("_bg_pump_event")
+                                        if ev_dg0 is not None:
+                                            ev_dg0.set()
+                                elif (pkt_kind_obs == PVT_BATCH or cur_cmd == PVT_BATCH) and nack_code == NACK_UNKNOWN_COMMAND:
+                                    self._downgrade_pvt_batch_to_single_locked(failed_seg_idx=seg_idx, failed_seq=seq, stamp=stamp)
+                                    tp_dg = d.get("_bg_pump_thread")
+                                    if tp_dg is not None and tp_dg.is_alive() and d.get("running", False) and self.stream_segments is not None and not d.get("stream_paused", False) and not d.get("stream_pausing", False) and not d.get("_host_pause_latched", False):
+                                        ev_dg = d.get("_bg_pump_event")
+                                        if ev_dg is not None:
+                                            ev_dg.set()
+                                elif (pkt_kind_obs == PVT or cur_cmd == PVT) and nack_code == NACK_UNKNOWN_COMMAND:
+                                    self.stream_nack_unknown_pvt = True
+                                    self.cancel_stream()
+                                else:
+                                    cmd_lbl = "PVT" if cur_cmd in _PVT_STREAM_KINDS else "MOVE"
+                                    self._abort_stream(f"STM32 NACK {cmd_lbl} seq {seq}, mã {nack_code if nack_code is not None else '?'}")
                         else:
                             resync_k = d.get("_nack_resync_target")
                             if resync_k is None:
@@ -1487,6 +3851,11 @@ class Link:
                                         self.stream_index = resync_k
                                     self._nack_rewind_index = None
                                     self._nack_resync_target = None
+                        tp_ack = d.get("_bg_pump_thread")
+                        if kind == ACK and tp_ack is not None and tp_ack.is_alive() and d.get("running", False) and self.stream_segments is not None and not d.get("stream_paused", False) and not d.get("stream_pausing", False) and not d.get("_host_pause_latched", False):
+                            ev_ack = d.get("_bg_pump_event")
+                            if ev_ack is not None:
+                                ev_ack.set()
 
     def _reader(self, port, generation):
         try:
@@ -1507,8 +3876,17 @@ class Link:
         monotonic_fn = time.monotonic
         try:
             while d.get("running", False) and generation == d.get("generation", 0) and port.is_open:
-                waiting = getattr(port, "in_waiting", 0) or 128
-                chunk = port.read(1 if waiting <= 1 else (256 if waiting >= 256 else waiting))
+                in_w = getattr(port, "in_waiting", None)
+                if in_w is None:
+                    chunk = port.read(128)
+                elif in_w <= 0:
+                    chunk = port.read(1)
+                    if chunk:
+                        more_w = getattr(port, "in_waiting", 0) or 0
+                        if more_w > 0:
+                            chunk = chunk + port.read(255 if more_w >= 255 else more_w)
+                else:
+                    chunk = port.read(256 if in_w >= 256 else in_w)
                 if generation != d.get("generation", 0):
                     return
                 self.rx_bytes = d.get("rx_bytes", 0) + len(chunk)
@@ -1518,7 +3896,17 @@ class Link:
                     if generation != d.get("generation", 0):
                         return
                     stamp = monotonic_fn()
-                    observe_fn(kind, seq, payload, stamp)
+                    obs_res = observe_fn(kind, seq, payload, stamp)
+                    if obs_res == "IGNORED_LEGACY_PVT_BATCH_NACK":
+                        continue
+                    if (
+                        kind in (ACK, STATUS)
+                        and d.get("stream_segments") is not None
+                        and not d.get("stream_paused", False)
+                        and not d.get("stream_pausing", False)
+                        and not d.get("_host_pause_latched", False)
+                    ):
+                        service_fn(stamp)
                     if kind in (STATUS, DIAGNOSTIC) and qsize_fn() >= 6144:
                         self.status_dropped = d.get("status_dropped", 0) + 1
                         continue
@@ -1583,7 +3971,32 @@ class Link:
                 pass
             return batch or ()
 
-class App:
+_APP_DEFERRED_UI_LOADED = False
+
+
+def _ensure_app_deferred_ui():
+    global _APP_DEFERRED_UI_LOADED
+    if _APP_DEFERRED_UI_LOADED:
+        return False
+    _APP_DEFERRED_UI_LOADED = True
+    ns = {}
+    exec(_APP_DEFERRED_UI_SRC, globals(), ns)
+    for _k, _v in ns["_AppDeferredUI"].__dict__.items():
+        if _k not in ("__module__", "__dict__", "__weakref__", "__doc__"):
+            type.__setattr__(App, _k, _v)
+    return True
+
+
+class _AppMeta(type):
+    def __getattr__(cls, name):
+        if not _APP_DEFERRED_UI_LOADED and not (name.startswith("__") and name.endswith("__")):
+            _ensure_app_deferred_ui()
+            if name in cls.__dict__:
+                return getattr(cls, name)
+        raise AttributeError(f"type object {cls.__name__!r} has no attribute {name!r}")
+
+
+class App(metaclass=_AppMeta):
     _step_entry_traced = None
     _enc_entry_traced = None
     _last_on_switch = None
@@ -1592,7 +4005,19 @@ class App:
     _enc_calib_val = True
     _enc_sig_val = True
 
+    @property
+    def supports_pvt_q46(self) -> bool:
+        return bool(self.__dict__.get("_supports_pvt_q46", True))
+
+    @supports_pvt_q46.setter
+    def supports_pvt_q46(self, val):
+        self._supports_pvt_q46 = bool(val)
+
     def __getattr__(self, name):
+        if not _APP_DEFERRED_UI_LOADED and not (name.startswith("__") and name.endswith("__")):
+            _ensure_app_deferred_ui()
+            if hasattr(type(self), name):
+                return getattr(self, name)
         _legacy_map = {
             "bench_" + "text": "_hw_mode_text_var",
         }
@@ -1602,12 +4027,25 @@ class App:
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     def __init__(self, root):
+        if not _APP_DEFERRED_UI_LOADED:
+            _ensure_app_deferred_ui()
+        if "matplotlib" in sys.modules:
+            _configure_matplotlib_unicode_fonts()
         self.root = root
         root.title("Robot 6 trục · STM32 realtime")
-        root.geometry("1280x760")
+        try:
+            if str(root.wm_geometry()).startswith("1x1+"):
+                _sw = max(1280, int(root.winfo_screenwidth() or 1280))
+                _sh = max(760, int(root.winfo_screenheight() or 760))
+                root.geometry(f"{min(1920, max(1280, _sw - 16))}x{min(1030, max(760, _sh - 56))}+4+4")
+        except Exception:
+            root.geometry("1280x760")
         root.minsize(760, 500)
         self.events = queue.Queue(maxsize=8192)
         self.link = Link(self.events)
+        self.supports_pvt = True
+        self.supports_pvt_batch = True
+        self._supports_pvt_q46 = True
         self.last_status = 0.0
         self.last_ping = 0.0
         self.points = None
@@ -1615,6 +4053,149 @@ class App:
         self.segments = None
         self._prepacked_move_payloads = None
         self._prepacked_move_view = None
+        self.pvt_segments = None
+        self.coalesced_pvt_segments = None
+        self.q46_segments = None
+        self._active_stream_pvt_segments = None
+        self._last_pvt_coalesce_stats = None
+        self._prepacked_pvt_payloads = None
+        self._prepacked_pvt_frames = None
+        self._prepacked_pvt_view = None
+        self._prepacked_pvt_batch_map = None
+        self._prepacked_pvt_batch_counts = None
+        self._prepacked_pvt_slab_buf = None
+        self._prepacked_pvt_slab_view = None
+        self._prepacked_pvt_slab_spans = None
+        self._prepacked_pvt_seg_to_span = None
+        self._prepacked_pvt_q46_slab_buf = None
+        self._prepacked_pvt_q46_slab_view = None
+        self._prepacked_pvt_q46_slab_spans = None
+        self._prepacked_pvt_q46_seg_to_span = None
+        self._prepacked_pvt_slab_key = None
+        self._prepacked_coalesced_pvt_payloads = None
+        self.supports_pvt = True
+        self._active_stream_cmd_kind = MOVE
+        self._motion_mode_info = None
+        self._last_pre_zvd_points = None
+        self._base_pre_zvd_points_7col = None
+        self.motor_ppr_var = tk.StringVar(master=root, value="400")
+        self.use_pvt_var = tk.BooleanVar(master=root, value=False)
+        self.use_adaptive_pvt_var = tk.BooleanVar(master=root, value=True)
+        self._use_adaptive_pvt_bool = True
+        self.use_host_q46_var = tk.BooleanVar(master=root, value=True)
+        self._use_host_q46_bool = True
+        self.mcu_cushion_var = tk.StringVar(master=root, value="Đệm MCU: 0 ms")
+        self.use_zvd_var = tk.BooleanVar(master=root, value=False)
+        self.shaper_mode_var = tk.StringVar(master=root, value="Tắt")
+        self.corner_blend_var = tk.StringVar(master=root, value="0.0 mm (Gốc)")
+        self.compliance_ff_var = tk.StringVar(master=root, value="Tắt (0%)")
+        _init_dh_lbl = "Chuẩn 136.0 mm"
+        _init_dh_key = "standard_136"
+        _tsr_mod = sys.modules.get("modules.thong_so_robot")
+        if _tsr_mod is not None and getattr(_tsr_mod, "ACTIVE_DH_PROFILE", "standard_136") == "solidworks_2024_brush_258":
+            _init_dh_lbl = "Bút CAD 258.62 mm"
+            _init_dh_key = "solidworks_2024_brush_258"
+        self.dh_profile_var = tk.StringVar(master=root, value=_init_dh_lbl)
+        self._syncing_shaper_vars = False
+        self.use_toppra_var = tk.BooleanVar(master=root, value=False)
+        self.brush_lag_var = tk.StringVar(master=root, value="0.0")
+        self.pvt_dt_ms_var = tk.StringVar(master=root, value="Tự động (Auto)")
+        self.pvt_dt_var = self.pvt_dt_ms_var
+        self._pvt_dt_mode_val = "Tự động (Auto)"
+        self._pvt_dt_s_val = 0.01
+        self._use_pvt_bool = False
+        self._shaper_mode_code = "OFF"
+        self._corner_blend_mm_val = 0.0
+        self._compliance_ff_scale_val = 0.0
+        self._dh_profile_key_val = _init_dh_key
+        self._use_toppra_bool = False
+        self._brush_lag_mm_val = 0.0
+        self._active_baud_val = 460800
+        self._last_zvd_params = (16.60, 0.035)
+        self._last_calc_motion_opts_sig = None
+        self._suspend_motion_opt_trace = False
+        def _on_motion_opt_var_write(*_args):
+            try:
+                mode_str = str(self.pvt_dt_ms_var.get())
+                self._pvt_dt_mode_val = mode_str
+                if not self._is_pvt_dt_auto(mode_str):
+                    self._pvt_dt_s_val = self._parse_pvt_dt_s(mode_str, default=0.01)
+                self._use_pvt_bool = bool(self.use_pvt_var.get())
+                self._use_toppra_bool = bool(self.use_toppra_var.get())
+                self._corner_blend_mm_val = self._parse_corner_blend_mm(self.corner_blend_var.get())
+                self._compliance_ff_scale_val = self._parse_compliance_ff_scale(self.compliance_ff_var.get())
+                self._dh_profile_key_val = self._parse_dh_profile_key(self.dh_profile_var.get())
+                self._brush_lag_mm_val = self._get_brush_lag_mm()
+            except Exception:
+                self._pvt_dt_s_val = 0.01
+            if not self.__dict__.get("_suspend_motion_opt_trace", False):
+                self.calc_time_click_state = 0
+        def _on_shaper_mode_var_write(*_args):
+            if not self.__dict__.get("_syncing_shaper_vars", False):
+                self._syncing_shaper_vars = True
+                try:
+                    m_code = self._parse_shaper_mode(self.shaper_mode_var.get(), default="OFF")
+                    self._shaper_mode_code = m_code
+                    want_zvd = m_code in ("ZVD", "EI")
+                    if bool(self.use_zvd_var.get()) != want_zvd:
+                        self.use_zvd_var.set(want_zvd)
+                except Exception:
+                    pass
+                finally:
+                    self._syncing_shaper_vars = False
+            if not self.__dict__.get("_suspend_motion_opt_trace", False):
+                self.calc_time_click_state = 0
+        def _on_use_zvd_var_write(*_args):
+            if not self.__dict__.get("_syncing_shaper_vars", False):
+                self._syncing_shaper_vars = True
+                try:
+                    z_on = bool(self.use_zvd_var.get())
+                    cur_m = self._parse_shaper_mode(self.shaper_mode_var.get(), default="OFF")
+                    if z_on and cur_m == "OFF":
+                        self.shaper_mode_var.set("ZVD (16.6 Hz)")
+                        self._shaper_mode_code = "ZVD"
+                    elif (not z_on) and cur_m != "OFF":
+                        self.shaper_mode_var.set("Tắt")
+                        self._shaper_mode_code = "OFF"
+                    else:
+                        self._shaper_mode_code = cur_m if z_on else "OFF"
+                except Exception:
+                    pass
+                finally:
+                    self._syncing_shaper_vars = False
+            if not self.__dict__.get("_suspend_motion_opt_trace", False):
+                self.calc_time_click_state = 0
+        for _opt_var in (self.motor_ppr_var, self.use_pvt_var, self.use_toppra_var, self.brush_lag_var, self.pvt_dt_ms_var, self.corner_blend_var, self.compliance_ff_var, self.dh_profile_var):
+            try:
+                _opt_var.trace_add("write", _on_motion_opt_var_write)
+            except Exception:
+                pass
+        try:
+            self.use_zvd_var.trace_add("write", _on_use_zvd_var_write)
+            self.shaper_mode_var.trace_add("write", _on_shaper_mode_var_write)
+        except Exception:
+            pass
+        self.teach_waypoints = []
+        self.teach_status_var = tk.StringVar(master=root, value="Dạy điểm: 0 điểm")
+        self._jog_entries_dirty = False
+        self.feed_override_var = tk.IntVar(master=root, value=100)
+        self.feed_override_label_var = tk.StringVar(master=root, value="100%")
+        self._feed_override_pct = 100.0
+        self._feed_override_debounce_id = None
+        self._supports_feed_override = True
+        self._suppress_feed_tx_trace = False
+        self._last_sent_feed_permille = 1000
+        self._virt_phase_state = None
+        self._feed_override_touched_in_run = False
+        self.feed_preset_buttons = []
+        self.feed_preset_button_map = {}
+        self.tracking_rms_var = tk.StringVar(master=root, value="Δq RMS: — / Max: —")
+        self._last_rms_ui_ts = 0.0
+        self.workspace_clearance_var = tk.StringVar(master=root, value="")
+        try:
+            self.feed_override_var.trace_add("write", self._on_feed_override_var_write)
+        except Exception:
+            pass
         self._last_trajectory_info = None
         self.excel_path = None
         self.d2_path = None
@@ -1727,6 +4308,8 @@ class App:
         self.app_version = None
         self.source_app_version = None
         self.app_version_seq = None
+        self._app_version_valid_seqs = set()
+        self._last_app_version_query_at = 0.0
         self.app_version_error = "Chưa kết nối"
         self.app_version_deadline = 0.0
         self.warning_kind = "info"
@@ -1749,6 +4332,7 @@ class App:
         self.run_started_at = None
         self.history = _NumpyTelemetryRing(maxlen=20000)
         self.telemetry_ring = self.history
+        self.plot_data = _AppPlotDataAdapter(self)
         self._telemetry_revision = 0
         self._shared_ring_slice = None
         self._shared_ring_slice_rev = -1
@@ -1805,8 +4389,8 @@ class App:
             self.encoder_signal_confirmed.trace_add("write", _sync_enc_sig)
         except Exception:
             pass
-        self.commanded_trail = deque(maxlen=1000)
-        self.encoder_trail = deque(maxlen=1000)
+        self.commanded_trail = _PreallocTrailRing(maxlen=1000)
+        self.encoder_trail = _PreallocTrailRing(maxlen=1000)
         self._last_trail_cmd_raw = None
         self._last_trail_act_raw = None
         self.graph_window = None
@@ -1851,7 +4435,11 @@ class App:
         self._last_rendered_alm_mask = _UNRESOLVED_SYM
         self._last_alarm_mask = None
         self._last_summary_key = None
-        self.hw_diagnostic_var = None
+        self.hw_diagnostic_var = tk.StringVar(master=root, value="H723 @ 550 MHz: chờ gói chẩn đoán (0x0A)")
+        self._baud_verify_state = None
+        self._baud_fallback_tried = set()
+        self._baud_rollback_silence_until = 0.0
+        self._baud_rollback_ping_target = None
         self._last_rendered_cmd_raw = None
         self._last_rendered_enc_raw = None
         self._last_rendered_step_scale = None
@@ -1971,6 +4559,28 @@ class App:
                 pass
             path = folder / (datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")+".jsonl")
             segs = d.get('segments') or ()
+            pvt_segs = d.get('pvt_segments') or ()
+            use_pvt_cap = bool(
+                (d.get('_active_stream_cmd_kind') in _PVT_STREAM_KINDS and pvt_segs)
+                or (d.get('use_pvt_var') is not None and d['use_pvt_var'].get() and pvt_segs and d.get('supports_pvt', True))
+            )
+            ppr_cap = self._get_motor_ppr()
+            use_zvd_cap = bool(d.get('use_zvd_var') is not None and d['use_zvd_var'].get())
+            shaper_cap = self._get_shaper_mode()
+            use_toppra_cap = bool(d.get('use_toppra_var') is not None and d['use_toppra_var'].get())
+            try:
+                lag_mm_cap = self._get_brush_lag_mm()
+            except Exception:
+                lag_mm_cap = 0.0
+            try:
+                blend_mm_cap = self._get_corner_blend_mm()
+            except Exception:
+                blend_mm_cap = 0.0
+            move_dur_us = (
+                int(round(sum(float(s[0]) * 2.5 for s in pvt_segs)))
+                if use_pvt_cap
+                else int(sum(int(dt) for dt, _ in segs))
+            )
             pts_meta = d.get('points')
             if pts_meta is not None:
                 if hasattr(pts_meta, 'tolist'):
@@ -1982,15 +4592,31 @@ class App:
             dur_meta = d.get('plan_phase_durations')
             dur_meta_json = [float(x) for x in dur_meta] if dur_meta is not None else None
             scales_meta = [float(x) for x in self._scales(self.step_entry)]
+            try:
+                enc_scales_meta = [float(x) for x in self._scales(self.encoder_entry, True)]
+            except Exception:
+                enc_scales_meta = [float(4000.0 * r / 360.0) for r in (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)]
             lim_r, lim_a = self._trajectory_limits()[:2]
+            mode_summary = self._format_motion_mode_summary()
             cap = Capture(path, dict(source="serial decoder packets", app_version=app_ver,
                 bypass_warnings=bool(d.get('bypass_warnings', False)),
                 protocol_version=d.get('firmware_version'), step_per_degree=scales_meta,
+                encoder_per_degree=enc_scales_meta,
+                encoder_ppr_physical=1000,
+                encoder_cpr_x4=4000,
+                motor_ppr=int(ppr_cap),
+                use_pvt=bool(use_pvt_cap),
+                use_zvd=bool(use_zvd_cap),
+                shaper_mode=str(shaper_cap),
+                use_toppra=bool(use_toppra_cap),
+                brush_lag_mm=float(lag_mm_cap),
+                corner_blend_mm=float(blend_mm_cap),
+                motion_mode=mode_summary,
                 plan_points=pts_meta_json,
                 plan_phase_durations_s=dur_meta_json,
-                move_duration_us=int(sum(int(dt) for dt, _ in segs)),
+                move_duration_us=move_dur_us,
                 motor_limits_steps=([float(x) for x in lim_r], [float(x) for x in lim_a]),
-                assumptions="Inherited DH/zero, STEP/degree and 400 motor STEP/rev; missing RPY components inherit (180,0,0) degrees, R=Rz*Ry*Rx; unverified unless commissioned separately",
+                assumptions=f"Inherited DH/zero, STEP/degree and {ppr_cap} motor STEP/rev ({mode_summary}); missing RPY components inherit (180,0,0) degrees, R=Rz*Ry*Rx; unverified unless commissioned separately",
                 model_verified=bool(d.get('model_verified', False)),
                 timestamp="STATUS uptime_ms from MCU; host_monotonic is receive time"))
             self.capture = cap
@@ -2043,15 +4669,15 @@ class App:
         return None
 
     def _section(self, parent, title, children, level=1):
-        outer = tk.Frame(parent, bg="#ffffff", highlightbackground="#e2e8f0", highlightcolor="#e2e8f0", highlightthickness=1, relief="flat", padx=6, pady=3)
+        outer = tk.Frame(parent, bg="#ffffff", highlightbackground="#cbd5e1", highlightcolor="#cbd5e1", highlightthickness=1, relief="flat", padx=6, pady=2)
         outer.pack(fill="x", padx=4, pady=2)
         enabled = tk.BooleanVar(master=self.root, value=True)
-        hdr_bar = tk.Frame(outer, bg="#ffffff", relief="flat")
+        hdr_bar = tk.Frame(outer, bg="#f1f5f9", highlightbackground="#e2e8f0", highlightthickness=1, relief="flat")
         hdr_bar.pack(fill="x", pady=(0, 2))
         hdr_btn = tk.Button(
             hdr_bar, text=f"▾ {title}", font=_FONT_SECTION,
-            bg="#ffffff", fg="#0f172a", activebackground="#f1f5f9", activeforeground="#0f172a",
-            relief="flat", bd=0, anchor="w", padx=2, pady=0,
+            bg="#f1f5f9", fg="#0f172a", activebackground="#e2e8f0", activeforeground="#0f172a",
+            relief="flat", bd=0, anchor="w", padx=6, pady=1,
             command=lambda t=title: self._toggle_section(t),
         )
         hdr_btn.pack(side="left", fill="x", expand=True)
@@ -2083,6 +4709,7 @@ class App:
         else:
             new_h = max(2, min(18, cur_h + int(delta)))
         log_w.configure(height=new_h)
+        self._scroll_log_to_bottom_idle()
 
     def _build(self):
         try:
@@ -2098,19 +4725,29 @@ class App:
             style.configure(".", font=_FONT_DEFAULT, background="#f8fafc", foreground="#0f172a")
             style.configure("TFrame", background="#f8fafc")
             style.configure("TLabel", background="#ffffff", foreground="#0f172a", font=_FONT_DEFAULT)
-            style.configure("TLabelframe", background="#ffffff", bordercolor="#e2e8f0", relief="flat")
+            style.configure("TLabelframe", background="#ffffff", bordercolor="#cbd5e1", relief="flat")
             style.configure("TLabelframe.Label", background="#ffffff", foreground="#0f172a", font=_FONT_SECTION)
-            style.configure("TButton", padding=(4, 1), relief="flat", background="#f1f5f9", foreground="#0f172a", font=_FONT_DEFAULT)
+            style.configure("TButton", padding=(3, 1), width=0, relief="flat", background="#f1f5f9", foreground="#0f172a", font=_FONT_DEFAULT)
+            style.map("TButton", background=[("active", "#e2e8f0")])
+            style.configure("Compact.TButton", padding=(1, 1), width=0, relief="flat", background="#f1f5f9", foreground="#0f172a", font=("Segoe UI", 8))
+            style.map("Compact.TButton", background=[("active", "#e2e8f0")])
+            style.configure("ChartOpen.TButton", padding=(3, 2), width=0, relief="flat", background="#f1f5f9", foreground="#0f172a", font=("Segoe UI", 8, "bold"))
+            style.map("ChartOpen.TButton", background=[("active", "#e2e8f0")])
+            style.configure("PlotToolbar.TButton", padding=(1, 1), width=0, relief="flat", background="#f1f5f9", foreground="#0f172a", font=("Segoe UI", 8))
+            style.map("PlotToolbar.TButton", background=[("active", "#e2e8f0")])
+            style.configure("PlotToolbar.TCheckbutton", background="#f8fafc", foreground="#0f172a", font=("Segoe UI", 8))
             style.configure("TCheckbutton", background="#ffffff", foreground="#0f172a", font=_FONT_DEFAULT)
             style.configure("TNotebook.Tab", padding=(18, 9))
             style.configure("Card.TFrame", background="#ffffff", relief="flat")
             style.configure("Section.TCheckbutton", font=_FONT_SECTION, background="#ffffff", foreground="#0f172a")
             style.configure("Stop.TButton", background="#dc2626", foreground="white", font=_FONT_SECTION, relief="flat")
             style.map("Stop.TButton", background=[("active", "#b91c1c")])
+            style.configure("SoftStop.TButton", background="#334155", foreground="white", font=_FONT_SECTION, relief="flat", padding=(8, 4))
+            style.map("SoftStop.TButton", background=[("active", "#1e293b")])
             self.root._style_configured = True
-        header = ttk.Frame(self.root, padding=(10, 2)); header.pack(fill="x")
+        header = ttk.Frame(self.root, padding=(10, 1)); header.pack(fill="x")
         ttk.Label(header, text="ROBOT 6 TRỤC · HỆ ĐIỀU KHIỂN THỜI GIAN THỰC STM32H7", font=_FONT_HEADER, background="#f8fafc", foreground="#0f172a").pack(anchor="w")
-        summary_label = ttk.Label(header, textvariable=self.summary, wraplength=1100, background="#f8fafc", foreground="#334155")
+        summary_label = ttk.Label(header, textvariable=self.summary, wraplength=1100, font=("Segoe UI", 9), background="#f8fafc", foreground="#475569")
         summary_label.pack(anchor="w", pady=(0, 0))
         _last_hdr_w = [0]
         def _on_hdr_configure(e):
@@ -2123,16 +4760,17 @@ class App:
         self.main_vertical_pane = ttk.Panedwindow(self.root, orient="vertical")
         self.main_vertical_pane.pack(fill="both", expand=True, padx=4, pady=2)
         workspace = ttk.Panedwindow(self.main_vertical_pane, orient='horizontal')
-        self.main_vertical_pane.add(workspace, weight=5)
+        self.main_vertical_pane.add(workspace, weight=12)
         footer = ttk.Frame(self.main_vertical_pane, padding=(8, 2))
-        self.main_vertical_pane.add(footer, weight=1)
-        btn_stop_all = ttk.Button(footer, text="DỪNG LỆNH", style="Stop.TButton", command=self._stop)
+        self.main_vertical_pane.add(footer, weight=0)
+        btn_stop_all = ttk.Button(footer, text="DỪNG LỆNH", style="SoftStop.TButton", command=self._cancel_motion_soft)
         btn_stop_all.pack(side="left", padx=(0, 10))
-        ToolTip(btn_stop_all, "Dừng khẩn cấp toàn bộ hệ thống ngay lập tức (E-Stop)")
+        self.btn_stop_all = btn_stop_all
+        ToolTip(btn_stop_all, "Dừng lệnh mềm: hủy luồng quỹ đạo & xóa hàng đợi trên STM32 (giữ nguyên Phanh PB14: MỞ, ON: BẬT, ENA 1..6 và Bỏ qua ALARM)")
         log_frame = ttk.Frame(footer)
         log_frame.pack(side="left", fill="both", expand=True)
         self.log_scroll = ttk.Scrollbar(log_frame, orient="vertical")
-        self.log = tk.Text(log_frame, height=3, state="disabled", wrap="word", font=_FONT_DEFAULT, bg="#ffffff", fg="#0f172a", highlightbackground="#e2e8f0", highlightcolor="#e2e8f0", highlightthickness=1, relief="flat", yscrollcommand=self.log_scroll.set)
+        self.log = tk.Text(log_frame, height=3, state="disabled", wrap="word", font=_FONT_DEFAULT, bg="#ffffff", fg="#0f172a", highlightbackground="#cbd5e1", highlightcolor="#cbd5e1", highlightthickness=1, relief="flat", yscrollcommand=self.log_scroll.set)
         self.log_scroll.config(command=self.log.yview)
         self.log.tag_configure("success", foreground="#15803d")
         self.log.tag_configure("warning", foreground="#334155")
@@ -2144,23 +4782,24 @@ class App:
         btn_frame.pack(side="right", padx=(8, 0))
         resize_log_row = ttk.Frame(btn_frame)
         resize_log_row.pack(side="top", fill="x", pady=0)
-        self.btn_expand_log = ttk.Button(resize_log_row, text="▲ Mở rộng", command=lambda: self._toggle_footer_log_height(3))
+        self.btn_expand_log = ttk.Button(resize_log_row, text="▲ Mở rộng", style="Compact.TButton", command=lambda: self._toggle_footer_log_height(3))
         self.btn_expand_log.pack(side="left", fill="x", expand=True, padx=(0, 1))
         ToolTip(self.btn_expand_log, "Mở rộng chiều cao vùng thông báo")
-        self.btn_collapse_log = ttk.Button(resize_log_row, text="▼ Thu gọn", command=lambda: self._toggle_footer_log_height(-3))
+        self.btn_collapse_log = ttk.Button(resize_log_row, text="▼ Thu gọn", style="Compact.TButton", command=lambda: self._toggle_footer_log_height(-3))
         self.btn_collapse_log.pack(side="left", fill="x", expand=True, padx=(1, 0))
         ToolTip(self.btn_collapse_log, "Thu gọn chiều cao vùng thông báo")
-        chk_autoscroll = ttk.Checkbutton(btn_frame, text="Tự cuộn", variable=self.auto_scroll_var)
+        chk_autoscroll = ttk.Checkbutton(btn_frame, text="Tự cuộn", variable=self.auto_scroll_var, command=self._scroll_log_to_bottom_idle)
         chk_autoscroll.pack(side="top", anchor="w", pady=0)
-        ToolTip(chk_autoscroll, "Tự động cuộn xuống dòng mới nhất của vùng thông báo")
-        btn_copy = ttk.Button(btn_frame, text="Sao chép", command=self._copy_log)
+        ToolTip(chk_autoscroll, "Tự động cuộn sát đáy 100% (yview = 1.0) mỗi khi có thông báo mới")
+        btn_copy = ttk.Button(btn_frame, text="Sao chép", style="Compact.TButton", command=self._copy_log)
         btn_copy.pack(side="top", fill="x", pady=1)
         ToolTip(btn_copy, "Sao chép toàn bộ nội dung nhật ký sự kiện vào Clipboard")
-        btn_clear = ttk.Button(btn_frame, text="Xóa nhật ký", command=self._clear_log)
+        btn_clear = ttk.Button(btn_frame, text="Xóa nhật ký", style="Compact.TButton", command=self._clear_log)
         btn_clear.pack(side="top", fill="x", pady=0)
         ToolTip(btn_clear, "Xóa sạch toàn bộ nội dung vùng thông báo (Ctrl+L)")
         right_workspace = ttk.Panedwindow(workspace, orient='vertical')
         self.pages = {}
+        self._page_scroll_updaters = []
         def page(title):
             pane = workspace if title == 'Vận hành' else right_workspace
             shell = ttk.Frame(pane); pane.add(shell, weight=1)
@@ -2179,42 +4818,48 @@ class App:
             scrollbar = ttk.Scrollbar(shell, orient="vertical", command=canvas.yview)
             canvas.configure(yscrollcommand=scrollbar.set)
             shell.rowconfigure(0, weight=1); shell.columnconfigure(0, weight=1)
-            canvas.grid(row=0,column=0,sticky='nsew'); scrollbar.grid(row=0,column=1,sticky='ns')
+            canvas.grid(row=0, column=0, sticky='nsew')
+            scrollbar.grid(row=0, column=1, sticky='ns')
+            scrollbar.grid_remove()
             content = ttk.Frame(canvas); item = canvas.create_window((0, 0), window=content, anchor="nw")
-            last_bbox = [None]
-            def update_scroll(e=None):
+            initial_pinned = [False]
+            def update_scroll(e=None, force_top=False):
                 bbox = canvas.bbox("all")
-                if bbox == last_bbox[0]:
+                if not bbox:
                     return
-                last_bbox[0] = bbox
-                if bbox:
-                    canvas.configure(scrollregion=bbox)
-                    ch = bbox[3] - bbox[1]
-                    if canvas.winfo_height() >= ch and ch > 0:
-                        scrollbar.grid_remove()
-                    else:
-                        scrollbar.grid(row=0, column=1, sticky='ns')
+                ch = max(0, bbox[3] - bbox[1])
+                cw_h = int(canvas.winfo_height() or 0)
+                canvas.configure(scrollregion=(0, 0, max(1, bbox[2]), max(ch, cw_h if cw_h > 1 else ch)))
+                if force_top or not initial_pinned[0]:
+                    canvas.yview_moveto(0.0)
+                    if cw_h > 80:
+                        initial_pinned[0] = True
+                if cw_h <= 1 or cw_h >= ch - 2:
+                    canvas.yview_moveto(0.0)
+                    scrollbar.grid_remove()
+                else:
+                    scrollbar.grid(row=0, column=1, sticky='ns')
             content.bind("<Configure>", update_scroll)
             last_fit_width = [0]
             def fit_content(event):
                 width = max(1, event.width)
-                if abs(width - last_fit_width[0]) < 4:
-                    return
-                last_fit_width[0] = width
-                canvas.itemconfigure(item, width=width)
-                def wrap_labels(widget):
-                    for child in widget.winfo_children():
-                        if isinstance(child, ttk.Label) and int(child.cget("wraplength") or 0) > 0:
-                            grid_info = child.grid_info()
-                            label_width = (width-110)//2 if grid_info and int(grid_info.get("columnspan",1)) == 1 else width-40
-                            child.configure(wraplength=max(100, label_width))
-                        wrap_labels(child)
-                wrap_labels(content)
+                if abs(width - last_fit_width[0]) >= 4:
+                    last_fit_width[0] = width
+                    canvas.itemconfigure(item, width=width)
+                    def wrap_labels(widget):
+                        for child in widget.winfo_children():
+                            if isinstance(child, ttk.Label) and int(child.cget("wraplength") or 0) > 0:
+                                grid_info = child.grid_info()
+                                label_width = (width - 110) // 2 if grid_info and int(grid_info.get("columnspan", 1)) == 1 else width - 36
+                                child.configure(wraplength=max(120, label_width))
+                            wrap_labels(child)
+                    wrap_labels(content)
                 update_scroll()
             canvas.bind("<Configure>", fit_content)
             if not visible.get():
                 toggle_panel()
             self.pages[title] = (shell, canvas)
+            self._page_scroll_updaters.append(update_scroll)
             return content
         operation = page("Vận hành")
         workspace.add(right_workspace, weight=1)
@@ -2235,10 +4880,10 @@ class App:
             ToolTip(self.ports, "Chọn cổng COM kết nối STM32 từ danh sách đã quét")
             ttk.Label(row, text="  Baud:").pack(side="left")
             self.baud_selector = ttk.Combobox(row, textvariable=self.baud_rate, width=9,
-                state="normal", values=("115200", "230400", "460800", "921600"))
+                state="normal", values=("460800", "921600", "2000000"))
             self.baud_selector.pack(side="left", padx=4)
             self.baud_selector.bind("<<ComboboxSelected>>", self._on_baud_selected)
-            ToolTip(self.baud_selector, "Tốc độ baud truyền thông UART (Khuyến nghị: 460800)")
+            ToolTip(self.baud_selector, "Tốc độ baud UART (460800 chuẩn, 921600 PVT, hoặc 2000000 / 2 Mbps tốc độ cao; tự fallback nếu USB-UART không hỗ trợ 2 Mbps)")
             self.btn_scan = ttk.Button(row, text="Quét", command=self._scan, state="normal")
             self.btn_scan.pack(side="left", padx=2)
             ToolTip(self.btn_scan, "Quét lại toàn bộ các cổng COM khả dụng trên máy (Ctrl+R)")
@@ -2268,20 +4913,29 @@ class App:
             self.chk_auto_export = ttk.Checkbutton(row, text="Tự động lưu Telemetry (CSV)", variable=self.auto_export_csv_var)
             self.chk_auto_export.pack(side="right", padx=6)
             ToolTip(self.chk_auto_export, "Tự động chụp và lưu telemetry ra file CSV định kỳ trong luồng nền an toàn không giật GUI")
-            warning_label = ttk.Label(parent, textvariable=self.warning_text, wraplength=900, foreground="#334155")
-            warning_label.pack(anchor="w", pady=(4, 0))
+            conn_diag_row = ttk.Frame(parent, style="Card.TFrame")
+            conn_diag_row.pack(fill="x", pady=(1, 0))
+            warning_label = ttk.Label(conn_diag_row, textvariable=self.warning_text, wraplength=900, font=("Segoe UI", 9), foreground="#334155")
+            warning_label.pack(side="left", anchor="w")
             self.warning_label = warning_label
+            self.lbl_hw_diagnostic = ttk.Label(
+                conn_diag_row, textvariable=self.hw_diagnostic_var, wraplength=620,
+                font=("Segoe UI", 8), foreground="#0f766e",
+            )
+            self.lbl_hw_diagnostic.pack(side="right", anchor="e", padx=(8, 0))
+            ToolTip(self.lbl_hw_diagnostic, "Hiệu năng silicon STM32H723 @ 550 MHz (từ gói DIAGNOSTIC 0x0A): thời gian nạp DMA (µs) & % tải CPU ISR/320 µs")
             _last_conn_w = [0]
             def _on_conn_configure(e):
                 if abs(e.width - _last_conn_w[0]) >= 6:
                     _last_conn_w[0] = e.width
-                    warning_label.configure(wraplength=max(300, e.width - 20))
+                    warning_label.configure(wraplength=max(260, int(e.width * 0.58)))
+                    self.lbl_hw_diagnostic.configure(wraplength=max(200, int(e.width * 0.38)))
             parent.bind("<Configure>", _on_conn_configure)
         self._section(connection_host, "Kết nối STM32", connection)
         def preparation(parent):
-            row = ttk.Frame(parent, style="Card.TFrame"); row.pack(fill="x")
+            row = ttk.Frame(parent, style="Card.TFrame"); row.pack(fill="x", pady=(0, 2))
             for c in range(4):
-                row.columnconfigure(c, weight=1, uniform="traj_btn")
+                row.columnconfigure(c, weight=1, uniform="qd_top")
             self.btn_load = ttk.Button(row, text="Nhập quỹ đạo", command=self._load)
             self.btn_load.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
             self.controls.append(self.btn_load)
@@ -2298,56 +4952,157 @@ class App:
             self.btn_clear_traj.grid(row=0, column=3, sticky="ew", padx=2, pady=1)
             self.controls.append(self.btn_clear_traj)
             ToolTip(self.btn_clear_traj, "Xóa toàn bộ quỹ đạo đã nạp và hoàn nguyên trạng thái ban đầu")
-            badge_frame = ttk.Frame(parent, style="Card.TFrame")
-            badge_frame.pack(fill="x", pady=(1, 0))
-            self.traj_badge_label = tk.Label(badge_frame, textvariable=self.traj_badge_text,
-                                             font=("Segoe UI", 8, "bold"), bg="#f1f5f9", fg="#334155",
-                                             relief="flat", padx=5, pady=1)
-            self.traj_badge_label.pack(side="left")
-            self.traj_label = ttk.Label(badge_frame, text="Chưa có quỹ đạo", wraplength=280, foreground="#0f172a")
-            self.traj_label.pack(side="left", padx=(6, 0))
-            self.d2_info_label = ttk.Label(badge_frame, textvariable=self.d2_info_text, wraplength=260, font=("Segoe UI", 8), foreground="#334155")
-            self.d2_info_label.pack(side="right", padx=(4, 0))
-            self.phase_bar_frame = ttk.Frame(parent, style="Card.TFrame")
-            self.phase_bar_frame.pack(fill="x", pady=(1, 1))
-            self.phase_bar_canvas = tk.Canvas(self.phase_bar_frame, height=6, bg="#f1f5f9", highlightbackground="#e2e8f0", highlightthickness=1, relief="flat")
-            self.phase_bar_canvas.pack(side="left", fill="x", expand=True)
-            self.phase_bar_legend = ttk.Label(self.phase_bar_frame, text="■ d1 (0%) ■ d2 (0%) ■ gốc (0%)",
-                                              font=("Segoe UI", 8), foreground="#334155")
-            self.phase_bar_legend.pack(side="right", padx=(6, 0))
-            self.manual_time_frame = ttk.LabelFrame(parent, text="Nhập thời gian thủ công từng đoạn (t_d1, t_d2, t_d3)")
-            time_row = ttk.Frame(self.manual_time_frame, style="Card.TFrame")
-            time_row.pack(fill="x", padx=4, pady=1)
-            ttk.Label(time_row, text="t_d1 (s):").pack(side="left", padx=2)
-            self.entry_t_d1 = ttk.Entry(time_row, width=8)
-            self.entry_t_d1.insert(0, "1.5")
-            self.entry_t_d1.pack(side="left", padx=2)
-            ttk.Label(time_row, text="t_d2 (s):").pack(side="left", padx=2)
-            self.entry_t_d2 = ttk.Entry(time_row, width=8)
-            self.entry_t_d2.insert(0, "3.0")
-            self.entry_t_d2.pack(side="left", padx=2)
-            ttk.Label(time_row, text="t_d3 (s):").pack(side="left", padx=2)
-            self.entry_t_d3 = ttk.Entry(time_row, width=8)
-            self.entry_t_d3.insert(0, "1.5")
-            self.entry_t_d3.pack(side="left", padx=2)
-            ToolTip(self.entry_t_d1, "Thời gian đoạn d1 từ Home đến đầu d2 (giây)")
-            ToolTip(self.entry_t_d2, "Thời gian nội suy đoạn đường d2 (giây)")
-            ToolTip(self.entry_t_d3, "Thời gian đoạn d3 từ cuối d2 về Home (giây)")
-            btn_chk_manual = ttk.Button(time_row, text="Kiểm tra thời gian thủ công", command=self._apply_manual_timing)
-            btn_chk_manual.pack(side="left", padx=6)
-            ToolTip(btn_chk_manual, "Kiểm tra giới hạn động học với các giá trị thời gian t_d1, t_d2, t_d3")
+
             sim_row = ttk.Frame(parent, style="Card.TFrame")
-            sim_row.pack(fill="x", pady=(1, 0))
-            sim_row.columnconfigure(0, weight=1, uniform="sim_btn")
-            sim_row.columnconfigure(1, weight=1, uniform="sim_btn")
+            sim_row.pack(fill="x", pady=(1, 2))
+            sim_row.columnconfigure(0, weight=1, uniform="qd_3d")
+            sim_row.columnconfigure(1, weight=1, uniform="qd_3d")
             btn_show_tcp = ttk.Button(sim_row, text="Xem điểm và đường TCP 3D (mm)", command=self._show_path)
             btn_show_tcp.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
             ToolTip(btn_show_tcp, "Xem trước tọa độ điểm và đường nét TCP 3D trên PC offline")
             btn_sim_offline = ttk.Button(sim_row, text="Mô phỏng quỹ đạo 3D (offline)", command=self._simulate)
             btn_sim_offline.grid(row=0, column=1, sticky="ew", padx=2, pady=1)
             ToolTip(btn_sim_offline, "Chạy mô phỏng chuyển động 3D không gian khớp offline")
-            self.simulation_label = ttk.Label(parent, text="Chưa mô phỏng quỹ đạo hiện tại", wraplength=520, font=("Segoe UI", 8), foreground="#334155")
-            self.simulation_label.pack(anchor="w")
+
+            status_box = ttk.Frame(parent, style="Card.TFrame")
+            status_box.pack(fill="x", pady=(1, 1))
+            badge_frame = ttk.Frame(status_box, style="Card.TFrame")
+            badge_frame.pack(fill="x")
+            self.traj_badge_label = tk.Label(
+                badge_frame, textvariable=self.traj_badge_text,
+                font=("Segoe UI", 8, "bold"), bg="#f1f5f9", fg="#334155",
+                relief="flat", padx=6, pady=1,
+            )
+            self.traj_badge_label.pack(side="left")
+            self.traj_label = ttk.Label(badge_frame, text="Chưa có quỹ đạo", wraplength=760, foreground="#0f172a")
+            self.traj_label.pack(side="left", fill="x", expand=True, padx=(6, 2))
+            ToolTip(self.traj_label, lambda: str(self.traj_label.cget("text") or ""))
+
+            self.d2_info_label = ttk.Label(
+                status_box, textvariable=self.d2_info_text, wraplength=860,
+                font=("Segoe UI", 8), foreground="#475569",
+            )
+            self.d2_info_label.pack(fill="x", anchor="w", pady=(1, 0))
+            ToolTip(self.d2_info_label, lambda: str(self.d2_info_text.get() or ""))
+
+            wc_sim_row = ttk.Frame(status_box, style="Card.TFrame")
+            wc_sim_row.pack(fill="x", pady=(1, 0))
+            self.lbl_workspace_clearance = tk.Label(
+                wc_sim_row, textvariable=self.workspace_clearance_var,
+                font=("Segoe UI", 8, "bold"), bg="#ffffff", fg="#334155",
+                anchor="w", padx=2, pady=0,
+            )
+            self.lbl_workspace_clearance.pack(side="left", fill="x", expand=True)
+            ToolTip(self.lbl_workspace_clearance, lambda: str(self.workspace_clearance_var.get() or ""))
+            self.simulation_label = ttk.Label(wc_sim_row, text="Chưa mô phỏng quỹ đạo hiện tại", wraplength=420, font=("Segoe UI", 8), foreground="#475569")
+            self.simulation_label.pack(side="right", padx=(6, 0))
+
+            self.phase_bar_frame = ttk.Frame(status_box, style="Card.TFrame")
+            self.phase_bar_frame.pack(fill="x", pady=(1, 0))
+            self.phase_bar_legend = ttk.Label(
+                self.phase_bar_frame, text="■ d1 (0%) ■ d2 (0%) ■ gốc (0%)",
+                font=("Segoe UI", 8), foreground="#475569",
+            )
+            self.phase_bar_legend.pack(side="right", padx=(6, 0))
+            self.phase_bar_canvas = tk.Canvas(self.phase_bar_frame, width=32, height=5, bg="#f1f5f9", highlightbackground="#cbd5e1", highlightthickness=1, relief="flat")
+            self.phase_bar_canvas.pack(side="left", fill="x", expand=True)
+
+            _last_prep_w = [0]
+            def _on_prep_configure(ev):
+                if abs(ev.width - _last_prep_w[0]) >= 6:
+                    _last_prep_w[0] = ev.width
+                    w_full = max(240, ev.width - 16)
+                    self.d2_info_label.configure(wraplength=w_full)
+                    self.simulation_label.configure(wraplength=max(180, w_full // 2))
+                    self.traj_label.configure(wraplength=max(180, w_full - 110))
+            parent.bind("<Configure>", _on_prep_configure)
+
+            self.manual_time_frame = ttk.LabelFrame(parent, text="Nhập thời gian thủ công từng đoạn (t_d1, t_d2, t_d3)")
+            time_row = ttk.Frame(self.manual_time_frame, style="Card.TFrame")
+            time_row.pack(fill="x", padx=4, pady=2)
+            ttk.Label(time_row, text="t_d1 (s):").pack(side="left", padx=2)
+            self.entry_t_d1 = ttk.Entry(time_row, width=7)
+            self.entry_t_d1.insert(0, "1.5")
+            self.entry_t_d1.pack(side="left", padx=2)
+            ttk.Label(time_row, text="t_d2 (s):").pack(side="left", padx=2)
+            self.entry_t_d2 = ttk.Entry(time_row, width=7)
+            self.entry_t_d2.insert(0, "3.0")
+            self.entry_t_d2.pack(side="left", padx=2)
+            ttk.Label(time_row, text="t_d3 (s):").pack(side="left", padx=2)
+            self.entry_t_d3 = ttk.Entry(time_row, width=7)
+            self.entry_t_d3.insert(0, "1.5")
+            self.entry_t_d3.pack(side="left", padx=2)
+            ToolTip(self.entry_t_d1, "Thời gian đoạn d1 từ Home đến đầu d2 (giây)")
+            ToolTip(self.entry_t_d2, "Thời gian nội suy đoạn đường d2 (giây)")
+            ToolTip(self.entry_t_d3, "Thời gian đoạn d3 từ cuối d2 về Home (giây)")
+            btn_chk_manual = ttk.Button(time_row, text="Kiểm tra t thủ công", command=self._apply_manual_timing)
+            btn_chk_manual.pack(side="left", padx=6)
+            ToolTip(btn_chk_manual, "Kiểm tra giới hạn động học với các giá trị thời gian t_d1, t_d2, t_d3")
+
+            teach_drawer = tk.Frame(parent, bg="#f8fafc", highlightbackground="#e2e8f0", highlightthickness=1, relief="flat")
+            teach_drawer.pack(fill="x", pady=(3, 0))
+            self._teach_drawer_open = tk.BooleanVar(master=self.root, value=False)
+            def _format_teach_drawer_title():
+                raw_ts = str(self.teach_status_var.get() or "Dạy điểm: 0 điểm")
+                cnt_part = raw_ts.split(":", 1)[-1].strip() if ":" in raw_ts else raw_ts.strip()
+                arrow = "▾" if bool(self._teach_drawer_open.get()) else "▸"
+                return f"{arrow} Dạy điểm thủ công ({cnt_part})"
+            self.btn_toggle_teach_drawer = tk.Button(
+                teach_drawer, text=_format_teach_drawer_title(),
+                font=("Segoe UI", 9, "bold"), bg="#f8fafc", fg="#0f172a",
+                activebackground="#e2e8f0", activeforeground="#0f172a",
+                relief="flat", bd=0, anchor="w", padx=6, pady=2,
+            )
+            self.btn_toggle_teach_drawer.pack(fill="x")
+            ToolTip(self.btn_toggle_teach_drawer, "Mở/Đóng ngăn dạy điểm thủ công (Ghi điểm, Lùi 1 điểm, Dạy → Quỹ đạo D2, Xóa, Lưu/Nạp .xlsx/.json)")
+            teach_body = ttk.Frame(teach_drawer, style="Card.TFrame")
+            self.teach_drawer_body = teach_body
+            for tc in range(3):
+                teach_body.columnconfigure(tc, weight=1, uniform="teach_grid")
+            self.btn_teach_add = ttk.Button(teach_body, text="Ghi điểm dạy", command=self._on_btn_teach_add)
+            self.btn_teach_add.grid(row=0, column=0, sticky="ew", padx=2, pady=2)
+            self.controls.append(self.btn_teach_add)
+            ToolTip(self.btn_teach_add, "Lưu nhanh tư thế khớp hiện tại (từ STM32 / ô góc nhập / Home) kèm tọa độ XYZ+RPY vào bộ nhớ dạy điểm RAM")
+            self.btn_teach_undo = ttk.Button(teach_body, text="Lùi 1 điểm", command=self.teach_pop_last_waypoint)
+            self.btn_teach_undo.grid(row=0, column=1, sticky="ew", padx=2, pady=2)
+            self.controls.append(self.btn_teach_undo)
+            ToolTip(self.btn_teach_undo, "Hoàn tác (xóa) điểm dạy cuối cùng vừa ghi trong RAM")
+            self.btn_teach_apply = ttk.Button(teach_body, text="Dạy → Quỹ đạo D2", command=self.teach_apply_as_trajectory)
+            self.btn_teach_apply.grid(row=0, column=2, sticky="ew", padx=2, pady=2)
+            self.controls.append(self.btn_teach_apply)
+            ToolTip(self.btn_teach_apply, "Chuyển danh sách >= 2 điểm dạy trong RAM thành quỹ đạo D2 chuẩn và tự động tính lịch PVT/MOVE ngay lập tức")
+            self.btn_teach_clear = ttk.Button(teach_body, text="Xóa điểm dạy", command=self.teach_clear_waypoints)
+            self.btn_teach_clear.grid(row=1, column=0, sticky="ew", padx=2, pady=2)
+            self.controls.append(self.btn_teach_clear)
+            ToolTip(self.btn_teach_clear, "Xóa toàn bộ danh sách điểm dạy đang lưu tạm trong RAM")
+            self.btn_teach_save = ttk.Button(teach_body, text="Lưu dạy (.xlsx/.json)", command=self._on_btn_teach_save)
+            self.btn_teach_save.grid(row=1, column=1, sticky="ew", padx=2, pady=2)
+            self.controls.append(self.btn_teach_save)
+            ToolTip(self.btn_teach_save, "Xuất danh sách điểm dạy ra tệp Excel (.xlsx chuẩn D2 + TEACH_JOINTS), JSON (.json) hoặc CSV (.csv)")
+            self.btn_teach_load = ttk.Button(teach_body, text="Nạp dạy (.xlsx/.json)", command=self._on_btn_teach_load)
+            self.btn_teach_load.grid(row=1, column=2, sticky="ew", padx=2, pady=2)
+            self.controls.append(self.btn_teach_load)
+            ToolTip(self.btn_teach_load, "Nạp lại danh sách điểm dạy đã lưu từ tệp .xlsx / .json / .csv vào bộ nhớ dạy điểm RAM")
+            self.lbl_teach_status = ttk.Label(teach_body, textvariable=self.teach_status_var, font=("Segoe UI", 9), foreground="#0f766e")
+            self.lbl_teach_status.grid(row=2, column=0, columnspan=3, sticky="w", padx=4, pady=(1, 2))
+            def _toggle_teach_drawer():
+                nxt = not bool(self._teach_drawer_open.get())
+                self._teach_drawer_open.set(nxt)
+                self.btn_toggle_teach_drawer.configure(text=_format_teach_drawer_title())
+                if nxt:
+                    teach_body.pack(fill="x", padx=4, pady=(0, 3))
+                else:
+                    teach_body.pack_forget()
+                for _upd in getattr(self, "_page_scroll_updaters", ()):
+                    try:
+                        _upd()
+                    except Exception:
+                        pass
+            self.btn_toggle_teach_drawer.configure(command=_toggle_teach_drawer)
+            try:
+                self.teach_status_var.trace_add("write", lambda *_: self.btn_toggle_teach_drawer.configure(text=_format_teach_drawer_title()))
+            except Exception:
+                pass
         self._section(operation, "Quỹ đạo trên PC / mô phỏng offline", preparation)
         def motion(parent):
             ctrl_row = ttk.Frame(parent, style="Card.TFrame")
@@ -2356,7 +5111,7 @@ class App:
                 ctrl_row.columnconfigure(c, weight=1, uniform="ctrl_btn")
             self.btn_brake = tk.Button(ctrl_row, text="Phanh (PB14): KHÓA", bg="#4b5563", fg="white",
                                        activebackground="#374151", activeforeground="white",
-                                       font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=6, pady=2,
+                                       font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=2, pady=2,
                                        command=self._toggle_brake)
             self.btn_brake.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
             self.controls.append(self.btn_brake)
@@ -2377,7 +5132,7 @@ class App:
             self.btn_set_home.grid(row=0, column=2, sticky="ew", padx=2, pady=1)
             self.btn_set_zero_ctrl = self.btn_set_home
             self.controls.append(self.btn_set_home)
-            ToolTip(self.btn_set_home, "Ghi nhận vị trí hiện tại làm mốc 0 độ trên STM32")
+            ToolTip(self.btn_set_home, "Ghi nhận tư thế hiện tại làm mốc Home (0, 90, 0, 0, -90, 0)° trên STM32: đồng bộ bộ đếm STEP theo tỉ số STEP/° và chốt mốc 0 count cho Encoder TI12 x4 (4000 counts/vòng)")
 
             self.btn_return_home = tk.Button(ctrl_row, text="Về home", bg="#4b5563", fg="white",
                                              activebackground="#1e293b", activeforeground="white",
@@ -2413,7 +5168,7 @@ class App:
 
             self.btn_pause_ctrl = tk.Button(pause_resume_cell, text="Tạm dừng", bg="#4b5563", fg="white",
                                             activebackground="#1e293b", activeforeground="white",
-                                            font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=4, pady=2,
+                                            font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=2, pady=2,
                                             command=self._pause_motion_command)
             self.btn_pause_ctrl.grid(row=0, column=0, sticky="ew", padx=(0, 1))
             self.btn_pause = self.btn_pause_ctrl
@@ -2422,7 +5177,7 @@ class App:
 
             self.btn_resume_ctrl = tk.Button(pause_resume_cell, text="Tiếp tục", bg="#4b5563", fg="white",
                                              activebackground="#1e293b", activeforeground="white",
-                                             font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=4, pady=2,
+                                             font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=2, pady=2,
                                              command=self._resume_motion_command)
             self.btn_resume_ctrl.grid(row=0, column=1, sticky="ew", padx=(1, 0))
             self.btn_resume = self.btn_resume_ctrl
@@ -2437,6 +5192,11 @@ class App:
             self.controls.append(self.btn_stop_ctrl)
             ToolTip(self.btn_stop_ctrl, "Dừng khẩn cấp và hủy toàn bộ phiên chạy quỹ đạo & hàng đợi ngay lập tức (Phím Esc)")
 
+            for _btn_m in (
+                self.btn_brake, self.btn_on_toggle, self.btn_set_home, self.btn_return_home,
+                self.btn_run_qd, self.btn_run_t, self.btn_pause_ctrl, self.btn_resume_ctrl, self.btn_stop_ctrl,
+            ):
+                _btn_m.configure(pady=1)
             self.motion_buttons = {
                 "run_qd": self.btn_run_qd,
                 "run_t": self.btn_run_t,
@@ -2446,6 +5206,71 @@ class App:
                 "Set gốc": self.btn_set_home,
             }
             self.pause_reply = tk.StringVar(master=self.root, value='')
+
+            feed_row = ttk.Frame(parent, style="Card.TFrame")
+            feed_row.pack(fill="x", pady=(1, 2))
+            ttk.Label(feed_row, text="Feed %:", font=("Segoe UI", 8, "bold"), foreground="#0f172a").pack(side="left", padx=(2, 2))
+            self.lbl_feed_override = tk.Label(
+                feed_row, textvariable=self.feed_override_label_var,
+                font=("Segoe UI", 8, "bold"), bg="#eff6ff", fg="#1d4ed8",
+                relief="flat", padx=5, pady=1, width=5,
+            )
+            self.lbl_feed_override.pack(side="left", padx=(0, 3))
+            self.lbl_tracking_rms = tk.Label(
+                feed_row, textvariable=self.tracking_rms_var,
+                font=("Segoe UI", 8, "bold"), bg="#f8fafc", fg="#334155",
+                relief="flat", padx=4, pady=1,
+            )
+            self.lbl_tracking_rms.pack(side="right", padx=(3, 2))
+            ToolTip(self.lbl_tracking_rms, "Sai số bám quỹ đạo thời gian thực RMS / Max Δq (°) trên cửa sổ trượt 200 mẫu gần nhất")
+            self.feed_preset_buttons = []
+            self.feed_preset_button_map = {}
+            for _fp_pct in (120, 100, 50, 25):
+                _is_100 = (_fp_pct == 100)
+                _btn_fp = tk.Button(
+                    feed_row, text=f"{_fp_pct}%",
+                    bg="#1d4ed8" if _is_100 else "#f1f5f9",
+                    fg="white" if _is_100 else "#0f172a",
+                    activebackground="#1d4ed8", activeforeground="white",
+                    font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=3, pady=1,
+                    command=lambda p=_fp_pct: self.set_feed_override(p),
+                )
+                _btn_fp.pack(side="right", padx=1)
+                ToolTip(_btn_fp, f"Đặt nhanh tốc độ Feed Override = {_fp_pct}% ({_fp_pct * 10}‰)")
+                self.feed_preset_buttons.append(_btn_fp)
+                self.feed_preset_button_map[_fp_pct] = _btn_fp
+            self.feed_preset_buttons.reverse()
+            self.feed_override_scale = tk.Scale(
+                feed_row, from_=10, to=150, orient="horizontal", resolution=1,
+                showvalue=False, variable=self.feed_override_var,
+                highlightthickness=0, bd=0, sliderlength=12, length=48,
+                bg="#ffffff", troughcolor="#cbd5e1", activebackground="#1d4ed8",
+            )
+            self.feed_override_scale.pack(side="left", fill="x", expand=True, padx=(0, 3))
+            ToolTip(self.feed_override_scale, "Điều chỉnh nóng tốc độ chạy quỹ đạo Live Feed Override 10%..150% (gửi 0x28 permille xuống STM32, chống dội 40 ms)")
+
+            quick_arm_row = ttk.Frame(parent, style="Card.TFrame")
+            quick_arm_row.pack(fill="x", pady=(1, 2))
+            quick_arm_row.columnconfigure(0, weight=1, uniform="qa_btn")
+            quick_arm_row.columnconfigure(1, weight=1, uniform="qa_btn")
+            self.btn_quick_arm = tk.Button(
+                quick_arm_row, text="⚡ Bật sẵn sàng (Phanh + 6 ENA + ON)",
+                bg="#1e3a5f", fg="white", activebackground="#334155", activeforeground="white",
+                font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=2,
+                command=self.quick_arm_all,
+            )
+            self.btn_quick_arm.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
+            self.controls.append(self.btn_quick_arm)
+            ToolTip(self.btn_quick_arm, "Kích hoạt nhanh 1 chạm theo đúng trình tự an toàn: Mở Phanh (PB14) → Bật đủ 6 ENA (0x3F) → Bật động lực ON (ARM=1)")
+            self.btn_enable_all_drivers = tk.Button(
+                quick_arm_row, text="ENA 1..6: Bật tất cả",
+                bg="#334155", fg="white", activebackground="#1e293b", activeforeground="white",
+                font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=2,
+                command=self._enable_all_drivers,
+            )
+            self.btn_enable_all_drivers.grid(row=0, column=1, sticky="ew", padx=2, pady=1)
+            self.controls.append(self.btn_enable_all_drivers)
+            ToolTip(self.btn_enable_all_drivers, "Bật đồng loạt cả 6 kênh ENABLE Driver Động cơ K1..K6 (mask=0x3F)")
 
             driver_btn_row = ttk.Frame(parent, style="Card.TFrame")
             driver_btn_row.pack(fill='x', pady=(1, 1))
@@ -2477,12 +5302,6 @@ class App:
             self.btn_bypass_alarm = self.btn_bypass_warnings
             self.btn_bypass_warnings.pack(side="left", padx=(2, 6))
             ToolTip(self.btn_bypass_warnings, "Chủ động yêu cầu bỏ qua ALARM; các khóa khác vẫn hoạt động")
-            self.bypass_warning_label = tk.Label(
-                bypass_frame, textvariable=self.bypass_warning_text,
-                font=("Segoe UI", 9, "bold"), relief="flat",
-                bg="#f1f5f9", fg="#334155", padx=6, pady=1
-            )
-            self.bypass_warning_label.pack(side="left", fill="x", expand=True)
             self.chk_ignore_encoder = ttk.Checkbutton(
                 bypass_frame, text="Bỏ qua Encoder (STM32 rời)",
                 variable=self.ignore_encoder_var,
@@ -2491,13 +5310,20 @@ class App:
             self.btn_ignore_encoder = self.chk_ignore_encoder
             self.chk_ignore_encoder.pack(side="right", padx=(4, 2))
             ToolTip(self.chk_ignore_encoder, "Bỏ qua kiểm tra/đồ thị Encoder khi test board STM32 rời (encoder = 0); chỉ đối chiếu STEP/DIR với Kế hoạch")
+            self.bypass_warning_label = tk.Label(
+                bypass_frame, textvariable=self.bypass_warning_text,
+                font=("Segoe UI", 8, "bold"), relief="flat",
+                bg="#f1f5f9", fg="#334155", padx=4, pady=1, width=1, anchor="w",
+            )
+            self.bypass_warning_label.pack(side="left", fill="x", expand=True)
+            ToolTip(self.bypass_warning_label, lambda: str(self.bypass_warning_text.get() or ""))
             alarm_row = ttk.Frame(parent, style="Card.TFrame"); alarm_row.pack(fill='x')
             for c in range(6):
                 alarm_row.columnconfigure(c, weight=1, uniform="alm_col")
             self.alarm_labels = self.alm_labels
             for idx, _variable in enumerate(self.alm_status):
                 label = tk.Label(alarm_row, text=f"K{idx + 1}: ? (Mức ?)", relief="flat",
-                                 bg="#f1f5f9", fg="#334155", font=("Segoe UI", 9, "bold"), padx=2, pady=1)
+                                 bg="#f1f5f9", fg="#334155", font=("Segoe UI", 8, "bold"), padx=1, pady=1)
                 label.grid(row=0, column=idx, sticky="ew", padx=2, pady=1)
                 self.alm_labels.append(label)
         self._section(operation, "Giám sát ALARM & Cảnh báo", alarms_monitor)
@@ -2507,10 +5333,10 @@ class App:
             top_view_row.pack(fill="x", pady=(0, 1))
             top_view_row.columnconfigure(0, weight=1, uniform="top_view_btn")
             top_view_row.columnconfigure(1, weight=1, uniform="top_view_btn")
-            btn_3d = ttk.Button(top_view_row, text="Mở 3D Robot (3 mô hình: Tính, Xung, Encoder)", command=self._open_robot_live)
+            btn_3d = ttk.Button(top_view_row, text="Mở 3D Robot (3 mô hình: Tính, Xung, Encoder)", style="ChartOpen.TButton", command=self._open_robot_live)
             btn_3d.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
             ToolTip(btn_3d, "Mở cửa sổ 3D quan sát đồng thời 3 mô hình robot và đường nét TCP")
-            btn_graph_all = ttk.Button(top_view_row, text="Mở đồ thị tổng hợp / Tùy biến toàn diện", command=self._open_graph)
+            btn_graph_all = ttk.Button(top_view_row, text="Mở đồ thị tổng hợp / Tùy biến toàn diện", style="ChartOpen.TButton", command=self._open_graph)
             btn_graph_all.grid(row=0, column=1, sticky="ew", padx=2, pady=1)
             ToolTip(btn_graph_all, "Mở cửa sổ đồ thị tổng hợp chuẩn MATLAB với đầy đủ công cụ phân tích (Kéo Pan, Phóng to/Thu nhỏ Zoom, Nhấp đúp ẩn/hiện đường)")
             self.btn_3d_robot = btn_3d
@@ -2534,23 +5360,23 @@ class App:
         manual_host.grid(row=0, column=1, sticky="nsew")
         def timing(body):
             top_d = ttk.Frame(body, style="Card.TFrame")
-            top_d.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 1))
+            top_d.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 2))
             top_d.columnconfigure(2, weight=1)
             top_d.columnconfigure(3, weight=1)
             ttk.Label(top_d, text="Bước d (mm):").grid(row=0, column=0, sticky="w", padx=1, pady=1)
-            spacing = ttk.Entry(top_d, width=5)
+            spacing = ttk.Entry(top_d, width=4)
             spacing.insert(0, "2")
             spacing.grid(row=0, column=1, sticky="w", padx=1, pady=1)
             spacing.bind('<KeyRelease>', self._limits_edited)
             spacing.bind('<<Paste>>', self._limits_edited)
-            btn_set_d = ttk.Button(top_d, text="Đặt d = 2 mm", command=self._reset_default_spacing)
+            btn_set_d = ttk.Button(top_d, text="d = 2 mm", style="Compact.TButton", command=self._reset_default_spacing)
             btn_set_d.grid(row=0, column=2, sticky="ew", padx=1, pady=1)
             ToolTip(btn_set_d, "Đặt lại bước khoảng cách d về 2 mm mặc định")
             self.timing_entries = {"Bước d1 mm": spacing, "Bước khoảng cách d (mm)": spacing, "d": spacing}
-            self.btn_toggle_traj_params = ttk.Button(top_d, text="Ẩn/Hiện Vmax, Amax", command=self._toggle_traj_params_visibility)
+            self.btn_toggle_traj_params = ttk.Button(top_d, text="Ẩn/Hiện V, A", style="Compact.TButton", command=self._toggle_traj_params_visibility)
             self.btn_toggle_traj_params.grid(row=0, column=3, sticky="ew", padx=1, pady=1)
             ToolTip(self.btn_toggle_traj_params, "Ẩn hoặc hiện các ô nhập Vmax và Amax quỹ đạo")
-            body.columnconfigure(0, weight=0, minsize=34)
+            body.columnconfigure(0, weight=0, minsize=26)
             body.columnconfigure(1, weight=1, uniform="t_entry")
             body.columnconfigure(2, weight=1, uniform="t_entry")
             self.trajectory_vmax_entries = []
@@ -2558,8 +5384,8 @@ class App:
             self._traj_param_headers = []
             self._traj_param_body = body
             for col, title in enumerate(("Trục", "V max (vòng/s)", "A max (vòng/s²)")):
-                hdr = ttk.Label(body, text=title, font=("Segoe UI Semibold", 8), foreground="#334155")
-                hdr.grid(row=2, column=col, sticky="w", padx=3, pady=1)
+                hdr = ttk.Label(body, text=title, font=("Segoe UI", 8, "bold"), foreground="#475569")
+                hdr.grid(row=2, column=col, sticky="w", padx=1, pady=1)
                 if col in (1, 2):
                     self._traj_param_headers.append(hdr)
             for axis in range(6):
@@ -2575,34 +5401,45 @@ class App:
                 for entry in (vmax, amax):
                     entry.bind('<KeyRelease>', self._limits_edited)
                     entry.bind('<<Paste>>', self._limits_edited)
+                    entry.bind('<<Cut>>', self._limits_edited)
+                    entry.bind('<<Clear>>', self._limits_edited)
             preset_frame = ttk.Frame(body, style="Card.TFrame")
-            preset_frame.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(2, 0))
+            preset_frame.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(3, 0))
             for c in range(3):
                 preset_frame.columnconfigure(c, weight=1, uniform="preset_btn")
-            btn_copy = ttk.Button(preset_frame, text="Sao chép K1 → 6 trục", command=self._copy_k1_limits)
+            btn_copy = ttk.Button(preset_frame, text="Sao chép K1→6", style="Compact.TButton", command=self._copy_k1_limits)
             btn_copy.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
             ToolTip(btn_copy, "Sao chép giá trị Vmax, Amax trục K1 sang toàn bộ các trục K2-K6")
-            btn_p1 = ttk.Button(preset_frame, text="Tiêu chuẩn (50/5)",
+            btn_p1 = ttk.Button(preset_frame, text="Tiêu chuẩn", style="Compact.TButton",
                        command=lambda: self._apply_preset_limits(50.0, 5.0))
             btn_p1.grid(row=0, column=1, sticky="ew", padx=2, pady=1)
-            ToolTip(btn_p1, "Áp dụng cấu hình tiêu chuẩn: 50 vòng/s, gia tốc 5 vòng/s²")
-            btn_p2 = ttk.Button(preset_frame, text="Tối ưu nhanh (50/10)",
+            ToolTip(btn_p1, "Áp dụng cấu hình tiêu chuẩn (50/5): V max = 50 vòng/s, A max = 5 vòng/s²")
+            btn_p2 = ttk.Button(preset_frame, text="Tối ưu nhanh", style="Compact.TButton",
                        command=lambda: self._apply_preset_limits(50.0, 10.0))
             btn_p2.grid(row=0, column=2, sticky="ew", padx=2, pady=1)
-            ToolTip(btn_p2, "Áp dụng cấu hình tối ưu nhanh: 50 vòng/s, gia tốc 10 vòng/s²")
-            btn_p3 = ttk.Button(preset_frame, text="An toàn (25/2.85)",
+            ToolTip(btn_p2, "Áp dụng cấu hình tối ưu nhanh (50/10): V max = 50 vòng/s, A max = 10 vòng/s²")
+            btn_p3 = ttk.Button(preset_frame, text="An toàn", style="Compact.TButton",
                        command=lambda: self._apply_preset_limits(25.0, 2.85))
             btn_p3.grid(row=1, column=0, sticky="ew", padx=2, pady=1)
-            ToolTip(btn_p3, "Áp dụng cấu hình an toàn nhẹ nhàng: 25 vòng/s, gia tốc 2.85 vòng/s²")
-            self.btn_preset_max_va = ttk.Button(preset_frame, text="Cao nhất (125/50)",
+            ToolTip(btn_p3, "Áp dụng cấu hình an toàn nhẹ nhàng (25/2.85): V max = 25 vòng/s, A max = 2.85 vòng/s²")
+            self.btn_preset_max_va = ttk.Button(preset_frame, text="Cao nhất", style="Compact.TButton",
                        command=lambda: self.apply_highest_ui_va_limits())
             self.btn_preset_max_va.grid(row=1, column=1, sticky="ew", padx=2, pady=1)
-            ToolTip(self.btn_preset_max_va, "Áp dụng mức V max = 125.0 vòng/s (50,000 STEP/s) và A max = 50.0 vòng/s² (20,000 STEP/s²) cao nhất trên giao diện")
-            btn_p_def = ttk.Button(preset_frame, text="Khôi phục mặc định",
+            ToolTip(self.btn_preset_max_va, "Áp dụng mức cao nhất (125/50): V max = 125.0 vòng/s (50,000 STEP/s) và A max = 50.0 vòng/s² (20,000 STEP/s²)")
+            btn_p_def = ttk.Button(preset_frame, text="Mặc định", style="Compact.TButton",
                        command=self._reset_all_trajectory_defaults)
             btn_p_def.grid(row=1, column=2, sticky="ew", padx=2, pady=1)
-            ToolTip(btn_p_def, "Khôi phục toàn bộ bước d và giới hạn vận tốc/gia tốc về mặc định")
+            ToolTip(btn_p_def, "Khôi phục toàn bộ bước d = 2 mm và giới hạn vận tốc/gia tốc về mặc định")
+            self.btn_preset_safe_45v = ttk.Button(
+                preset_frame,
+                text="Trần NEMA23 45V",
+                style="Compact.TButton",
+                command=lambda: self.apply_safe_nema23_45v_limits(validate_now=True),
+            )
+            self.btn_preset_safe_45v.grid(row=2, column=0, columnspan=3, sticky="ew", padx=2, pady=(2, 1))
+            ToolTip(self.btn_preset_safe_45v, "Điền trần vận tốc & gia tốc an toàn NEMA23 @ 45V (9.0..6.0 v/s, 25..25 v/s²) chống lỗi trượt Following Error HBS57")
         self._section(timing_host, "Lập lịch d → d1 → d2", timing, level=2)
+
         def manual(body):
             self.jog_entries = []
             self.vmax_entries = []
@@ -2610,43 +5447,272 @@ class App:
             self.manual_entries = self.jog_entries
             self._jog_param_headers = []
             self._jog_param_body = body
-            body.columnconfigure(0, weight=0, minsize=34)
+            body.columnconfigure(0, weight=0, minsize=26)
             body.columnconfigure(1, weight=1, uniform="m_entry")
             body.columnconfigure(2, weight=1, uniform="m_entry")
             body.columnconfigure(3, weight=1, uniform="m_entry")
-            self.btn_toggle_jog_params = ttk.Button(body, text="Ẩn/Hiện Vmax, Amax chạy tay", command=self._toggle_jog_params_visibility)
-            self.btn_toggle_jog_params.grid(row=0, column=0, columnspan=4, sticky="ew", padx=2, pady=1)
+            self.btn_toggle_jog_params = ttk.Button(body, text="Ẩn/Hiện V, A chạy tay", style="Compact.TButton", command=self._toggle_jog_params_visibility)
+            self.btn_toggle_jog_params.grid(row=0, column=0, columnspan=4, sticky="ew", padx=2, pady=(0, 2))
             ToolTip(self.btn_toggle_jog_params, "Ẩn/Hiện các ô nhập Vmax và Amax khi chạy tay")
-            for col, title in enumerate(("Trục", "Góc đích θ (°)", "V max (°/s)", "A max (°/s²)")):
-                hdr = ttk.Label(body, text=title, font=("Segoe UI Semibold", 8), foreground="#334155")
-                hdr.grid(row=1, column=col, sticky="w", padx=3, pady=1)
+            for col, title in enumerate(("Trục", "Góc θ (°)", "V max (°/s)", "A max (°/s²)")):
+                hdr = ttk.Label(body, text=title, font=("Segoe UI", 8, "bold"), foreground="#475569")
+                hdr.grid(row=1, column=col, sticky="w", padx=1, pady=1)
                 if col in (2, 3):
                     self._jog_param_headers.append(hdr)
+            _home_jog_defaults = ("0", "90", "0", "0", "-90", "0")
             for i in range(6):
                 ttk.Label(body, text=f"K{i+1}").grid(row=i+2, column=0, sticky="w", padx=3, pady=1)
-                for col, default, entries, hint in ((1, "0", self.jog_entries, "Góc đích θ (độ)"),
+                for col, default, entries, hint in ((1, _home_jog_defaults[i], self.jog_entries, "Góc đích θ (độ)"),
                                                      (2, "20", self.vmax_entries, "V max chạy tay (°/s)"),
                                                      (3, "30", self.amax_entries, "A max chạy tay (°/s²)")):
-                    entry = ttk.Entry(body, width=7)
+                    entry = ttk.Entry(body, width=6)
                     entry.insert(0, default)
                     entry.grid(row=i+2, column=col, sticky="ew", padx=3, pady=1)
+                    if col == 1:
+                        entry.bind("<KeyRelease>", lambda _e=None: setattr(self, "_jog_entries_dirty", True))
+                        entry.bind("<<Paste>>", lambda _e=None: setattr(self, "_jog_entries_dirty", True))
                     entries.append(entry)
                     ToolTip(entry, f"{hint} cho Trục K{i+1}")
+            self.cart_jog_step_mm_var = tk.StringVar(master=self.root, value="2.0")
+            self.cart_jog_step_deg_var = tk.StringVar(master=self.root, value="2.0")
+            self.cart_jog_buttons = {}
+            cj_box = ttk.Frame(body, style="Card.TFrame")
+            cj_box.grid(row=8, column=0, columnspan=4, sticky="ew", padx=2, pady=(3, 1))
+            for _ci in range(6):
+                cj_box.columnconfigure(_ci, weight=1, uniform="cj_btn")
+            cj_step_row = ttk.Frame(cj_box, style="Card.TFrame")
+            cj_step_row.grid(row=0, column=0, columnspan=6, sticky="ew", pady=(0, 2))
+            ttk.Label(cj_step_row, text="Jog TCP/Bút:", font=("Segoe UI", 9, "bold"), foreground="#334155").pack(side="left", padx=(1, 4))
+            ttk.Label(cj_step_row, text="Δmm").pack(side="left")
+            self.entry_cart_jog_mm = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_mm_var, width=5)
+            self.entry_cart_jog_mm.pack(side="left", padx=(2, 6))
+            ToolTip(self.entry_cart_jog_mm, "Bước Jog tịnh tiến mũi bút Đề-các ΔX/ΔY/ΔZ (mm)")
+            ttk.Label(cj_step_row, text="Δ°").pack(side="left")
+            self.entry_cart_jog_deg = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_deg_var, width=5)
+            self.entry_cart_jog_deg.pack(side="left", padx=(2, 2))
+            ToolTip(self.entry_cart_jog_deg, "Bước Jog nghiêng bút Roll/Pitch/Yaw (độ)")
+            for _col_j, (_lbl_j, _axis_j, _sgn_j) in enumerate((
+                ("-X", "x", -1.0), ("+X", "x", 1.0),
+                ("-Y", "y", -1.0), ("+Y", "y", 1.0),
+                ("-Z", "z", -1.0), ("+Z", "z", 1.0),
+            )):
+                _b_xyz = ttk.Button(cj_box, text=_lbl_j, width=4, style="Compact.TButton", command=lambda a=_axis_j, s=_sgn_j: self._on_cart_jog_button(a, s))
+                _b_xyz.grid(row=1, column=_col_j, sticky="ew", padx=1, pady=1)
+                self.cart_jog_buttons[_lbl_j] = _b_xyz
+                ToolTip(_b_xyz, f"Jog vòng hở {('hạ/lùi' if _sgn_j < 0 else 'nhấc/tiến')} {_lbl_j} theo bước Δmm (PVT + ZVD/EI)")
+            for _col_r, (_lbl_r, _axis_r, _sgn_r) in enumerate((
+                ("-R", "roll", -1.0), ("+R", "roll", 1.0),
+                ("-P", "pitch", -1.0), ("+P", "pitch", 1.0),
+                ("-Yw", "yaw", -1.0), ("+Yw", "yaw", 1.0),
+            )):
+                _b_rpy = ttk.Button(cj_box, text=_lbl_r, width=4, style="Compact.TButton", command=lambda a=_axis_r, s=_sgn_r: self._on_cart_jog_button(a, s))
+                _b_rpy.grid(row=2, column=_col_r, sticky="ew", padx=1, pady=1)
+                self.cart_jog_buttons[_lbl_r] = _b_rpy
+                ToolTip(_b_rpy, f"Jog nghiêng hướng bút {_lbl_r} quanh TCP theo bước Δ° (PVT + ZVD/EI)")
         self._section(manual_host, "Chạy tay", manual, level=2)
+
+        adv_outer = tk.Frame(feedback_host, bg="#ffffff", highlightbackground="#cbd5e1", highlightthickness=1, relief="flat", padx=6, pady=3)
+        adv_outer.pack(fill="x", padx=4, pady=2)
+        self._adv_motion_open = tk.BooleanVar(master=self.root, value=False)
+        adv_hdr_bar = tk.Frame(adv_outer, bg="#f1f5f9", highlightbackground="#e2e8f0", highlightthickness=1, relief="flat")
+        adv_hdr_bar.pack(fill="x")
+        self.btn_toggle_adv_motion = tk.Button(
+            adv_hdr_bar, text="▸ Cấu hình nâng cao (PVT · Chống rung · Bù cơ khí)",
+            font=_FONT_SECTION, bg="#f1f5f9", fg="#0f172a",
+            activebackground="#e2e8f0", activeforeground="#0f172a",
+            relief="flat", bd=0, anchor="w", padx=6, pady=2,
+        )
+        self.btn_toggle_adv_motion.pack(side="left", fill="x", expand=True)
+        self.lbl_mcu_cushion = ttk.Label(
+            adv_hdr_bar, textvariable=self.mcu_cushion_var,
+            font=("Segoe UI", 9, "bold"), background="#f1f5f9", foreground="#0f766e",
+        )
+        self.lbl_mcu_cushion.pack(side="right", padx=(4, 6))
+        ToolTip(self.lbl_mcu_cushion, "Thời lượng đệm an toàn thực tế đang nằm trong hàng đợi MCU + đang bay (tổng dt_slots / 400.0 ms, giãn theo Feed Override)")
+
+        adv_body = ttk.Frame(adv_outer, style="Card.TFrame")
+        self.adv_motion_body = adv_body
+        adv_body.columnconfigure(0, weight=1, uniform="adv_col")
+        adv_body.columnconfigure(1, weight=1, uniform="adv_col")
+        adv_left = ttk.Frame(adv_body, style="Card.TFrame")
+        adv_left.grid(row=0, column=0, sticky="nsew", padx=(2, 8), pady=(4, 2))
+        adv_right = ttk.Frame(adv_body, style="Card.TFrame")
+        adv_right.grid(row=0, column=1, sticky="nsew", padx=(8, 2), pady=(4, 2))
+
+        ppr_lag_row = ttk.Frame(adv_left, style="Card.TFrame")
+        ppr_lag_row.pack(fill="x", pady=1)
+        ttk.Label(ppr_lag_row, text="Vi bước (PPR):", font=("Segoe UI", 9)).pack(side="left", padx=(0, 2))
+        self.motor_ppr_selector = ttk.Combobox(
+            ppr_lag_row, textvariable=self.motor_ppr_var, values=("400", "4000"), width=5, state="readonly"
+        )
+        self.motor_ppr_selector.pack(side="left", padx=(0, 4))
+        self.motor_ppr_selector.bind("<<ComboboxSelected>>", lambda _e=None: self.set_motor_ppr(self.motor_ppr_var.get()))
+        ToolTip(self.motor_ppr_selector, "Chọn vi bước xung lệnh STEP/PUL+ vào Driver HBS57 theo gạt DIP SW1..SW4 (mặc định 400 xung/vòng, hoặc 4000 xung/vòng); độc lập với đĩa quang Encoder 1000 PPR vật lý (STM32 TI12 x4 luôn đếm 4000 counts/vòng)")
+        ttk.Label(ppr_lag_row, text="Bù trễ bút (mm):", font=("Segoe UI", 9)).pack(side="left", padx=(0, 2))
+        self.entry_brush_lag = ttk.Entry(ppr_lag_row, textvariable=self.brush_lag_var, width=5)
+        self.entry_brush_lag.pack(side="left")
+        self.entry_brush_lag.bind('<KeyRelease>', self._limits_edited)
+        self.entry_brush_lag.bind('<<Paste>>', self._limits_edited)
+        self.entry_brush_lag.bind('<<Cut>>', self._limits_edited)
+        self.entry_brush_lag.bind('<<Clear>>', self._limits_edited)
+        ToolTip(self.entry_brush_lag, "Bù trễ kéo lông bút dọc tiếp tuyến nét viết [0.0 .. 6.0] mm (mặc định 0.0)")
+
+        self.chk_use_pvt = ttk.Checkbutton(
+            adv_left, text="Xuất xung Hermite PVT Q17.46 (0x26)",
+            variable=self.use_pvt_var, command=self._limits_edited,
+        )
+        self.chk_use_pvt.pack(anchor="w", pady=1)
+        ToolTip(self.chk_use_pvt, "Bật truyền luồng Cubic Hermite PVT Q17.46 (0x26/0x29, slot 2.5 µs); tự fallback sang MOVE nếu firmware cũ trả NACK=6")
+
+        self.chk_adaptive_pvt = ttk.Checkbutton(
+            adv_left, text="Gom PVT thông minh",
+            variable=self.use_adaptive_pvt_var, command=self._on_adaptive_pvt_toggled,
+        )
+        self.chk_adaptive_pvt.pack(anchor="w", pady=1)
+        ToolTip(self.chk_adaptive_pvt, "Tự động gộp các đoạn PVT thẳng/chạy đều (coalesce_collinear_pvt_segments) giảm 35–70% khung UART, mở rộng đệm MCU > 1.0 s với 0 trôi xung")
+
+        self.chk_host_q46 = ttk.Checkbutton(
+            adv_left, text="Tiền tính Q17.46 trên Laptop (0x2A)",
+            variable=self.use_host_q46_var, command=self._on_host_q46_toggled,
+        )
+        self.chk_host_q46.pack(anchor="w", pady=1)
+        ToolTip(self.chk_host_q46, "Laptop tiền biên dịch sẵn hệ số Q17.46 bù dư 128-bit (ROBOT_PVT_Q46 = 0x2A, 0 phép số thực / 0 phép chia trên MCU); tự hạ cấp 0x2A → 0x29 → 0x26 → 0x04 khi gặp NACK 6")
+
+        pvt_dt_row = ttk.Frame(adv_left, style="Card.TFrame")
+        pvt_dt_row.pack(fill="x", pady=1)
+        ttk.Label(pvt_dt_row, text="Chu kỳ khung PVT:").pack(side="left", padx=(0, 4))
+        self.pvt_dt_selector = ttk.Combobox(
+            pvt_dt_row, textvariable=self.pvt_dt_ms_var,
+            values=("Tự động (Auto)", "4 ms (250 Hz)", "5 ms (200 Hz)", "10 ms (100 Hz)", "20 ms (50 Hz)"), width=17, state="readonly",
+        )
+        self.pvt_dt_selector.pack(side="left")
+        self.pvt_dt_selector.bind("<<ComboboxSelected>>", self._limits_edited)
+        ToolTip(self.pvt_dt_selector, "Chu kỳ khung PVT Q17.46: Tự động (Auto: 4–5 ms @ 2 Mbps PVT×3 / >=921.6kbps, 10 ms @ 460.8kbps) hoặc chọn cứng 4 ms / 5 ms / 10 ms / 20 ms")
+
+        shaper_row = ttk.Frame(adv_right, style="Card.TFrame")
+        shaper_row.pack(fill="x", pady=1)
+        self.chk_use_zvd = ttk.Checkbutton(
+            shaper_row, text="Chống rung:",
+            variable=self.use_zvd_var, command=self._limits_edited,
+        )
+        self.chk_use_zvd.pack(side="left", padx=(0, 4))
+        ToolTip(self.chk_use_zvd, "Bật/Tắt nhanh lọc chống rung hộp số sóng CSF-17-100 (đồng bộ hai chiều với chế độ ZVD / EI)")
+        self.shaper_mode_selector = ttk.Combobox(
+            shaper_row, textvariable=self.shaper_mode_var,
+            values=("Tắt", "ZVD (16.6 Hz)", "EI Bền vững (±28%)"), width=18, state="readonly",
+        )
+        self.shaper_mode_selector.pack(side="left")
+        self.shaper_mode_selector.bind("<<ComboboxSelected>>", self._limits_edited)
+        ToolTip(self.shaper_mode_selector, "Chọn bộ tạo dạng xung chống rung: Tắt, ZVD (16.6 Hz chuẩn) hoặc EI Bền vững (chịu lệch tần ±28% khi vươn/thu tay)")
+
+        blend_row = ttk.Frame(adv_right, style="Card.TFrame")
+        blend_row.pack(fill="x", pady=1)
+        ttk.Label(blend_row, text="Bo góc G2 (mm):").pack(side="left", padx=(0, 6))
+        self.corner_blend_selector = ttk.Combobox(
+            blend_row, textvariable=self.corner_blend_var,
+            values=("0.0 mm (Gốc)", "0.2 mm", "0.5 mm", "1.0 mm"), width=16, state="readonly",
+        )
+        self.corner_blend_selector.pack(side="left")
+        self.corner_blend_selector.bind("<<ComboboxSelected>>", self._limits_edited)
+        ToolTip(self.corner_blend_selector, "Dung sai bo góc liên tục độ cong G2 Bézier bậc 5 tại đỉnh gấp khúc (0.0 mm giữ nguyên đỉnh gốc; 0.2..1.0 mm lướt êm qua góc nhọn)")
+
+        comp_ff_row = ttk.Frame(adv_right, style="Card.TFrame")
+        comp_ff_row.pack(fill="x", pady=1)
+        ttk.Label(comp_ff_row, text="Bù đàn hồi:").pack(side="left", padx=(0, 6))
+        self.compliance_ff_selector = ttk.Combobox(
+            comp_ff_row, textvariable=self.compliance_ff_var,
+            values=("Tắt (0%)", "50%", "100% Chuẩn", "125%"), width=16, state="readonly",
+        )
+        self.compliance_ff_selector.pack(side="left")
+        self.compliance_ff_selector.bind("<<ComboboxSelected>>", self._limits_edited)
+        ToolTip(self.compliance_ff_selector, "Bù trước (feedforward) độ võng đàn hồi xoắn hộp số sóng 70:1 / 100:1 thuần vòng hở theo mô-men trọng trường CAD + quán tính (giữ 0 trôi xung)")
+
+        dh_prof_row = ttk.Frame(adv_right, style="Card.TFrame")
+        dh_prof_row.pack(fill="x", pady=1)
+        ttk.Label(dh_prof_row, text="Đầu bút d6:").pack(side="left", padx=(0, 6))
+        self.dh_profile_selector = ttk.Combobox(
+            dh_prof_row, textvariable=self.dh_profile_var,
+            values=("Chuẩn 136.0 mm", "Bút CAD 258.62 mm"), width=16, state="readonly",
+        )
+        self.dh_profile_selector.pack(side="left")
+        self.dh_profile_selector.bind("<<ComboboxSelected>>", self._on_dh_profile_selected)
+        ToolTip(self.dh_profile_selector, "Chọn chiều dài khâu cuối d6 theo hồ sơ DH thực tế (Chuẩn 136.0 mm hoặc Bút CAD SolidWorks 258.62 mm)")
+
+        self.chk_use_toppra = ttk.Checkbutton(
+            adv_right, text="Tối ưu mô-men TOPP-RA (45V)",
+            variable=self.use_toppra_var, command=self._limits_edited,
+        )
+        self.chk_use_toppra.pack(anchor="w", pady=1)
+        ToolTip(self.chk_use_toppra, "Bật quy hoạch thời gian tối ưu theo đường cong mô-men kéo NEMA23 @ 45V")
+
+        def _toggle_adv_motion():
+            nxt = not bool(self._adv_motion_open.get())
+            self._adv_motion_open.set(nxt)
+            self.btn_toggle_adv_motion.configure(
+                text=f"{'▾' if nxt else '▸'} Cấu hình nâng cao (PVT · Chống rung · Bù cơ khí)"
+            )
+            if nxt:
+                adv_body.pack(fill="x")
+            else:
+                adv_body.pack_forget()
+            for _upd in getattr(self, "_page_scroll_updaters", ()):
+                try:
+                    _upd()
+                except Exception:
+                    pass
+        self.btn_toggle_adv_motion.configure(command=_toggle_adv_motion)
 
         def feedback(parent):
             grid = ttk.Frame(parent, style="Card.TFrame"); grid.pack(fill="x")
-            grid.columnconfigure(0, weight=0, minsize=78)
+            grid.columnconfigure(0, weight=0, minsize=92)
             for col_i in range(1, 7):
                 grid.columnconfigure(col_i, weight=1, uniform="fb_col")
-            ttk.Label(grid, text="Khớp", font=("Segoe UI Semibold", 9), foreground="#334155").grid(row=0, column=0, sticky="w", padx=4, pady=1)
-            ttk.Label(grid, text="Encoder (°)", font=("Segoe UI Semibold", 9), foreground="#334155").grid(row=1, column=0, sticky="w", padx=4, pady=1)
-            ttk.Label(grid, text="STEP (°)", font=("Segoe UI Semibold", 9), foreground="#334155").grid(row=2, column=0, sticky="w", padx=4, pady=1)
+            ttk.Label(grid, text="Khớp", font=("Segoe UI", 9, "bold"), foreground="#475569").grid(row=0, column=0, sticky="w", padx=4, pady=2)
+            lbl_fb_enc = ttk.Label(grid, text="Encoder (°)", font=("Segoe UI", 9, "bold"), foreground="#475569")
+            lbl_fb_enc.grid(row=1, column=0, sticky="w", padx=4, pady=2)
+            ToolTip(lbl_fb_enc, "Góc phản hồi Encoder đuôi động cơ 57HSE: đĩa quang vật lý 1000 PPR (1000 xung/vòng trên mỗi kênh EA+/EB+) qua giải mã vuông pha STM32 TIM TI12 (x4) = 4000 counts/vòng trục motor (tỉ số 4000×r/360 counts/°)")
+            lbl_fb_step = ttk.Label(grid, text="STEP (°)", font=("Segoe UI", 9, "bold"), foreground="#475569")
+            lbl_fb_step.grid(row=2, column=0, sticky="w", padx=4, pady=2)
+            ToolTip(lbl_fb_step, "Góc lệnh phát ra chân STEP/DIR vào Driver HBS57 (quy đổi độc lập theo vi bước STEP gạt DIP SW1..SW4: mặc định 400×r/360 hoặc 4000×r/360 STEP/°)")
+            self._fb_enc_detail_texts = [
+                f"Trục K{idx + 1}: Đĩa quang 1000 PPR × 4 (STM32 TI12) = 4000 counts/vòng motor · chưa có dữ liệu STATUS"
+                for idx in range(6)
+            ]
+            self._fb_step_detail_texts = [
+                f"Trục K{idx + 1}: Xung lệnh STEP/PUL+ vào Driver HBS57 · chưa có dữ liệu STATUS"
+                for idx in range(6)
+            ]
             for i in range(6):
-                ttk.Label(grid, text=f"K{i+1}", font=("Segoe UI Semibold", 9), foreground="#0f172a").grid(row=0, column=i+1, sticky="ew", padx=4, pady=1)
-                ttk.Label(grid, textvariable=self.enc_scale[i], wraplength=140, foreground="#0f172a").grid(row=1, column=i+1, sticky="ew", padx=4, pady=1)
-                ttk.Label(grid, textvariable=self.steps[i], wraplength=140, foreground="#0f172a").grid(row=2, column=i+1, sticky="ew", padx=4, pady=1)
+                ttk.Label(grid, text=f"K{i+1}", font=("Segoe UI", 9, "bold"), foreground="#0f172a", anchor="center").grid(row=0, column=i+1, sticky="ew", padx=3, pady=2)
+                _cell_enc = tk.Label(
+                    grid, textvariable=self.enc_scale[i], font=("Segoe UI", 10, "bold"),
+                    bg="#f8fafc", fg="#0f172a", relief="flat", padx=4, pady=2, anchor="center",
+                )
+                _cell_enc.grid(row=1, column=i+1, sticky="ew", padx=2, pady=1)
+                ToolTip(_cell_enc, lambda idx=i: self._fb_enc_detail_texts[idx])
+                _cell_step = tk.Label(
+                    grid, textvariable=self.steps[i], font=("Segoe UI", 10, "bold"),
+                    bg="#f8fafc", fg="#0f172a", relief="flat", padx=4, pady=2, anchor="center",
+                )
+                _cell_step.grid(row=2, column=i+1, sticky="ew", padx=2, pady=1)
+                ToolTip(_cell_step, lambda idx=i: self._fb_step_detail_texts[idx])
         self._section(feedback_host, "Phản hồi 6 encoder", feedback)
+        def _pin_all_pages_top():
+            for _shell_cv in self.pages.values():
+                try:
+                    _shell_cv[1].yview_moveto(0.0)
+                except Exception:
+                    pass
+            for _upd in getattr(self, "_page_scroll_updaters", ()):
+                try:
+                    _upd(force_top=True)
+                except Exception:
+                    pass
+            self._scroll_log_to_bottom_idle()
+        try:
+            self.root.after_idle(_pin_all_pages_top)
+        except Exception:
+            pass
         self._scan(_init_scan=True)
         self._compact_connection = False
         self._configure_debounce_id = None
@@ -2893,15 +5959,129 @@ class App:
             self._note_src(f"Đã chọn cổng COM: {port}{info} · Sẵn sàng kết nối", "NGƯỜI DÙNG")
 
     def _on_baud_selected(self, event=None):
-        b_var = self.__dict__.get("baud_rate") or self.baud_rate
+        d = self.__dict__
+        b_var = d.get("baud_rate") or self.baud_rate
         baud = b_var.get().strip()
+        actual_b = int(d.get("_active_baud_rate") or 460800)
+        link_obj = d.get("link")
+        is_live = bool(link_obj is not None and link_obj.is_open and d.get("app_version") is not None)
         if baud:
-            msg = f"Đã chọn tốc độ baud: {baud} bps"
-            if baud != "460800":
-                msg += " (Lưu ý: Firmware mặc định STM32 dùng 460800 baud)"
-            self._note_src(msg, "NGƯỜI DÙNG")
+            if baud not in ("460800", "921600", "2000000"):
+                fallback_str = str(actual_b if actual_b in SUPPORTED_BAUDS else 460800)
+                b_var.set(fallback_str)
+                self._note_src(f"Firmware STM32 không hỗ trợ đổi baud động {baud} bps qua 0x27 (chỉ 460800 / 921600 / 2000000); giữ nguyên {fallback_str} bps", "COM")
+                return
+            self._note_src(f"Đã chọn tốc độ baud: {baud} bps", "NGƯỜI DÙNG")
+            target_b = int(baud)
+            if is_live and target_b != actual_b:
+                if d.get("running", False) or d.get("firmware_moving", False):
+                    b_var.set(str(actual_b))
+                    self._note_src(f"Không thể đổi baudrate khi robot đang chạy; giữ nguyên {actual_b} bps", "COM")
+                    return
+                self._baud_fallback_tried = set()
+                self._request_baud_switch(target_b, prev_baud=actual_b)
+            elif not is_live:
+                prev_ui_b = int(d.get("_active_baud_val") or actual_b)
+                self._active_baud_val = target_b
+                self._on_effective_baud_changed(prev_ui_b, target_b)
+
+    def _on_effective_baud_changed(self, old_baud, new_baud):
+        d = self.__dict__
+        try:
+            old_b = int(old_baud) if old_baud else 0
+            new_b = int(new_baud) if new_baud else 0
+        except (TypeError, ValueError):
+            return
+        if new_b > 0:
+            self._active_baud_val = new_b
+        use_pvt = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get())
+        if not use_pvt:
+            return
+        pv = d.get("pvt_dt_ms_var") or d.get("pvt_dt_var")
+        try:
+            raw_mode = pv.get() if pv is not None else d.get("_pvt_dt_mode_val", "Tự động (Auto)")
+        except Exception:
+            raw_mode = d.get("_pvt_dt_mode_val", "Tự động (Auto)")
+        if not self._is_pvt_dt_auto(raw_mode):
+            return
+        new_dt = self._resolve_auto_pvt_dt_s(baud=(new_b if new_b > 0 else None))
+        self._pvt_dt_s_val = new_dt
+        use_zvd = bool(d.get("use_zvd_var") is not None and d["use_zvd_var"].get())
+        exp_seg_dt = min(float(new_dt), 0.010) if use_zvd else float(new_dt)
+        pvt_segs = d.get("pvt_segments")
+        seg_dt_mismatch = False
+        if pvt_segs:
+            try:
+                cur_seg_dt = float(pvt_segs[0][0]) * 2.5e-6
+                seg_dt_mismatch = abs(cur_seg_dt - exp_seg_dt) > 1e-4
+            except Exception:
+                seg_dt_mismatch = True
+        if (old_b != new_b or seg_dt_mismatch) and not self._is_motion_active():
+            self.calc_time_click_state = 0
+            self._last_calc_motion_opts_sig = None
+            self._auto_timing_cache = None
+            if pvt_segs and seg_dt_mismatch:
+                self.pvt_segments = None
+                self._prepacked_pvt_payloads = None
+                self._prepacked_pvt_frames = None
+                self._prepacked_pvt_view = None
+                self._update_trajectory_badge("invalid")
+                self._set_traj_label_if_dirty(
+                    f"Đã đổi Baud → {new_b} bps (chu kỳ PVT Auto = {new_dt*1000.0:g} ms) · bấm 'Tính thời gian' để cập nhật"
+                )
+                self._note_src(
+                    f"Đổi tốc độ Baud sang {new_b} bps làm chu kỳ PVT Tự động chuyển thành {new_dt*1000.0:g} ms ({int(round(1.0/new_dt))} Hz); đã hủy lịch PVT cũ để tránh lệch băng thông.",
+                    "QUỸ ĐẠO",
+                )
+
+    def _request_baud_switch(self, target_baud, prev_baud=None):
+        d = self.__dict__
+        prev_val = int(prev_baud) if prev_baud else int(d.get("_active_baud_rate") or 460800)
+        try:
+            b_int = int(target_baud)
+        except (TypeError, ValueError):
+            if d.get("baud_rate") is not None:
+                self.baud_rate.set(str(prev_val))
+            return None
+        if b_int not in SUPPORTED_BAUDS:
+            if d.get("baud_rate") is not None:
+                self.baud_rate.set(str(prev_val))
+            self._note_src(f"Baudrate {b_int} bps không được STM32 hỗ trợ (chỉ 460800/921600/2000000); giữ nguyên {prev_val} bps", "COM")
+            return None
+        if d.get("running", False) or d.get("firmware_moving", False):
+            if d.get("baud_rate") is not None:
+                self.baud_rate.set(str(prev_val))
+            self._note_src(f"Không thể đổi baudrate khi robot đang chuyển động; giữ nguyên {prev_val} bps", "COM")
+            return None
+        link_obj = d.get("link")
+        if link_obj is not None and hasattr(link_obj, "can_port_set_baudrate"):
+            if not link_obj.can_port_set_baudrate(b_int, restore_baud=prev_val):
+                tried = d.get("_baud_fallback_tried")
+                if isinstance(tried, set):
+                    tried.add(b_int)
+                if d.get("baud_rate") is not None:
+                    self.baud_rate.set(str(prev_val))
+                self._note_src(f"Driver USB-UART trên PC từ chối {b_int} bps (VD: CP2102 max 921600); giữ nguyên {prev_val} bps trước khi gửi 0x27", "COM")
+                return None
+        try:
+            sb_fn = _rt_sym("set_baud_payload")
+            payload = sb_fn(b_int) if callable(sb_fn) else struct.pack("<I", b_int)
+        except (ValueError, struct.error):
+            if d.get("baud_rate") is not None:
+                self.baud_rate.set(str(prev_val))
+            return None
+        seq = self._send(SET_BAUD, payload)
+        if seq is not None:
+            self._pending_baud_req = (seq, b_int, prev_val)
+            self._note_src(f"Đã gửi yêu cầu đổi baudrate STM32 (0x27, seq {seq}) → {b_int} bps; chờ ACK...", "COM")
+        elif d.get("baud_rate") is not None:
+            self.baud_rate.set(str(prev_val))
+        return seq
 
     def _reset_default_spacing(self):
+        if self._is_motion_active():
+            self._note("Không thể đổi bước d khi robot đang chạy hoặc tạm dừng")
+            return
         t_entries = self.__dict__.get("timing_entries")
         if isinstance(t_entries, dict) and "Bước d1 mm" in t_entries:
             entry = t_entries["Bước d1 mm"]
@@ -2911,7 +6091,29 @@ class App:
             self._note("Đã đặt bước khoảng cách d = 2.0 mm · Bấm 'Kiểm tra quỹ đạo' để tính toán lại")
 
     def _reset_all_trajectory_defaults(self):
+        if self._is_motion_active():
+            self._note("Không thể khôi phục mặc định quỹ đạo khi robot đang chạy hoặc tạm dừng")
+            return
         d = self.__dict__
+        if d.get("use_pvt_var") is not None:
+            self.use_pvt_var.set(False)
+        if d.get("pvt_dt_ms_var") is not None:
+            self.pvt_dt_ms_var.set("Tự động (Auto)")
+        if d.get("shaper_mode_var") is not None:
+            self.shaper_mode_var.set("Tắt")
+        if d.get("use_zvd_var") is not None:
+            self.use_zvd_var.set(False)
+        if d.get("corner_blend_var") is not None:
+            self.corner_blend_var.set("0.0 mm (Gốc)")
+        if d.get("compliance_ff_var") is not None:
+            self.compliance_ff_var.set("Tắt (0%)")
+        if d.get("dh_profile_var") is not None:
+            self.set_dh_profile("standard_136")
+        if d.get("use_toppra_var") is not None:
+            self.use_toppra_var.set(False)
+        if d.get("brush_lag_var") is not None:
+            self.brush_lag_var.set("0.0")
+        self.set_motor_ppr("400")
         t_entries = d.get("timing_entries")
         if isinstance(t_entries, dict) and "Bước d1 mm" in t_entries:
             entry = t_entries["Bước d1 mm"]
@@ -2924,7 +6126,8 @@ class App:
             entry.delete(0, tk.END)
             entry.insert(0, "10")
         self._limits_edited()
-        self._note("Đã khôi phục bộ tham số chuẩn: d = 2.0 mm, V max = 50 vòng/s, A max = 10 vòng/s² cho 6 trục · Bấm 'Kiểm tra quỹ đạo' để tính toán")
+        self.calc_time_click_state = 0
+        self._note("Đã khôi phục bộ tham số chuẩn: 400 PPR, d = 2.0 mm, V max = 50 vòng/s, A max = 10 vòng/s², tắt PVT/ZVD/TOPP-RA, bù trễ = 0 mm · Bấm 'Kiểm tra quỹ đạo' để tính toán")
 
     def _clear_trajectory(self):
         d = self.__dict__
@@ -2948,6 +6151,15 @@ class App:
         self.segments = None
         self._prepacked_move_payloads = None
         self._prepacked_move_view = None
+        self.pvt_segments = None
+        self._prepacked_pvt_payloads = None
+        self._prepacked_pvt_frames = None
+        self._prepacked_pvt_view = None
+        self._prepacked_pvt_batch_map = None
+        self._prepacked_pvt_batch_counts = None
+        self._motion_mode_info = None
+        self._last_pre_zvd_points = None
+        self._base_pre_zvd_points_7col = None
         self._last_trajectory_info = None
         self.plan_limits = None
         self.plan_phase_durations = None
@@ -2962,6 +6174,7 @@ class App:
         self.excel_spacing = None
         self._last_valid_trajectory_digest = None
         self._auto_timing_cache = None
+        self._last_calc_motion_opts_sig = None
         self.calc_time_click_state = 0
         mt_frame = d.get("manual_time_frame")
         if mt_frame is not None:
@@ -2971,6 +6184,7 @@ class App:
                 pass
         if "d2_info_text" in d:
             self._set_var_if_dirty("d2_info_text", "D2: Chưa nạp file gốc")
+        self._apply_workspace_clearance_ui(None)
         self._set_traj_label_if_dirty("Chưa có quỹ đạo")
         cmd_trail = d.get("commanded_trail")
         if cmd_trail is not None:
@@ -3138,10 +6352,48 @@ class App:
         if d.get("raw_d2") is None and not ex_path:
             self._note("Nhắc nhở: Cần nạp file quỹ đạo D2 trước khi tính thời gian", source="QUỸ ĐẠO")
             return
-        if d.get("calc_time_click_state", 0) == 0:
+        try:
+            _cur_opts_sig = (
+                self._get_motion_options(),
+                self._get_shaper_mode(),
+                round(self._get_corner_blend_mm(), 6),
+                round(self._get_pvt_dt_s(), 6),
+                round(self._get_compliance_ff_scale(), 4),
+                self._get_dh_profile_key(),
+            )
+        except Exception:
+            _cur_opts_sig = None
+        if d.get("_last_calc_motion_opts_sig") is not None and _cur_opts_sig != d.get("_last_calc_motion_opts_sig"):
+            self.calc_time_click_state = 0
+        elif d.get("plan_limits") is not None:
+            try:
+                _cur_ppr_chk, _cur_pvt_chk, _, _, _ = self._get_motion_options()
+                _r_chk, _a_chk, _ = self._trajectory_limits()
+                if not bool(_cur_pvt_chk):
+                    _r_chk = tuple(min(float(x), 50000.0) for x in _r_chk)
+                    _a_chk = tuple(min(float(x), 20000.0) for x in _a_chk)
+                _cur_plan_lim = _r_chk + _a_chk
+                _prev_cache = d.get("_auto_timing_cache")
+                _prev_lim = _prev_cache.get("limits") if isinstance(_prev_cache, dict) else d.get("plan_limits")
+                if _prev_lim is not None and _cur_plan_lim != _prev_lim:
+                    self.calc_time_click_state = 0
+                elif isinstance(_prev_cache, dict):
+                    _t_ent_chk = d.get("timing_entries")
+                    if isinstance(_t_ent_chk, dict) and "Bước d1 mm" in _t_ent_chk:
+                        _sp_s = _t_ent_chk["Bước d1 mm"].get().strip()
+                        if _sp_s and abs(float(_sp_s) - float(_prev_cache.get("spacing", 2.0))) > 1e-9:
+                            self.calc_time_click_state = 0
+            except Exception:
+                pass
+        if self.__dict__.get("calc_time_click_state", 0) == 0 or (not d.get("segments") and not d.get("pvt_segments")):
             if d.get("running", False) or d.get("validation_busy", False) or d.get("queue_estimate", 0) or d.get("firmware_moving", False):
                 self._note("Chờ robot dừng và hoàn tất tính toán trước khi lập lại thời gian", source="QUỸ ĐẠO")
                 return
+            replan_id_ct = d.get("limit_replan_id")
+            if replan_id_ct is not None:
+                self._cancel_tracked_after(replan_id_ct)
+                self.limit_replan_id = None
+            self.load_generation = d.get("load_generation", 0) + 1
             missing = []
             spacing = 2.0
             t_entries = d.get("timing_entries")
@@ -3220,7 +6472,16 @@ class App:
                     pass
             self._note("Nhấn nút 'Tính thời gian' (Lần 1 - Tự động tính thời gian min từ D2 trong RAM)", source="QUỸ ĐẠO")
             try:
+                ppr, use_pvt, use_zvd, use_toppra, lag_mm = self._get_motion_options()
+                shaper_mode = self._get_shaper_mode()
+                corner_blend_mm = self._get_corner_blend_mm()
+                comp_ff_scale = self._get_compliance_ff_scale()
+                dh_prof_key = self._get_dh_profile_key()
+                allow_above = bool(use_pvt)
                 rates, accelerations, limits_sig = self._trajectory_limits()
+                plan_rates = rates if allow_above else tuple(min(float(r), 50000.0) for r in rates)
+                plan_accels = accelerations if allow_above else tuple(min(float(a), 20000.0) for a in accelerations)
+                plan_limits_sig = plan_rates + plan_accels
                 scales = tuple(self._scales(d.get("step_entry") or self.step_entry))
                 raw_d2_ram = d.get("raw_d2")
                 if (ex_path and ex_path.lower().endswith(".csv")) or (
@@ -3231,62 +6492,170 @@ class App:
                     raw_d2_ram = self._parse_and_validate_excel_d2(ex_path)
                     self.raw_d2 = raw_d2_ram
                 raw_d2_norm = self._normalize_raw_d2_in_ram(raw_d2_ram)
-                digest = self._compute_trajectory_digest(ex_path, raw_d2_norm, spacing, rates, accelerations, scales)
+                digest = self._compute_trajectory_digest(ex_path, raw_d2_norm, spacing, plan_rates, plan_accels, scales)
                 cache = d.get("_auto_timing_cache")
-                cache_key = (digest, limits_sig, scales, round(float(spacing), 9))
+                pvt_dt_s = self._get_pvt_dt_s(raw_data=raw_d2_norm, spacing_mm=spacing) if use_pvt else None
+                opts_sig = (
+                    int(ppr), bool(use_pvt), bool(use_zvd), str(shaper_mode),
+                    bool(use_toppra), round(float(lag_mm), 6), round(float(corner_blend_mm), 6),
+                    round(float(pvt_dt_s or 0.0), 6), round(float(comp_ff_scale), 4), str(dh_prof_key),
+                )
+                cache_key = (digest, plan_limits_sig, scales, round(float(spacing), 9), opts_sig)
                 if (
                     isinstance(cache, dict)
                     and cache.get("key") == cache_key
-                    and cache.get("points")
-                    and cache.get("segments")
-                    and cache.get("durations")
+                    and cache.get("points") is not None
+                    and len(cache["points"]) > 0
+                    and (
+                        (cache.get("segments") is not None and len(cache["segments"]) > 0)
+                        or (cache.get("pvt_segments") is not None and len(cache["pvt_segments"]) > 0)
+                    )
+                    and cache.get("durations") is not None
+                    and len(cache["durations"]) == 3
                 ):
                     pts = cache["points"]
-                    wire = cache["segments"]
+                    wire = cache.get("segments")
+                    pvt_segs = cache.get("pvt_segments")
+                    pvt_pl = cache.get("prepacked_pvt")
+                    pvt_frames = cache.get("prepacked_pvt_frames")
                     durations = cache["durations"]
                     info = dict(cache.get("info") or {})
                     prepacked = cache.get("prepacked")
+                    pre_zvd = cache.get("pre_zvd_points")
+                    pre_zvd_7 = cache.get("pre_zvd_points_7col")
+                    if pre_zvd_7 is None:
+                        pre_zvd_7 = self._extract_pre_zvd_7col_from_info(info, pts)
                 else:
                     info = {}
-                    pts = _rt_sym("excel_cycle")(
-                        ex_path or "chu_x.xlsx", spacing, steps_per_degree=scales,
-                        info=info, max_rate=rates, max_accel=accelerations, raw_data=raw_d2_norm
+                    pts = self._call_excel_cycle_with_options(
+                        ex_path or "chu_x.xlsx", spacing, scales, info, plan_rates, plan_accels, raw_d2_norm,
+                        ppr=ppr, use_pvt=use_pvt, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                        allow_above_hardware=allow_above, dt_s=pvt_dt_s,
+                        shaper_mode=shaper_mode, corner_blend_mm=corner_blend_mm,
+                        compliance_ff_scale=comp_ff_scale,
                     )
                     durations = tuple(info["optimized_durations"])
-                    wire = self._wire_segments(pts, scales, rates, accelerations)
-                    if not wire:
+                    info_segs = info.get("segments") if isinstance(info, dict) else None
+                    if info_segs and allow_above:
+                        wire = list(info_segs)
+                    elif info_segs and not allow_above:
+                        wire = list(info_segs)
+                    else:
+                        try:
+                            wire = self._wire_segments(pts, scales, plan_rates, plan_accels, allow_above_hardware=allow_above)
+                        except Exception:
+                            if not use_pvt:
+                                raise
+                            wire = None
+                    if not wire and not use_pvt:
                         raise ValueError("Lịch MOVE rỗng")
-                    prepacked = self._prepack_move_payloads(wire)
+                    prepacked = self._prepack_move_payloads(wire) if wire else None
+                    pvt_segs = None
+                    pvt_pl = None
+                    pvt_frames = None
+                    if use_pvt:
+                        to_pvt_fn = _rt_sym("to_pvt_segments")
+                        if callable(to_pvt_fn):
+                            pvt_segs = self._call_to_pvt_segments(to_pvt_fn, pts, scales, plan_rates)
+                            pvt_pl = self._prepack_pvt_payloads(pvt_segs)
+                            pvt_frames = self._prepacked_pvt_frames
+                        else:
+                            self._note_src("trajectory.to_pvt_segments chưa khả dụng — chỉ tạo lịch MOVE (0x04)", "QUỸ ĐẠO")
+                    if not wire and not pvt_segs:
+                        raise ValueError("Lịch MOVE/PVT rỗng")
+                    pre_zvd = self._extract_pre_zvd_from_info(info)
+                    pre_zvd_7 = self._extract_pre_zvd_7col_from_info(info, pts)
+                    self._last_zvd_params = (
+                        float(info.get("zvd_f_hz", 16.60)) if isinstance(info, dict) else 16.60,
+                        float(info.get("zvd_zeta", 0.035)) if isinstance(info, dict) else 0.035,
+                    )
                     self._auto_timing_cache = {
                         "key": cache_key,
                         "digest": digest,
-                        "limits": limits_sig,
+                        "limits": plan_limits_sig,
                         "scales": scales,
                         "spacing": float(spacing),
                         "points": pts,
                         "segments": wire,
+                        "pvt_segments": pvt_segs,
                         "durations": durations,
                         "info": dict(info),
+                        "pre_zvd_points": pre_zvd,
+                        "pre_zvd_points_7col": pre_zvd_7,
+                        "zvd_f_hz": self._last_zvd_params[0],
+                        "zvd_zeta": self._last_zvd_params[1],
+                        "shaper_mode": shaper_mode,
+                        "corner_blend_mm": float(corner_blend_mm),
                         "prepacked": prepacked,
+                        "prepacked_pvt": pvt_pl,
+                        "prepacked_pvt_frames": pvt_frames,
                     }
-                total_us = 0
-                for dt_us, _ in wire:
-                    total_us += dt_us
-                total_t = total_us * 1e-6
-                if abs(total_t - pts[-1][0]) > 1e-6:
-                    raise ValueError("Thời gian điểm tính không khớp lịch MOVE")
+                if wire:
+                    total_us = 0
+                    for dt_us, _ in wire:
+                        total_us += dt_us
+                    total_t = total_us * 1e-6
+                else:
+                    total_t = float(pts[-1][0])
+                if abs(total_t - pts[-1][0]) > 1e-5:
+                    raise ValueError("Thời gian điểm tính không khớp lịch MOVE/PVT")
                 self.points, self.segments = pts, wire
-                self._prepack_move_payloads(wire)
+                if prepacked is not None:
+                    self._prepacked_move_payloads = prepacked
+                    self._prepacked_move_view = memoryview(prepacked)
+                else:
+                    self._prepack_move_payloads(wire)
+                if pvt_segs:
+                    self.pvt_segments = pvt_segs
+                    if pvt_pl is not None:
+                        self._prepacked_pvt_payloads = pvt_pl
+                        self._prepacked_pvt_frames = pvt_frames
+                        self._prepacked_pvt_view = memoryview(pvt_pl)
+                        self._prepacked_pvt_batch_map = Link._pack_pvt_batch_map(pvt_segs, velocities_prescaled=False)
+                        self._prepacked_pvt_batch_counts = tuple(v[2] for _, v in sorted(self._prepacked_pvt_batch_map.items()))
+                    else:
+                        self._prepack_pvt_payloads(pvt_segs)
+                else:
+                    self.pvt_segments = None
+                    self._prepacked_pvt_payloads = None
+                    self._prepacked_pvt_frames = None
+                    self._prepacked_pvt_view = None
+                self._ensure_workspace_clearance_in_info(info, pts)
                 self._last_trajectory_info = info
+                self._last_pre_zvd_points = pre_zvd if pre_zvd is not None else self._extract_pre_zvd_from_info(info)
+                self._base_pre_zvd_points_7col = pre_zvd_7
+                mode_info = self._build_motion_mode_info(
+                    ppr=ppr, use_pvt=bool(use_pvt and pvt_segs), use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                    dt_s=(pvt_dt_s if (use_pvt and pvt_segs) else None),
+                    pvt_segments=(pvt_segs if (use_pvt and pvt_segs) else None),
+                    shaper_mode=shaper_mode, corner_blend_mm=corner_blend_mm,
+                )
+                self._motion_mode_info = mode_info
+                self._sync_motion_mode_to_views(mode_info)
                 self.plan = pts
                 self.plan_limits = limits_sig
+                self._last_calc_motion_opts_sig = (
+                    (ppr, use_pvt, use_zvd, use_toppra, lag_mm),
+                    shaper_mode,
+                    round(float(corner_blend_mm), 6),
+                    round(float(pvt_dt_s or self._get_pvt_dt_s(raw_data=raw_d2_norm, spacing_mm=spacing)), 6),
+                    round(float(comp_ff_scale), 4),
+                    str(dh_prof_key),
+                )
                 self.plan_phase_durations = durations
                 self.manual_time_applied = None
                 self.plan_times = self._extract_time_tuple_fast(pts)
                 self.simulation_signature = None
                 self._update_trajectory_badge("valid")
                 self._update_phase_bar(durations, total_t)
-                self._set_traj_label_if_dirty(f"Lịch MOVE đã kiểm tra · T = {total_t:.5f} s")
+                mode_lbl = "PVT Q17.46 (0x26)" if pvt_segs else "MOVE (0x04)"
+                n_active_segs = len(pvt_segs) if pvt_segs else len(wire or ())
+                mode_summary = self._format_motion_mode_summary(mode_info)
+                wc_suffix = self._apply_workspace_clearance_ui(info)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                is_ik_cache_hit = bool(isinstance(info, dict) and info.get("ik_cache_hit"))
+                ik_lbl_suffix = f" · {elapsed_ms:.1f} ms (Cache IK)" if is_ik_cache_hit else ""
+                self._set_traj_label_if_dirty(f"Lịch {mode_lbl} · {n_active_segs} đoạn · T = {total_t:.5f} s{ik_lbl_suffix}{wc_suffix}")
                 for _e_attr, _d_val in (("entry_t_d1", durations[0]), ("entry_t_d2", durations[1]), ("entry_t_d3", durations[2])):
                     _ent = d.get(_e_attr)
                     if _ent is not None:
@@ -3294,22 +6663,32 @@ class App:
                         if _ent.get() != _fmt_d:
                             _ent.delete(0, tk.END)
                             _ent.insert(0, _fmt_d)
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 diag_txt = self._format_trajectory_quality_diagnostics(pts, wire, info=info, durations=durations)
                 orient_txt = self._format_d2_orientation_summary(raw_d2_norm)[1]
+                timing_ram_txt = (
+                    f"{elapsed_ms:.2f} ms từ RAM · (Cache IK) (IK Cache · {elapsed_ms:.1f} ms)"
+                    if is_ik_cache_hit
+                    else f"{elapsed_ms:.2f} ms từ RAM"
+                )
                 self._note(
-                    f"Tính thời gian tự động THÀNH CÔNG ({orient_txt}): Tổng T={total_t:.5f}s | "
-                    f"t_d1={durations[0]:.5f}s, t_d2={durations[1]:.5f}s, t_d3={durations[2]:.5f}s ({elapsed_ms:.2f} ms từ RAM) | {diag_txt}",
+                    f"Tính thời gian tự động THÀNH CÔNG ({orient_txt} | {mode_summary} | {n_active_segs} đoạn | 0 drift): Tổng T={total_t:.5f}s | "
+                    f"t_d1={durations[0]:.5f}s, t_d2={durations[1]:.5f}s, t_d3={durations[2]:.5f}s ({timing_ram_txt}) | {diag_txt}",
                     source="QUỸ ĐẠO",
                 )
                 self.calc_time_click_state = 1
             except Exception as exc:
                 self.segments = None
+                self.pvt_segments = None
                 self._prepacked_move_payloads = None
                 self._prepacked_move_view = None
+                self._prepacked_pvt_payloads = None
+                self._prepacked_pvt_frames = None
+                self._prepacked_pvt_view = None
                 self.plan_limits = None
+                self._last_calc_motion_opts_sig = None
                 self.manual_time_applied = None
                 self._update_trajectory_badge("invalid")
+                self._apply_workspace_clearance_ui(None)
                 self._set_traj_label_if_dirty("Không có lịch MOVE hợp lệ")
                 self._note(f"Lỗi tính thời gian tự động: {exc}; lịch MOVE trước đó đã hủy.", source="QUỸ ĐẠO")
         else:
@@ -3331,6 +6710,11 @@ class App:
         if d.get("running", False) or d.get("validation_busy", False):
             self._note_src("Đang chạy hoặc tính quỹ đạo; hãy chờ trước khi nhập thời gian", "QUỸ ĐẠO")
             return
+        replan_id_mt = d.get("limit_replan_id")
+        if replan_id_mt is not None:
+            self._cancel_tracked_after(replan_id_mt)
+            self.limit_replan_id = None
+        self.load_generation = d.get("load_generation", 0) + 1
         try:
             parsed_times = []
             invalid_msgs = []
@@ -3358,8 +6742,15 @@ class App:
             if invalid_msgs:
                 raise ValueError("; ".join(invalid_msgs))
             times = tuple(parsed_times)
+            ppr, use_pvt, use_zvd, use_toppra, lag_mm = self._get_motion_options()
+            shaper_mode = self._get_shaper_mode()
+            corner_blend_mm = self._get_corner_blend_mm()
+            allow_above = bool(use_pvt)
             scales = tuple(self._scales(d.get("step_entry") or self.step_entry))
-            rates, accelerations, signature = self._trajectory_limits()
+            rates, accelerations, raw_signature = self._trajectory_limits()
+            plan_rates = rates if allow_above else tuple(min(float(r), 50000.0) for r in rates)
+            plan_accels = accelerations if allow_above else tuple(min(float(a), 20000.0) for a in accelerations)
+            signature = plan_rates + plan_accels
             spacing = 2.0
             t_entries = d.get("timing_entries")
             if isinstance(t_entries, dict) and "Bước d1 mm" in t_entries:
@@ -3368,32 +6759,106 @@ class App:
                 if not math.isfinite(spacing) or spacing <= 0:
                     raise ValueError(f"Bước khoảng cách d phải là số dương hữu hạn (nhận {raw_sp!r})")
             raw_d2_ram = d.get("raw_d2")
-            raw_d2_norm = self._normalize_raw_d2_in_ram(raw_d2_ram) if raw_d2_ram is not None else None
             ex_path = d.get("excel_path")
+            if raw_d2_ram is None and ex_path and os.path.isfile(ex_path) and not ex_path.lower().endswith(".csv"):
+                raw_d2_ram = self._parse_and_validate_excel_d2(ex_path)
+                self.raw_d2 = raw_d2_ram
+            raw_d2_norm = self._normalize_raw_d2_in_ram(raw_d2_ram) if raw_d2_ram is not None else None
             cur_pts = d.get("points")
             cur_durations = d.get("plan_phase_durations")
             cur_limits = d.get("plan_limits")
-            digest = self._compute_trajectory_digest(ex_path, raw_d2_norm, spacing, rates, accelerations, scales)
+            digest = self._compute_trajectory_digest(ex_path, raw_d2_norm, spacing, plan_rates, plan_accels, scales)
             cache = d.get("_auto_timing_cache")
-            cache_key = (digest, signature, scales, round(float(spacing), 9))
-            if isinstance(cache, dict) and cache.get("key") == cache_key and cache.get("points") and cache.get("durations"):
+            pvt_dt_s = self._get_pvt_dt_s(raw_data=raw_d2_norm, spacing_mm=spacing) if use_pvt else None
+            comp_ff_m = self._get_compliance_ff_scale()
+            dh_prof_m = self._get_dh_profile_key()
+            opts_sig = (
+                int(ppr), bool(use_pvt), bool(use_zvd), str(shaper_mode),
+                bool(use_toppra), round(float(lag_mm), 6), round(float(corner_blend_mm), 6),
+                round(float(pvt_dt_s or 0.0), 6), round(float(comp_ff_m), 4), str(dh_prof_m),
+            )
+            expected_calc_sig = (
+                (ppr, use_pvt, use_zvd, use_toppra, lag_mm),
+                shaper_mode,
+                round(float(corner_blend_mm), 6),
+                round(float(pvt_dt_s or self._get_pvt_dt_s(raw_data=raw_d2_norm, spacing_mm=spacing)), 6),
+                round(float(comp_ff_m), 4),
+                str(dh_prof_m),
+            )
+            cache_key = (digest, signature, scales, round(float(spacing), 9), opts_sig)
+            def _pts_dt_matches(cand_pts):
+                if not use_pvt or cand_pts is None or len(cand_pts) < 2:
+                    return True
+                try:
+                    exp_dt = min(float(pvt_dt_s), 0.010) if use_zvd else float(pvt_dt_s)
+                    return abs((float(cand_pts[1][0]) - float(cand_pts[0][0])) - exp_dt) <= 1e-4
+                except Exception:
+                    return True
+            last_zvd_p = d.get("_last_zvd_params") or (16.60, 0.035)
+            zvd_f_hz = float(last_zvd_p[0])
+            zvd_zeta = float(last_zvd_p[1])
+            pre_zvd = d.get("_last_pre_zvd_points")
+            pre_zvd_7 = d.get("_base_pre_zvd_points_7col")
+            cache_pz7 = None
+            if isinstance(cache, dict):
+                cache_pz7 = cache.get("pre_zvd_points_7col")
+                if cache_pz7 is None:
+                    cache_pz7 = self._extract_pre_zvd_7col_from_info(cache.get("info"), cache.get("points"))
+            if (
+                isinstance(cache, dict)
+                and cache.get("key") == cache_key
+                and cache.get("points") is not None
+                and len(cache["points"]) > 0
+                and cache.get("durations") is not None
+                and len(cache["durations"]) == 3
+                and _pts_dt_matches(cache.get("points"))
+                and (not use_zvd or cache_pz7 is not None)
+            ):
                 base_points = cache["points"]
                 base_durations = cache["durations"]
-                if not cache.get("segments"):
-                    cache["segments"] = self._wire_segments(base_points, scales, rates, accelerations)
+                pre_zvd_7 = cache_pz7
+                if cache.get("pre_zvd_points") is not None:
+                    pre_zvd = cache["pre_zvd_points"]
+                elif isinstance(cache.get("info"), dict):
+                    res_pz = self._extract_pre_zvd_from_info(cache.get("info"))
+                    if res_pz is not None:
+                        pre_zvd = res_pz
+                zvd_f_hz = float(cache.get("zvd_f_hz", zvd_f_hz))
+                zvd_zeta = float(cache.get("zvd_zeta", zvd_zeta))
+                if cache.get("segments") is None or len(cache["segments"]) == 0:
+                    try:
+                        cache["segments"] = self._wire_segments(base_points, scales, plan_rates, plan_accels, allow_above_hardware=allow_above)
+                    except Exception:
+                        pass
             elif (
                 cur_pts is not None
-                and cur_durations
+                and len(cur_pts) > 0
+                and cur_durations is not None
                 and len(cur_durations) == 3
-                and signature == cur_limits
+                and cur_limits in (signature, raw_signature)
+                and _pts_dt_matches(cur_pts)
+                and (
+                    not use_zvd
+                    or (pre_zvd_7 is not None and len(pre_zvd_7) == len(cur_pts))
+                )
+                and (
+                    d.get("_last_calc_motion_opts_sig") == expected_calc_sig
+                    or (
+                        d.get("_last_calc_motion_opts_sig") is None
+                        and raw_d2_norm is None
+                        and not ex_path
+                        and shaper_mode == "OFF"
+                        and abs(float(corner_blend_mm)) <= 1e-9
+                    )
+                )
             ):
                 base_points = cur_pts
                 base_durations = tuple(cur_durations)
                 cur_segs = d.get("segments")
                 base_wire = (
                     cur_segs
-                    if (cur_segs and d.get("manual_time_applied") is None)
-                    else self._wire_segments(base_points, scales, rates, accelerations)
+                    if (cur_segs is not None and len(cur_segs) > 0 and d.get("manual_time_applied") is None)
+                    else self._wire_segments(base_points, scales, plan_rates, plan_accels, allow_above_hardware=allow_above)
                 )
                 self._auto_timing_cache = {
                     "key": cache_key,
@@ -3404,15 +6869,31 @@ class App:
                     "points": base_points,
                     "segments": base_wire,
                     "durations": base_durations,
+                    "pre_zvd_points": pre_zvd,
+                    "pre_zvd_points_7col": pre_zvd_7,
+                    "zvd_f_hz": zvd_f_hz,
+                    "zvd_zeta": zvd_zeta,
+                    "shaper_mode": shaper_mode,
+                    "corner_blend_mm": float(corner_blend_mm),
                 }
             elif raw_d2_norm is not None and not (isinstance(raw_d2_norm, dict) and "csv_points" in raw_d2_norm):
                 info = {}
-                base_points = _rt_sym("excel_cycle")(
-                    ex_path or "chu_x.xlsx", spacing, steps_per_degree=scales,
-                    info=info, max_rate=rates, max_accel=accelerations, raw_data=raw_d2_norm
+                base_points = self._call_excel_cycle_with_options(
+                    ex_path or "chu_x.xlsx", spacing, scales, info, plan_rates, plan_accels, raw_d2_norm,
+                    ppr=ppr, use_pvt=use_pvt, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                    allow_above_hardware=allow_above, dt_s=pvt_dt_s,
+                    shaper_mode=shaper_mode, corner_blend_mm=corner_blend_mm,
                 )
                 base_durations = tuple(info["optimized_durations"])
-                base_wire = self._wire_segments(base_points, scales, rates, accelerations)
+                info_segs = info.get("segments") if isinstance(info, dict) else None
+                base_wire = list(info_segs) if info_segs else self._wire_segments(base_points, scales, plan_rates, plan_accels, allow_above_hardware=allow_above)
+                self._last_trajectory_info = info
+                pre_zvd = self._extract_pre_zvd_from_info(info)
+                pre_zvd_7 = self._extract_pre_zvd_7col_from_info(info, base_points)
+                self._base_pre_zvd_points_7col = pre_zvd_7
+                zvd_f_hz = float(info.get("zvd_f_hz", 16.60)) if isinstance(info, dict) else 16.60
+                zvd_zeta = float(info.get("zvd_zeta", 0.035)) if isinstance(info, dict) else 0.035
+                self._last_zvd_params = (zvd_f_hz, zvd_zeta)
                 self._auto_timing_cache = {
                     "key": cache_key,
                     "digest": digest,
@@ -3422,15 +6903,50 @@ class App:
                     "points": base_points,
                     "segments": base_wire,
                     "durations": base_durations,
+                    "info": dict(info),
+                    "pre_zvd_points": pre_zvd,
+                    "pre_zvd_points_7col": pre_zvd_7,
+                    "zvd_f_hz": zvd_f_hz,
+                    "zvd_zeta": zvd_zeta,
+                    "shaper_mode": shaper_mode,
+                    "corner_blend_mm": float(corner_blend_mm),
                 }
-            elif signature != cur_limits and cur_pts is not None:
+            elif cur_limits not in (signature, raw_signature) and cur_pts is not None:
                 raise ValueError("Giới hạn motor đã đổi; cần kiểm tra lại quỹ đạo")
             else:
                 raise ValueError("Cần kiểm tra quỹ đạo ba đoạn trước khi nhập thời gian")
 
-            points, segments, _ = _rt_sym("retime_phases")(
-                base_points, base_durations, times, scales, rates, accelerations
+            retime_info = {}
+            points, segments, _ = self._call_with_supported_kwargs(
+                _rt_sym("retime_phases"),
+                base_points, base_durations, times, scales, plan_rates, plan_accels,
+                allow_above_hardware=allow_above,
+                dt_s=(pvt_dt_s if use_pvt else None),
+                pulses_per_rev=float(ppr),
+                pre_zvd_points=(pre_zvd_7 if use_zvd else None),
+                enable_zvd=bool(use_zvd),
+                shaper_mode=shaper_mode,
+                zvd_f_hz=float(zvd_f_hz),
+                zvd_zeta=float(zvd_zeta),
+                info=retime_info,
             )
+            retimed_pre_zvd = self._extract_pre_zvd_from_info(retime_info)
+            if isinstance(d.get("_last_trajectory_info"), dict):
+                d["_last_trajectory_info"]["shaper_mode"] = shaper_mode
+                d["_last_trajectory_info"]["corner_blend_mm"] = float(corner_blend_mm)
+                if "min_manipulability" in retime_info:
+                    d["_last_trajectory_info"]["min_manipulability"] = retime_info["min_manipulability"]
+                self._ensure_workspace_clearance_in_info(d["_last_trajectory_info"], points, force_recompute=True)
+            else:
+                mt_info = dict(retime_info) if isinstance(retime_info, dict) else {}
+                mt_info["shaper_mode"] = shaper_mode
+                mt_info["corner_blend_mm"] = float(corner_blend_mm)
+                self._ensure_workspace_clearance_in_info(mt_info, points, force_recompute=True)
+                self._last_trajectory_info = mt_info
+            if use_zvd:
+                self._last_pre_zvd_points = retimed_pre_zvd
+            else:
+                self._last_pre_zvd_points = None
             if not segments:
                 raise ValueError("Lịch MOVE không khớp dữ liệu kiểm tra")
             wire = segments
@@ -3440,12 +6956,38 @@ class App:
             total_t = total_us * 1e-6
             self.points, self.segments = points, wire
             self._prepack_move_payloads(wire)
+            pvt_segs = None
+            if use_pvt:
+                to_pvt_fn = _rt_sym("to_pvt_segments")
+                if callable(to_pvt_fn):
+                    pvt_segs = self._call_to_pvt_segments(to_pvt_fn, points, scales, plan_rates)
+                    self._prepack_pvt_payloads(pvt_segs)
+                    self.pvt_segments = pvt_segs
+                else:
+                    self.pvt_segments = None
+                    self._prepacked_pvt_payloads = None
+                    self._prepacked_pvt_frames = None
+                    self._prepacked_pvt_view = None
+                    self._note_src("trajectory.to_pvt_segments chưa khả dụng — chỉ tạo lịch MOVE (0x04)", "QUỸ ĐẠO")
+            else:
+                self.pvt_segments = None
+                self._prepacked_pvt_payloads = None
+                self._prepacked_pvt_frames = None
+                self._prepacked_pvt_view = None
+            self._motion_mode_info = mode_info = self._build_motion_mode_info(
+                ppr=ppr, use_pvt=bool(use_pvt and pvt_segs), use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                dt_s=(pvt_dt_s if (use_pvt and pvt_segs) else None),
+                pvt_segments=(pvt_segs if (use_pvt and pvt_segs) else None),
+                shaper_mode=shaper_mode, corner_blend_mm=corner_blend_mm,
+            )
+            self._sync_motion_mode_to_views(mode_info)
             self._paused_segments = None
             self._paused_stream_index = None
             self._paused_remaining = None
             self.paused = False
             self.plan = points
             self.plan_limits = signature
+            self._last_calc_motion_opts_sig = expected_calc_sig
             self.plan_phase_durations = times
             self.manual_time_applied = times
             self._last_valid_trajectory_digest = None
@@ -3453,22 +6995,31 @@ class App:
             self.simulation_signature = None
             self._update_trajectory_badge("valid")
             self._update_phase_bar(times, total_t)
-            self._set_traj_label_if_dirty(f"Lịch MOVE thủ công · T = {total_t:.5f} s")
+            mode_lbl = "PVT Q17.46 (0x26)" if pvt_segs else "MOVE (0x04)"
+            n_active_segs = len(pvt_segs) if pvt_segs else len(wire)
+            mode_summary = self._format_motion_mode_summary(mode_info)
+            wc_suffix_mt = self._apply_workspace_clearance_ui(d.get("_last_trajectory_info"))
+            self._set_traj_label_if_dirty(f"Lịch {mode_lbl} thủ công · {n_active_segs} đoạn · T = {total_t:.5f} s{wc_suffix_mt}")
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             diag_txt = self._format_trajectory_quality_diagnostics(
                 points, wire, info=d.get("_last_trajectory_info"), durations=times
             )
             self._note_src(
-                f"Thời gian thủ công ĐẠT HỢP LỆ: lịch MOVE d1={times[0]:g}s, d2={times[1]:g}s, d3={times[2]:g}s | "
-                f"Tổng {total_t:g}s, {len(wire)} đoạn ({elapsed_ms:.2f} ms từ RAM) | {diag_txt}.",
+                f"Thời gian thủ công ĐẠT HỢP LỆ ({mode_summary} | 0 drift): lịch {mode_lbl} d1={times[0]:g}s, d2={times[1]:g}s, d3={times[2]:g}s | "
+                f"Tổng {total_t:g}s, {n_active_segs} đoạn ({elapsed_ms:.2f} ms từ RAM) | {diag_txt}.",
                 "QUỸ ĐẠO",
             )
         except (ValueError, TypeError, OverflowError) as exc:
             self.segments = None
+            self.pvt_segments = None
             self._prepacked_move_payloads = None
             self._prepacked_move_view = None
+            self._prepacked_pvt_payloads = None
+            self._prepacked_pvt_frames = None
+            self._prepacked_pvt_view = None
             self.manual_time_applied = None
             self._update_trajectory_badge("invalid")
+            self._apply_workspace_clearance_ui(None)
             self._set_traj_label_if_dirty("Thời gian thủ công không hợp lệ · Đã hủy lịch MOVE")
             exc_str = str(exc)
             exc_d = exc.__dict__ if hasattr(exc, "__dict__") else {}
@@ -3504,6 +7055,127 @@ class App:
             self._note_src(f"Lỗi nhập thời gian thủ công — LỖI KHÔNG ĐẠT: {prefix}{exc_str}; đã hủy lịch MOVE.", "QUỸ ĐẠO")
 
     _validate_manual_trajectory_time = _apply_manual_timing
+
+    def _enable_all_drivers(self):
+        d = self.__dict__
+        if d.get("running", False) or d.get("paused", False) or d.get("pausing", False) or d.get("queue_estimate", 0) or d.get("firmware_moving", False):
+            self._note_src("Chưa bật đồng loạt ENA: đợi robot dừng hẳn trước khi đổi mặt nạ driver", "ĐIỀU KHIỂN")
+            return False
+        cur_drv_states = list(d.get("driver_states") or self.driver_states)
+        drv_pend = d.get("driver_pending")
+        confirmed_states = list(drv_pend[1]) if drv_pend is not None else cur_drv_states
+        self.driver_states = [True] * 6
+        self._update_driver_buttons_ui()
+        link_obj = d.get("link") or getattr(self, "link", None)
+        port_obj = link_obj.__dict__.get("port") if link_obj is not None and hasattr(link_obj, "__dict__") else getattr(link_obj, "port", None)
+        is_port_open = bool(port_obj and (port_obj.__dict__.get("is_open", False) if hasattr(port_obj, "__dict__") else getattr(port_obj, "is_open", False)))
+        if is_port_open and d.get("app_version") is not None:
+            seq = self._send(ENABLE, b"\x3f")
+            if seq is not None:
+                self.driver_mask_known = True
+                self.driver_pending = (seq, confirmed_states)
+                self._record_ctrl_pending("driver", seq)
+                self._note_src(f"Đã bật toàn bộ ENA 1..6 (mask=0x3F, seq {seq})", "ĐIỀU KHIỂN")
+        else:
+            self._note_src("Đã bật toàn bộ trạng thái ENA 1..6 (mask=0x3F)", "ĐIỀU KHIỂN")
+        self._update_control_buttons_interlock()
+        return True
+
+    def quick_arm_all(self):
+        d = self.__dict__
+        if d.get("running", False) or d.get("paused", False) or d.get("pausing", False) or d.get("queue_estimate", 0) or d.get("firmware_moving", False):
+            self._note_src("Chưa bật sẵn sàng: đang phát xung chuyển động, hãy đợi robot dừng hẳn", "ĐIỀU KHIỂN")
+            return False
+        link_obj = d.get("link") or getattr(self, "link", None)
+        port_obj = link_obj.__dict__.get("port") if link_obj is not None and hasattr(link_obj, "__dict__") else getattr(link_obj, "port", None)
+        is_port_open = bool(port_obj and (port_obj.__dict__.get("is_open", False) if hasattr(port_obj, "__dict__") else getattr(port_obj, "is_open", False)))
+        if not bool(d.get("_brake_released_state", False)):
+            self._brake_released_state = True
+            btn_br = d.get("btn_brake")
+            if btn_br is not None:
+                self._set_widget_config_if_dirty(btn_br, "btn_brake", text="Phanh (PB14): MỞ", bg="#15803d", fg="white", state="normal")
+            if is_port_open and d.get("app_version") is not None:
+                seq_br = self._send(BRAKE, b"\x01")
+                if seq_br is not None:
+                    self.brake_pending = (seq_br, True)
+                    self._record_ctrl_pending("brake", seq_br)
+        cur_drv = tuple(d.get("driver_states") or self.driver_states)
+        if cur_drv != (True, True, True, True, True, True) or (is_port_open and not bool(d.get("driver_mask_known", False))):
+            self._enable_all_drivers()
+        if not bool(d.get("on", False)):
+            self._toggle_on_power()
+        else:
+            self._update_control_buttons_interlock()
+        self._note_src("⚡ Đã bật sẵn sàng 1 chạm: Phanh (PB14): MỞ → ENA 1..6: BẬT (0x3F) → ON: BẬT", "ĐIỀU KHIỂN")
+        return True
+
+    _quick_arm_all = quick_arm_all
+
+    def _cancel_motion_soft(self):
+        self.last_note = None
+        d = self.__dict__
+        link = d.get("link") or getattr(self, "link", None)
+        if link is not None:
+            link._feed_override_scale = 1.0
+            link.cancel_stream()
+        self._active_stream_pvt_segments = None
+        self._refresh_mcu_cushion_ui(force_reset=True)
+        self.manual_plan_token = None
+        self._virt_phase_state = None
+        self._feed_override_touched_in_run = False
+        self._reset_feed_override_to_100(send_if_open=True)
+        port_obj = link.__dict__.get("port") if link is not None and hasattr(link, "__dict__") else getattr(link, "port", None)
+        is_port_open = bool(port_obj and (port_obj.__dict__.get("is_open", False) if hasattr(port_obj, "__dict__") else getattr(port_obj, "is_open", False)))
+        is_active_motion = bool(
+            d.get("running", False)
+            or d.get("paused", False)
+            or d.get("pausing", False)
+            or d.get("queue_estimate", 0)
+            or d.get("firmware_moving", False)
+        )
+        app_ver = d.get("app_version")
+        now_s = time.monotonic()
+        faults_s = int(d.get("faults", 0) or 0)
+        eff_faults_s = (faults_s & ~63) if d.get("bypass_warnings", False) else faults_s
+        can_clear_held_online = bool(
+            is_port_open
+            and is_active_motion
+            and app_ver is not None
+            and app_ver >= MIN_PAUSE_APP_VERSION
+            and d.get("on", False)
+            and not eff_faults_s
+            and (now_s - float(d.get("last_status", 0.0) or 0.0) <= 0.5)
+            and self._is_ping_link_active()
+        )
+        if can_clear_held_online:
+            if d.get("pending_held_action") != "cancel_soft" and d.get("clear_held_seq") is None:
+                self.pending_held_action = None
+                self._prepare_held_action("cancel_soft")
+            self._note_src("Đã yêu cầu DỪNG LỆNH mềm (giảm tốc & xóa hàng đợi CLEAR_HELD; giữ nguyên Phanh PB14, ON, ENA 1..6 và Bỏ qua ALARM)", "ĐIỀU KHIỂN")
+            return
+        self._paused_stream_index = None
+        self._pause_ack_seq = None
+        self._resume_seq = None
+        self._pause_cmd_latch_until = 0.0
+        self._host_pause_latched = False
+        self.t_paused = None
+        self._pause_started_at = None
+        self._pause_mcu_started_at = None
+        self._end_graph_run()
+        self._finish_capture()
+        self.pending_held_action = None
+        self.held_pause_ack = False
+        self.clear_held_seq = None
+        self.running = False
+        self.paused = False
+        self.pausing = False
+        self.returning_home = False
+        if "manual_motion" in d:
+            self.manual_motion = False
+        self.arm_seq = None
+        self._motion_buttons_reset("#334155" if d.get("on", False) else "#4b5563")
+        self._update_control_buttons_interlock()
+        self._note_src("Đã dừng lệnh chạy hiện tại (giữ nguyên trạng thái Phanh PB14, ON, ENA 1..6 và Bỏ qua ALARM)", "ĐIỀU KHIỂN")
 
     def _toggle_driver_independent(self, axis_idx):
         if not (0 <= axis_idx < 6):
@@ -3872,7 +7544,7 @@ class App:
                     lbl._last_text = None
                 if "_cached_text" in ld:
                     lbl._cached_text = None
-        for v_name in ("summary", "_hw_mode_text_var", "hw_diagnostic_var", "pause_reply", "ping_rtt_var", "warning_text", "d2_info_text", "traj_badge_text", "bypass_warning_text"):
+        for v_name in ("summary", "_hw_mode_text_var", "hw_diagnostic_var", "pause_reply", "ping_rtt_var", "warning_text", "d2_info_text", "traj_badge_text", "bypass_warning_text", "feed_override_label_var", "tracking_rms_var", "workspace_clearance_var"):
             v_obj = d.get(v_name)
             if v_obj is not None and "_last_val" in v_obj.__dict__:
                 v_obj._last_val = None
@@ -3895,7 +7567,7 @@ class App:
                         pass
             active_set.clear()
         for attr in ("limit_replan_id", "graph_refresh_id", "_view_refresh_after_id", "_configure_debounce_id",
-                     "_entry_val_debounce_id", "_robot_refresh_id", "_pump_id", "_poll_after_id"):
+                     "_entry_val_debounce_id", "_robot_refresh_id", "_pump_id", "_poll_after_id", "_feed_override_debounce_id"):
             val = d.get(attr)
             if val is not None:
                 if after_cancel_fn is not None:
@@ -3920,6 +7592,8 @@ class App:
         is_open = bool(d.get("_brake_released_state", False))
         running = bool(d.get("running", False))
         paused = bool(d.get("paused", False))
+        pausing = bool(d.get("pausing", False))
+        motion_active = self._is_motion_active()
         on = bool(d.get("on", False))
         bypassed = bool(d.get("bypass_warnings", False))
         link = d.get("link")
@@ -3934,12 +7608,39 @@ class App:
             (int(paused) << 3) |
             (int(is_open) << 4) |
             (int(bypassed) << 5) |
+            (int(pausing) << 12) |
+            (int(motion_active) << 13) |
             (int(faults) << 6)
         )
         if state_bitmask == d.get("_last_interlock_bitmask"):
             return
         self._last_interlock_bitmask = state_bitmask
         self._last_rendered_brake_interlock = is_open
+        for _sel_name in ("motor_ppr_selector", "pvt_dt_selector", "shaper_mode_selector", "corner_blend_selector", "compliance_ff_selector", "dh_profile_selector"):
+            _sel_w = d.get(_sel_name)
+            if _sel_w is not None:
+                try:
+                    _sel_st = "disabled" if motion_active else "readonly"
+                    if str(_sel_w.cget("state")) != _sel_st:
+                        _sel_w.configure(state=_sel_st)
+                except Exception:
+                    pass
+        for _lck_name in ("chk_use_zvd", "btn_teach_apply", "btn_teach_clear", "btn_teach_undo", "btn_teach_load", "entry_cart_jog_mm", "entry_cart_jog_deg"):
+            _lck_w = d.get(_lck_name)
+            if _lck_w is not None:
+                try:
+                    _lck_st = "disabled" if motion_active else "normal"
+                    if str(_lck_w.cget("state")) != _lck_st:
+                        _lck_w.configure(state=_lck_st)
+                except Exception:
+                    pass
+        for _cj_btn in (d.get("cart_jog_buttons") or {}).values():
+            try:
+                _cj_st = "disabled" if motion_active else "normal"
+                if str(_cj_btn.cget("state")) != _cj_st:
+                    _cj_btn.configure(state=_cj_st)
+            except Exception:
+                pass
 
         ready = is_open and on
         bg_cmd = "#334155" if ready else "#4b5563"
@@ -4196,7 +7897,7 @@ class App:
         d = self.__dict__
         cancel_fn = self._cancel_tracked_after
         for attr in ("limit_replan_id", "graph_refresh_id", "_view_refresh_after_id", "_configure_debounce_id",
-                     "_entry_val_debounce_id", "_robot_refresh_id", "_pump_id", "_ui_refresh_timer_id"):
+                     "_entry_val_debounce_id", "_robot_refresh_id", "_pump_id", "_ui_refresh_timer_id", "_feed_override_debounce_id"):
             val = d.get(attr)
             if val is not None:
                 cancel_fn(val)
@@ -4301,12 +8002,51 @@ class App:
             self._last_enc_trail_tail = None
             self._reset_ui_shadow_caches()
             self._connected_port_name = port
-            self.app_version_seq = link_obj.open(port, baud)
+            self.supports_pvt = True
+            self.supports_pvt_batch = True
+            link_obj.supports_pvt_batch = True
+            self._supports_feed_override = True
+            self._last_sent_feed_permille = 1000
+            self._set_var_if_dirty("tracking_rms_var", "Δq RMS: — / Max: —")
+            self._baud_target = baud
+            self._baud_probe_fallback_done = False
+            self._pending_baud_switch_after_handshake = None
+            self._pending_baud_req = None
+            self._baud_verify_state = None
+            self._baud_fallback_tried = set()
+            self._baud_rollback_silence_until = 0.0
+            self._baud_rollback_ping_target = None
+            self._host_pause_latched = False
+            try:
+                self.app_version_seq = link_obj.open(port, baud)
+            except Exception as exc_open:
+                fallback_chain = (921600, 460800) if baud >= 2000000 else ((460800,) if baud > 460800 else ())
+                opened_fb = None
+                for fb_baud in fallback_chain:
+                    try:
+                        self.app_version_seq = link_obj.open(port, fb_baud)
+                        opened_fb = fb_baud
+                        break
+                    except Exception:
+                        continue
+                if opened_fb is None:
+                    raise exc_open
+                self._note_src(f"USB-UART trên PC không mở được {baud} bps; tự fallback an toàn sang {opened_fb} bps", "COM")
+                baud = opened_fb
+                if d.get("baud_rate") is not None:
+                    self.baud_rate.set(str(baud))
+            prev_eff_b = int(d.get("_active_baud_rate") or d.get("_active_baud_val") or 460800)
+            self._active_baud_rate = baud
+            self._active_baud_val = int(baud)
+            self._on_effective_baud_changed(prev_eff_b, int(baud))
             now_open = time.monotonic()
+            self._app_version_valid_seqs = {self.app_version_seq} if self.app_version_seq is not None else set()
+            self._last_app_version_query_at = now_open
             self.opened_at = now_open
             self.app_version_deadline = now_open + 2.0
             self.connection_warned = False
-            self._set_var_if_dirty("summary", f"Đã mở {port} · Chưa xác định phiên bản STM32 · đang hỏi board")
+            self._set_var_if_dirty("summary", f"Đã mở {port} ({baud} bps) · Chưa xác định phiên bản STM32 · đang hỏi board")
+            self._set_var_if_dirty("hw_diagnostic_var", f"H723 @ 550 MHz: đang chờ gói DIAGNOSTIC (0x0A) @ {baud:,} bps")
             sum_var = d.get("summary")
             if sum_var is not None:
                 sum_var._last_val = None
@@ -4320,8 +8060,8 @@ class App:
                         pass
             self._ensure_fast_poll()
             self._note_src(f"Kết nối thành công cổng {port} ở {baud} baud; đang hỏi phiên bản STM32", "COM")
-            if baud != 460800:
-                self._note_src("Lưu ý: Firmware hiện tại dùng 460800 baud. Chỉ dùng baud khác khi đã sửa và nạp firmware tương ứng.", "COM")
+            if baud not in SUPPORTED_BAUDS:
+                self._note_src("Lưu ý: Firmware STM32 hỗ trợ chuẩn 460800, 921600 hoặc 2000000 baud. Chỉ dùng baud khác khi đã sửa firmware.", "COM")
         except Exception as exc:
             try:
                 link_obj.close()
@@ -4347,6 +8087,7 @@ class App:
         self.running = False
         self.manual_motion = False
         self.paused = self.pausing = False
+        self._host_pause_latched = False
         self._pause_ack_seq = None
         self._resume_seq = None
         self._pause_cmd_latch_until = 0.0
@@ -4356,6 +8097,12 @@ class App:
         self.t_paused = None
         self._pause_started_at = None
         self._pause_mcu_started_at = None
+        self._app_last_uptime_u32 = None
+        self._app_unwrapped_uptime_ms = 0
+        self._mcu_phase_anchor = None
+        self._mcu_phase_smooth = None
+        self._virt_phase_state = None
+        self._feed_override_touched_in_run = False
         self.pending_held_action = None
         self.held_pause_ack = False
         self.clear_held_seq = None
@@ -4394,6 +8141,7 @@ class App:
         if isinstance(meta, dict):
             meta.clear()
         self._paused_stream_index = None
+        self._host_pause_latched = False
         self.bypass_warnings = False
         self.bypass_pending = None
         self._update_bypass_warning_ui()
@@ -4414,6 +8162,9 @@ class App:
                 link_obj.reconnect_reset()
             except Exception:
                 pass
+        self._active_stream_pvt_segments = None
+        if "mcu_cushion_var" in d:
+            self._set_var_if_dirty("mcu_cushion_var", "Đệm MCU: 0 ms")
         self.arm_seq = None
         self.on_pending_seq = None
         self.set_home_seq = None
@@ -4441,8 +8192,22 @@ class App:
         self.ping_rtt_ms = None
         self.homed = False
         self._connected_port_name = None
+        prev_disc_b = d.get("_active_baud_rate")
+        self._active_baud_rate = None
+        try:
+            ui_b_disc = int(str(d["baud_rate"].get()).strip()) if d.get("baud_rate") is not None else int(d.get("_active_baud_val") or 460800)
+        except Exception:
+            ui_b_disc = int(d.get("_active_baud_val") or 460800)
+        if prev_disc_b:
+            self._on_effective_baud_changed(prev_disc_b, ui_b_disc)
+        self.last_diagnostic = None
+        self._baud_verify_state = None
+        self._pending_baud_req = None
+        self._baud_rollback_silence_until = 0.0
+        self._baud_rollback_ping_target = None
         self._reset_hardware_ui_failsafe()
         self._show_alarms(None)
+        self._set_var_if_dirty("hw_diagnostic_var", "H723 @ 550 MHz: đã ngắt kết nối COM")
         self._set_var_if_dirty("summary", "MÔ PHỎNG / OFFLINE · đã ngắt COM · Chưa xác định phiên bản STM32 · encoder không hợp lệ")
         self._motion_buttons_reset('#4b5563')
         self._update_driver_buttons_ui()
@@ -4471,12 +8236,12 @@ class App:
         try:
             if kind == STOP:
                 link_obj.cancel_stream()
+            t_send = time.monotonic()
             seq = link_obj.send(kind, payload)
-            now = time.monotonic()
             if kind == PING:
-                d["pings"][seq] = now
+                d["pings"][seq] = t_send
             else:
-                d["pending"][seq] = (kind, now)
+                d["pending"][seq] = (kind, time.monotonic())
             return seq
         except Exception as exc:
             try:
@@ -4736,7 +8501,10 @@ class App:
 
     def _accept_app_version(self, seq, payload):
         d = self.__dict__
-        if seq != d.get("app_version_seq") or d.get("app_version") is not None:
+        valid_seqs = d.get("_app_version_valid_seqs")
+        if d.get("app_version") is not None:
+            return
+        if seq != d.get("app_version_seq") and not (isinstance(valid_seqs, set) and seq in valid_seqs):
             return
         try:
             version = _rt_sym("parse_app_version")(payload)
@@ -4745,8 +8513,17 @@ class App:
             self.app_version_error = err_txt
             self._note(err_txt)
             return
+        if isinstance(valid_seqs, set):
+            valid_seqs.clear()
+        self.connection_warned = False
+        self.version_confirmed = False if False else None
         self.app_version = version
         self.app_version_error = ""
+        pending_target_baud = d.get("_pending_baud_switch_after_handshake")
+        if pending_target_baud is not None:
+            self._pending_baud_switch_after_handshake = None
+            if int(pending_target_baud) != int(d.get("_active_baud_rate") or 460800):
+                self._request_baud_switch(int(pending_target_baud), prev_baud=d.get("_active_baud_rate") or 460800)
         source = self._source_app_version()
         self.source_app_version = source
         ver_txt = self._app_version_text()
@@ -4799,10 +8576,19 @@ class App:
             rates = tuple(float(x) for x in rates)
             accelerations = tuple(float(x) for x in accelerations)
         info = {}
-        pts = _rt_sym("excel_cycle")(
-            ex_path or "chu_x.xlsx", spacing, steps_per_degree=scales,
-            info=info, max_rate=rates, max_accel=accelerations, raw_data=raw_d2_norm
+        try:
+            ppr_pv, use_pvt_pv, use_zvd_pv, use_toppra_pv, lag_pv = self._get_motion_options()
+            shaper_pv = self._get_shaper_mode()
+            blend_pv = self._get_corner_blend_mm()
+        except Exception:
+            ppr_pv, use_pvt_pv, use_zvd_pv, use_toppra_pv, lag_pv = (self._get_motor_ppr(), False, False, False, 0.0)
+            shaper_pv, blend_pv = ("OFF", 0.0)
+        pts = self._call_excel_cycle_with_options(
+            ex_path or "chu_x.xlsx", spacing, scales, info, rates, accelerations, raw_d2_norm,
+            ppr=ppr_pv, use_pvt=use_pvt_pv, use_zvd=use_zvd_pv, use_toppra=use_toppra_pv,
+            lag_mm=lag_pv, shaper_mode=shaper_pv, corner_blend_mm=blend_pv,
         )
+        self._last_trajectory_info = info
         self.points = pts
         self.plan = pts
         self.plan_times = self._extract_time_tuple_fast(pts)
@@ -4833,7 +8619,7 @@ class App:
         return toggled_to
 
     def _attach_unified_plot_controls(self, win, fig, canvas, axes_Getter, is_3d=False, on_view_changed=None, on_reset=None):
-        ctrl_bar = ttk.Frame(win, padding=(4, 2))
+        ctrl_bar = ttk.Frame(win, padding=(12, 2, 12, 2))
         ctrl_bar.pack(fill="x")
         initial_views = {}
 
@@ -4966,15 +8752,16 @@ class App:
         btn_specs.append(("Khôi phục góc nhìn", _reset_view))
 
         for b_txt, b_cmd in btn_specs:
-            ttk.Button(ctrl_bar, text=b_txt, command=b_cmd).pack(side="left", padx=1, pady=1)
+            ttk.Button(ctrl_bar, text=b_txt, style="PlotToolbar.TButton", width=0, command=b_cmd).pack(side="left", padx=0, pady=1)
 
         chk_leg = ttk.Checkbutton(
             ctrl_bar,
             text="Ẩn/Hiện bảng tên đồ thị (Legend)",
+            style="PlotToolbar.TCheckbutton",
             variable=legend_var,
             command=_on_toggle_legend,
         )
-        chk_leg.pack(side="left", padx=4, pady=1)
+        chk_leg.pack(side="left", padx=2, pady=1)
         win._unified_plot_ctrl_bar = ctrl_bar
         win._unified_legend_var = legend_var
         return ctrl_bar
@@ -5213,6 +9000,7 @@ class App:
         a_entries = d.get("trajectory_amax_entries")
         if not v_entries or not a_entries or len(v_entries) != 6 or len(a_entries) != 6:
             raise ValueError("Cần nhập đủ vận tốc và gia tốc cho cả 6 trục")
+        ppr = self._get_motor_ppr()
         raw_v = (
             v_entries[0].get(),
             v_entries[1].get(),
@@ -5230,7 +9018,7 @@ class App:
             a_entries[5].get(),
         )
         cache = d.get("_limits_cache")
-        if cache is not None and cache[0] == (raw_v, raw_a):
+        if cache is not None and cache[0] == (raw_v, raw_a, ppr):
             return cache[1]
         sv0, sv1, sv2, sv3, sv4, sv5 = (
             raw_v[0].strip(), raw_v[1].strip(), raw_v[2].strip(),
@@ -5263,7 +9051,14 @@ class App:
             if not _isfinite(val) or val <= 0:
                 raise ValueError(f"Trục K{idx+1}: A max phải là số dương hữu hạn (> 0), nhận {s!r}")
             accel_append(val)
-        rates, accelerations = motor_limits_to_steps(rps, accel)
+        try:
+            rates, accelerations = motor_limits_to_steps(rps, accel, ppr=float(ppr))
+        except TypeError:
+            rates, accelerations = motor_limits_to_steps(rps, accel)
+            if ppr != 400:
+                scale_ppr = float(ppr) / 400.0
+                rates = tuple(float(v) * scale_ppr for v in rates)
+                accelerations = tuple(float(v) * scale_ppr for v in accelerations)
         rates = (
             float(rates[0]),
             float(rates[1]),
@@ -5281,7 +9076,7 @@ class App:
             float(accelerations[5]),
         )
         res = (rates, accelerations, rates + accelerations)
-        self._limits_cache = ((raw_v, raw_a), res)
+        self._limits_cache = ((raw_v, raw_a, ppr), res)
         return res
 
     @staticmethod
@@ -5293,8 +9088,1969 @@ class App:
         return tuple(p[0] for p in pts)
 
     @staticmethod
-    def _wire_segments(points, scales, rates, accelerations, _unused=False):
-        return list(_rt_sym("to_segments")(points,scales,max_rate=rates,max_accel=accelerations))
+    def _wire_segments(points, scales, rates, accelerations, allow_above_hardware=False):
+        to_seg_fn = _rt_sym("to_segments")
+        if allow_above_hardware:
+            try:
+                return list(to_seg_fn(points, scales, max_rate=rates, max_accel=accelerations, allow_above_hardware=True))
+            except TypeError:
+                pass
+        return list(to_seg_fn(points, scales, max_rate=rates, max_accel=accelerations))
+
+    def _is_motion_active(self):
+        d = self.__dict__
+        return bool(
+            d.get("running", False)
+            or d.get("paused", False)
+            or d.get("pausing", False)
+            or d.get("arm_seq") is not None
+            or d.get("manual_plan_token") is not None
+            or d.get("queue_estimate", 0)
+            or d.get("firmware_moving", False)
+        )
+
+    def _get_motor_ppr(self):
+        var = self.__dict__.get("motor_ppr_var")
+        raw = var.get().strip() if var is not None else "400"
+        if not raw:
+            return 400
+        cleaned = raw.upper().replace("PPR", "").strip()
+        try:
+            ppr_int = int(round(float(cleaned)))
+        except (TypeError, ValueError):
+            return 400
+        return 4000 if ppr_int == 4000 else 400
+
+    def set_motor_ppr(self, ppr_val):
+        d = self.__dict__
+        if isinstance(ppr_val, bool):
+            raise ValueError("Độ phân giải vi bước không hợp lệ (chỉ hỗ trợ 400 hoặc 4000 PPR)")
+        raw_s = str(ppr_val).upper().replace("PPR", "").strip()
+        try:
+            ppr_num = float(raw_s)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Độ phân giải vi bước không hợp lệ ({ppr_val!r}); chỉ hỗ trợ 400 hoặc 4000 PPR") from exc
+        if not math.isfinite(ppr_num) or ppr_num not in (400.0, 4000.0):
+            raise ValueError(f"Độ phân giải vi bước chỉ hỗ trợ 400 hoặc 4000 PPR, nhận {ppr_val!r}")
+        if self._is_motion_active():
+            cur_scales = tuple(self._scales(d.get("step_entry") or self.step_entry))
+            cur_ppr = int(d.get("_active_motor_ppr") or (4000 if (cur_scales and cur_scales[0] > 50.0) else 400))
+            ppr_var = d.get("motor_ppr_var")
+            if ppr_var is not None:
+                try:
+                    self._suspend_motion_opt_trace = True
+                    ppr_var.set(str(cur_ppr))
+                except Exception:
+                    pass
+                finally:
+                    self._suspend_motion_opt_trace = False
+            self._note_src("Không thể đổi vi bước (400/4000 PPR) khi robot đang chạy hoặc tạm dừng!", "HỆ THỐNG")
+            return cur_scales
+        ppr_int = int(ppr_num)
+        self._active_motor_ppr = ppr_int
+        self.calc_time_click_state = 0
+        ppr_var = d.get("motor_ppr_var")
+        if ppr_var is not None:
+            ppr_var.set(str(ppr_int))
+        spd_fn = _rt_sym("steps_per_degree_for_ppr")
+        if callable(spd_fn):
+            scales = tuple(float(x) for x in spd_fn(float(ppr_int)))
+        else:
+            ratios = (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)
+            scales = tuple(float(ppr_int) * r / 360.0 for r in ratios)
+        step_vars = d.get("step_entry") or ()
+        for idx, sv in enumerate(step_vars[:6]):
+            sv.set(f"{scales[idx]:.6f}")
+        self._limits_cache = None
+        if isinstance(d.get("_scales_fast_cache"), dict):
+            d["_scales_fast_cache"].clear()
+        if isinstance(d.get("_scales_list_cache"), dict):
+            d["_scales_list_cache"].clear()
+        ver_box = d.get("_scales_ver_box")
+        if isinstance(ver_box, list) and ver_box:
+            ver_box[0] += 1
+        self._auto_timing_cache = None
+        self.segments = None
+        self.pvt_segments = None
+        self._prepacked_move_payloads = None
+        self._prepacked_move_view = None
+        self._prepacked_pvt_payloads = None
+        self._prepacked_pvt_frames = None
+        self._prepacked_pvt_view = None
+        self.plan_limits = None
+        self._note_src(
+            f"Đã chuyển vi bước Driver sang {ppr_int} PPR · cập nhật tỉ số STEP/độ: {', '.join(f'{x:.6f}' for x in scales)}",
+            "QUỸ ĐẠO",
+        )
+        return scales
+
+    def apply_safe_nema23_45v_limits(self, validate_now=True):
+        if self._is_motion_active():
+            self._note("Không thể đổi giới hạn NEMA23 @ 45V khi robot đang chạy hoặc tạm dừng")
+            return None
+        d = self.__dict__
+        v_entries = d.get("trajectory_vmax_entries") or ()
+        a_entries = d.get("trajectory_amax_entries") or ()
+        for i, ve in enumerate(v_entries[:6]):
+            ve.delete(0, tk.END)
+            ve.insert(0, f"{SAFE_MOTOR_RPS_45V[i]:g}")
+        for i, ae in enumerate(a_entries[:6]):
+            ae.delete(0, tk.END)
+            ae.insert(0, f"{SAFE_MOTOR_ACCEL_RPS2_45V[i]:g}")
+        self.calc_time_click_state = 0
+        self._limits_edited()
+        replan_id = d.get("limit_replan_id")
+        if replan_id is not None:
+            self._cancel_tracked_after(replan_id)
+            self.limit_replan_id = None
+        self._note(
+            "Đã áp trần an toàn NEMA23 @ 45V: Vmax="
+            + ", ".join(f"{v:g}" for v in SAFE_MOTOR_RPS_45V)
+            + " vòng/s; Amax="
+            + ", ".join(f"{a:g}" for a in SAFE_MOTOR_ACCEL_RPS2_45V)
+            + " vòng/s² (chống lỗi trượt Following Error HBS57)",
+            source="QUỸ ĐẠO",
+        )
+        if validate_now and not d.get("running", False) and (d.get("raw_d2") is not None or d.get("excel_path")):
+            self._validate()
+        return (SAFE_MOTOR_RPS_45V, SAFE_MOTOR_ACCEL_RPS2_45V)
+
+    def _get_brush_lag_mm(self):
+        d = self.__dict__
+        var = d.get("brush_lag_var")
+        ent = d.get("entry_brush_lag")
+        if var is not None:
+            raw = var.get().strip()
+        elif ent is not None and hasattr(ent, "get"):
+            raw = ent.get().strip()
+        else:
+            return 0.0
+        if not raw or raw.lower() in ("true", "false"):
+            raise ValueError(f"Bù trễ đầu bút (mm) không hợp lệ ({raw!r}); cần số thực trong [0.0, 6.0] mm")
+        try:
+            val = float(raw.replace(",", "."))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Bù trễ đầu bút (mm) không hợp lệ ({raw!r}); cần số thực trong [0.0, 6.0] mm") from exc
+        if not math.isfinite(val) or val < 0.0 or val > 6.0:
+            raise ValueError(f"Bù trễ đầu bút (mm) phải nằm trong [0.0, 6.0] mm, nhận {raw!r}")
+        return float(val)
+
+    @staticmethod
+    def _parse_shaper_mode(val, default=None):
+        if val is None or val is False:
+            return "OFF" if default is None else default
+        if val is True:
+            return "ZVD"
+        raw = str(val).strip()
+        low = raw.lower()
+        if low in ("", "0", "off", "none", "false", "tat", "tắt"):
+            return "OFF"
+        if "ei" in low or "extra" in low or "28%" in low:
+            return "EI"
+        if "zvd" in low or "16.6" in low:
+            return "ZVD"
+        if default is not None:
+            return default
+        raise ValueError(f"Chế độ chống rung không hợp lệ ({val!r}); chọn Tắt / ZVD (16.6 Hz) / EI Bền vững (±28%)")
+
+    @staticmethod
+    def _shaper_mode_ui_label(mode_code):
+        code = str(mode_code or "OFF").upper()
+        if code == "EI":
+            return "EI Bền vững (±28%)"
+        if code == "ZVD":
+            return "ZVD (16.6 Hz)"
+        return "Tắt"
+
+    def _get_shaper_mode(self):
+        d = self.__dict__
+        sm_var = d.get("shaper_mode_var")
+        zvd_var = d.get("use_zvd_var")
+        if sm_var is not None:
+            mode = self._parse_shaper_mode(sm_var.get(), default=None)
+            if mode in ("ZVD", "EI"):
+                return mode
+            if zvd_var is not None and bool(zvd_var.get()):
+                return "ZVD"
+            return "OFF"
+        if zvd_var is not None and bool(zvd_var.get()):
+            return "ZVD"
+        return "OFF"
+
+    def set_shaper_mode(self, mode):
+        if self._is_motion_active():
+            self._note_src("Không thể đổi chế độ chống rung khi robot đang chạy hoặc tạm dừng!", "HỆ THỐNG")
+            return self._get_shaper_mode()
+        code = self._parse_shaper_mode(mode, default=None)
+        label = self._shaper_mode_ui_label(code)
+        sm_var = self.__dict__.get("shaper_mode_var")
+        if sm_var is not None:
+            sm_var.set(label)
+        elif self.__dict__.get("use_zvd_var") is not None:
+            self.use_zvd_var.set(code in ("ZVD", "EI"))
+        self.calc_time_click_state = 0
+        self._limits_edited()
+        return code
+
+    @staticmethod
+    def _parse_corner_blend_mm(val):
+        if val is None or val is False:
+            return 0.0
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            fval = float(val)
+            if not math.isfinite(fval) or fval < 0.0 or fval > 5.0:
+                raise ValueError(f"Bo góc G2 (mm) phải nằm trong [0.0, 5.0] mm, nhận {val!r}")
+            return fval
+        raw = str(val).strip()
+        low = raw.lower()
+        if low in ("", "0", "0.0", "off", "none", "tat", "tắt", "gốc", "goc"):
+            return 0.0
+        cleaned = low.replace("(", " ").replace(")", " ").replace("gốc", " ").replace("goc", " ").replace("mm", " ").replace(",", ".")
+        tokens = cleaned.split()
+        if not tokens:
+            return 0.0
+        try:
+            fval = float(tokens[0])
+        except ValueError as exc:
+            raise ValueError(f"Bo góc G2 (mm) không hợp lệ ({val!r}); cần số thực trong [0.0, 5.0] mm") from exc
+        if not math.isfinite(fval) or fval < 0.0 or fval > 5.0:
+            raise ValueError(f"Bo góc G2 (mm) phải nằm trong [0.0, 5.0] mm, nhận {val!r}")
+        return float(fval)
+
+    def _get_corner_blend_mm(self):
+        cb_var = self.__dict__.get("corner_blend_var")
+        if cb_var is None:
+            return 0.0
+        return self._parse_corner_blend_mm(cb_var.get())
+
+    def set_corner_blend_mm(self, val):
+        if self._is_motion_active():
+            self._note_src("Không thể đổi dung sai bo góc G2 khi robot đang chạy hoặc tạm dừng!", "HỆ THỐNG")
+            return self._get_corner_blend_mm()
+        mm_val = self._parse_corner_blend_mm(val)
+        label = "0.0 mm (Gốc)" if abs(mm_val) <= 1e-9 else f"{mm_val:.1f} mm" if abs(mm_val * 10.0 - round(mm_val * 10.0)) < 1e-6 else f"{mm_val:g} mm"
+        cb_var = self.__dict__.get("corner_blend_var")
+        if cb_var is not None:
+            cb_var.set(label)
+        self.calc_time_click_state = 0
+        self._limits_edited()
+        return mm_val
+
+    @staticmethod
+    def _parse_compliance_ff_scale(val):
+        if val is None or val is False:
+            return 0.0
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            fv = float(val)
+            if not math.isfinite(fv) or fv < 0.0:
+                raise ValueError(f"Hệ số bù đàn hồi không hợp lệ: {val!r}")
+            return min(2.0, fv / 100.0 if fv > 2.5 else fv)
+        raw = str(val).strip().lower()
+        if raw in ("", "0", "0.0", "0%", "off", "none", "tat", "tắt", "tắt (0%)", "tat (0%)"):
+            return 0.0
+        has_pct = "%" in raw
+        cleaned = raw.replace("chuẩn", " ").replace("chuan", " ").replace("tắt", " ").replace("tat", " ").replace("(", " ").replace(")", " ").replace("%", " ").replace(",", ".")
+        toks = [t for t in cleaned.split() if t]
+        if not toks:
+            return 0.0
+        fv = float(toks[0])
+        if not math.isfinite(fv) or fv < 0.0:
+            raise ValueError(f"Hệ số bù đàn hồi phải >= 0, nhận {val!r}")
+        scale = (fv * 0.01) if (has_pct or fv > 2.5) else fv
+        if scale > 2.0:
+            raise ValueError(f"Hệ số bù đàn hồi vượt ngưỡng an toàn [0, 200%]: {val!r}")
+        return float(scale)
+
+    def _get_compliance_ff_scale(self):
+        v = self.__dict__.get("compliance_ff_var")
+        if v is None:
+            return 0.0
+        return self._parse_compliance_ff_scale(v.get())
+
+    def set_compliance_ff_scale(self, val):
+        if self._is_motion_active():
+            self._note_src("Không thể đổi hệ số bù đàn hồi khi robot đang chạy hoặc tạm dừng!", "HỆ THỐNG")
+            return self._get_compliance_ff_scale()
+        sc = self._parse_compliance_ff_scale(val)
+        pct = int(round(sc * 100.0))
+        lbl = "Tắt (0%)" if sc <= 1e-9 else ("100% Chuẩn" if pct == 100 else f"{pct}%")
+        v = self.__dict__.get("compliance_ff_var")
+        if v is not None:
+            v.set(lbl)
+        self.calc_time_click_state = 0
+        self._limits_edited()
+        return sc
+
+    @staticmethod
+    def _parse_dh_profile_key(val):
+        if val is None:
+            return "standard_136"
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            fv = float(val)
+            if abs(fv - 258.62) <= 1.0 or fv >= 200.0:
+                return "solidworks_2024_brush_258"
+            return "standard_136"
+        raw = str(val).strip().lower()
+        if ("258" in raw) or ("brush" in raw) or ("solidworks" in raw) or ("cad" in raw):
+            return "solidworks_2024_brush_258"
+        return "standard_136"
+
+    def _get_dh_profile_key(self):
+        v = self.__dict__.get("dh_profile_var")
+        if v is not None:
+            return self._parse_dh_profile_key(v.get())
+        return str(self.__dict__.get("_dh_profile_key_val", "standard_136"))
+
+    def set_dh_profile(self, val):
+        if self._is_motion_active():
+            self._note_src("Không thể đổi hồ sơ chiều dài đầu bút d6 khi robot đang chạy hoặc tạm dừng!", "HỆ THỐNG")
+            cur_k = self._get_dh_profile_key()
+            v_cur = self.__dict__.get("dh_profile_var")
+            if v_cur is not None:
+                v_cur.set("Bút CAD 258.62 mm" if cur_k == "solidworks_2024_brush_258" else "Chuẩn 136.0 mm")
+            return cur_k
+        prof_key = self._parse_dh_profile_key(val)
+        from modules import thong_so_robot as _tsr
+        if hasattr(_tsr, "set_active_dh_profile"):
+            _tsr.set_active_dh_profile(prof_key)
+        lbl = "Bút CAD 258.62 mm" if prof_key == "solidworks_2024_brush_258" else "Chuẩn 136.0 mm"
+        v = self.__dict__.get("dh_profile_var")
+        if v is not None and v.get() != lbl:
+            v.set(lbl)
+        self._dh_profile_key_val = prof_key
+        self._auto_timing_cache = None
+        self._last_calc_motion_opts_sig = None
+        self.calc_time_click_state = 0
+        self._limits_edited()
+        return prof_key
+
+    def _on_dh_profile_selected(self, _event=None):
+        v = self.__dict__.get("dh_profile_var")
+        prof_key = self.set_dh_profile(v.get() if v is not None else "standard_136")
+        d6_txt = "258.62 mm (Bút CAD SolidWorks)" if prof_key == "solidworks_2024_brush_258" else "136.0 mm (Chuẩn mặt bích)"
+        self._note_src(f"Đã chuyển hồ sơ DH d6 sang {d6_txt} · Bấm 'Tính thời gian' hoặc 'Kiểm tra quỹ đạo' để cập nhật IK", "HỆ THỐNG")
+        return prof_key
+
+    @staticmethod
+    def _clamp_feed_override_pct(val, default=100):
+        try:
+            if val is None or val is False or val is True:
+                return int(default)
+            raw = str(val).strip().replace("%", "").strip() if isinstance(val, str) else val
+            fv = float(raw)
+            if not math.isfinite(fv):
+                return int(default)
+            return max(10, min(150, int(round(fv))))
+        except (TypeError, ValueError):
+            return int(default)
+
+    def _get_feed_override_pct(self):
+        d = self.__dict__
+        fo_var = d.get("feed_override_var")
+        if fo_var is not None:
+            try:
+                pct = self._clamp_feed_override_pct(fo_var.get(), default=int(round(float(d.get("_feed_override_pct", 100.0)))))
+                self._feed_override_pct = float(pct)
+                return float(pct)
+            except Exception:
+                pass
+        return float(d.get("_feed_override_pct", 100.0))
+
+    def _is_feed_link_open(self):
+        d = self.__dict__
+        if "_send" in d:
+            return True
+        link_obj = d.get("link")
+        if link_obj is None:
+            return False
+        if isinstance(link_obj, Link):
+            if "send" in link_obj.__dict__:
+                return True
+            if not link_obj.is_open:
+                return False
+            if d.get("_baud_verify_state") is not None:
+                return False
+            if time.monotonic() < float(d.get("_baud_rollback_silence_until", 0.0) or 0.0):
+                return False
+            return True
+        p_obj = getattr(link_obj, "port", _UNRESOLVED_SYM)
+        if p_obj is not _UNRESOLVED_SYM:
+            return bool(p_obj is not None and getattr(p_obj, "is_open", False))
+        return bool(getattr(link_obj, "is_open", True))
+
+    @staticmethod
+    def _pack_feed_override_payload_safe(permille):
+        pm = max(50, min(1500, int(round(float(permille)))))
+        fn = _rt_sym("feed_override_payload")
+        if callable(fn):
+            try:
+                return fn(pm)
+            except Exception:
+                pass
+        return struct.pack("<H", pm)
+
+    def _sync_feed_override_ui_style(self, pct):
+        d = self.__dict__
+        pct_i = int(round(float(pct)))
+        self._set_var_if_dirty("feed_override_label_var", f"{pct_i}%")
+        lbl_fo = d.get("lbl_feed_override")
+        if lbl_fo is not None:
+            if pct_i == 100:
+                bg_fo, fg_fo = "#eff6ff", "#1d4ed8"
+            elif pct_i > 100:
+                bg_fo, fg_fo = "#fffbeb", "#b45309"
+            else:
+                bg_fo, fg_fo = "#f0fdf4", "#15803d"
+            self._set_widget_config_if_dirty(lbl_fo, "lbl_feed_override", bg=bg_fo, fg=fg_fo)
+        btn_map = d.get("feed_preset_button_map")
+        if isinstance(btn_map, dict):
+            for p_key, btn_w in btn_map.items():
+                is_sel = (int(p_key) == pct_i)
+                self._set_widget_config_if_dirty(
+                    btn_w,
+                    f"feed_preset_{p_key}",
+                    bg="#1d4ed8" if is_sel else "#f1f5f9",
+                    fg="white" if is_sel else "#0f172a",
+                )
+
+    def _on_feed_override_var_write(self, *_args):
+        d = self.__dict__
+        if d.get("_suppress_feed_tx_trace", False):
+            return
+        fo_var = d.get("feed_override_var")
+        if fo_var is None:
+            return
+        try:
+            raw_v = fo_var.get()
+        except Exception:
+            return
+        pct = self._clamp_feed_override_pct(raw_v, default=int(round(float(d.get("_feed_override_pct", 100.0)))))
+        if str(raw_v) != str(pct):
+            self._suppress_feed_tx_trace = True
+            try:
+                fo_var.set(pct)
+            except Exception:
+                pass
+            finally:
+                self._suppress_feed_tx_trace = False
+        self._apply_feed_override_change(pct, immediate=False)
+
+    def _apply_feed_override_change(self, pct, *, immediate=False, send_tx=True):
+        d = self.__dict__
+        pct_i = self._clamp_feed_override_pct(pct)
+        old_pct = float(d.get("_feed_override_pct", 100.0))
+        if (
+            abs(float(pct_i) - old_pct) > 1e-6
+            and d.get("running", False)
+            and not d.get("paused", False)
+            and not d.get("pausing", False)
+        ):
+            prev_vp = d.get("_virt_phase_state")
+            t_st = d.get("run_started_at")
+            now_m = time.monotonic()
+            if (
+                isinstance(prev_vp, tuple)
+                and len(prev_vp) >= 4
+                and prev_vp[3] == t_st
+                and t_st is not None
+                and float(t_st) <= now_m
+                and 0.0 < (now_m - float(prev_vp[2])) <= 2.0
+            ):
+                try:
+                    self._planned_at(now_m)
+                except Exception:
+                    pass
+            elif (
+                (prev_vp is None or (isinstance(prev_vp, tuple) and len(prev_vp) >= 4 and prev_vp[3] != t_st))
+                and t_st is not None
+                and 0.0 <= (now_m - float(t_st)) <= 30.0
+            ):
+                try:
+                    self._planned_at(now_m)
+                except Exception:
+                    pass
+        self._feed_override_pct = float(pct_i)
+        lnk_fo = d.get("link")
+        if lnk_fo is not None:
+            lnk_fo._feed_override_scale = max(0.05, min(1.5, float(pct_i) * 0.01))
+        if d.get("running", False) and abs(float(pct_i) - 100.0) > 1e-6:
+            self._feed_override_touched_in_run = True
+        self._sync_feed_override_ui_style(pct_i)
+        self._refresh_mcu_cushion_ui()
+        if not send_tx:
+            return pct_i
+        if immediate:
+            deb_id = d.get("_feed_override_debounce_id")
+            if deb_id is not None:
+                self._feed_override_debounce_id = None
+                self._cancel_tracked_after(deb_id)
+            self._flush_feed_override_tx()
+        else:
+            self._schedule_feed_override_tx(delay_ms=40)
+        return pct_i
+
+    def _schedule_feed_override_tx(self, delay_ms=40):
+        d = self.__dict__
+        deb_id = d.get("_feed_override_debounce_id")
+        if deb_id is not None:
+            self._feed_override_debounce_id = None
+            self._cancel_tracked_after(deb_id)
+        tid = self._safe_after(max(1, int(delay_ms)), self._flush_feed_override_tx)
+        self._feed_override_debounce_id = tid
+        return tid
+
+    def _flush_feed_override_tx(self):
+        d = self.__dict__
+        self._feed_override_debounce_id = None
+        if d.get("_supports_feed_override", True) is False:
+            return None
+        pct = self._get_feed_override_pct()
+        permille = max(50, min(1500, int(round(pct * 10.0))))
+        if not self._is_feed_link_open():
+            return None
+        payload = self._pack_feed_override_payload_safe(permille)
+        seq = self._send(FEED_OVERRIDE, payload)
+        if seq is not None:
+            self._last_sent_feed_permille = permille
+        return seq
+
+    def set_feed_override(self, pct, *, immediate=False):
+        d = self.__dict__
+        pct_i = self._clamp_feed_override_pct(pct)
+        fo_var = d.get("feed_override_var")
+        if fo_var is not None:
+            self._suppress_feed_tx_trace = True
+            try:
+                fo_var.set(pct_i)
+            except Exception:
+                pass
+            finally:
+                self._suppress_feed_tx_trace = False
+        return self._apply_feed_override_change(pct_i, immediate=immediate, send_tx=True)
+
+    def _reset_feed_override_to_100(self, send_if_open=True):
+        d = self.__dict__
+        deb_id = d.get("_feed_override_debounce_id")
+        was_pending_deb = deb_id is not None
+        if deb_id is not None:
+            self._feed_override_debounce_id = None
+            self._cancel_tracked_after(deb_id)
+        was_non_100 = (
+            abs(float(d.get("_feed_override_pct", 100.0)) - 100.0) > 1e-6
+            or int(d.get("_last_sent_feed_permille", 1000) or 1000) != 1000
+            or was_pending_deb
+        )
+        fo_var = d.get("feed_override_var")
+        if fo_var is not None:
+            try:
+                if int(round(float(fo_var.get()))) != 100:
+                    was_non_100 = True
+            except Exception:
+                pass
+            self._suppress_feed_tx_trace = True
+            try:
+                fo_var.set(100)
+            except Exception:
+                pass
+            finally:
+                self._suppress_feed_tx_trace = False
+        self._feed_override_pct = 100.0
+        lnk_fo = d.get("link")
+        if lnk_fo is not None:
+            lnk_fo._feed_override_scale = 1.0
+        self._sync_feed_override_ui_style(100)
+        if send_if_open and self._is_feed_link_open() and (was_non_100 or "_send" in d):
+            payload = self._pack_feed_override_payload_safe(1000)
+            seq = self._send(FEED_OVERRIDE, payload)
+            if seq is not None:
+                self._last_sent_feed_permille = 1000
+            return seq
+        return None
+
+    def update_tracking_rms_indicator(self, window=200):
+        d = self.__dict__
+        ig_var = d.get("ignore_encoder_var")
+        ignore_enc = bool(
+            d.get("ignore_encoder_hil", False)
+            or (ig_var is not None and hasattr(ig_var, "get") and bool(ig_var.get()))
+        )
+        live_enc = d.get("_last_live_enc_raw")
+        live_cmd = d.get("_last_live_cmd_raw")
+        standalone_zero_enc = bool(
+            live_enc == (0, 0, 0, 0, 0, 0)
+            and live_cmd is not None
+            and any(abs(int(c)) > 8 for c in live_cmd)
+            and not bool(d.get("_last_rendered_calib_ok", False))
+        )
+        if ignore_enc or standalone_zero_enc:
+            txt_neutral = "Encoder: Bo rời (0 xung)"
+            self._set_var_if_dirty("tracking_rms_var", txt_neutral)
+            lbl_rms_n = d.get("lbl_tracking_rms")
+            if lbl_rms_n is not None:
+                self._set_widget_config_if_dirty(lbl_rms_n, "lbl_tracking_rms", bg="#f1f5f9", fg="#475569")
+            return (0.0, 0.0)
+        pd_obj = d.get("plot_data")
+        fn = getattr(pd_obj, "compute_tracking_rms_deg", None) if pd_obj is not None else None
+        if not callable(fn):
+            fn_mod = _rt_sym("compute_tracking_rms_deg")
+            hist = d.get("history")
+            if callable(fn_mod) and hist is not None:
+                try:
+                    raw_res = fn_mod(hist, window=window)
+                except Exception:
+                    raw_res = (0.0, 0.0)
+            else:
+                raw_res = (0.0, 0.0)
+        else:
+            try:
+                raw_res = fn(window=window)
+            except TypeError:
+                raw_res = fn()
+            except Exception:
+                raw_res = (0.0, 0.0)
+        if isinstance(raw_res, tuple) and len(raw_res) >= 2:
+            rms_deg = float(raw_res[0] or 0.0)
+            max_deg = float(raw_res[1] or 0.0)
+        else:
+            rms_deg = float(raw_res or 0.0)
+            max_deg = rms_deg
+        if not math.isfinite(rms_deg):
+            rms_deg = 0.0
+        if not math.isfinite(max_deg):
+            max_deg = 0.0
+        txt = f"Δq RMS: {rms_deg:.3f}° / Max: {max_deg:.3f}°"
+        self._set_var_if_dirty("tracking_rms_var", txt)
+        lbl_rms = d.get("lbl_tracking_rms")
+        if lbl_rms is not None:
+            if max_deg >= 2.0 or rms_deg >= 1.0:
+                bg_r, fg_r = "#fef2f2", "#dc2626"
+            elif max_deg >= 0.5 or rms_deg >= 0.25:
+                bg_r, fg_r = "#fffbeb", "#b45309"
+            else:
+                bg_r, fg_r = "#f0fdf4", "#15803d"
+            self._set_widget_config_if_dirty(lbl_rms, "lbl_tracking_rms", bg=bg_r, fg=fg_r)
+        return (rms_deg, max_deg)
+
+    def _ensure_workspace_clearance_in_info(self, info, points=None, force_recompute=False):
+        if not isinstance(info, dict):
+            return info
+        has_keys = (
+            "min_tcp_z_mm" in info
+            and "min_base_clearance_mm" in info
+            and "workspace_clearance_ok" in info
+        )
+        if has_keys and not force_recompute:
+            return info
+        pts_src = points if points is not None else self.__dict__.get("points")
+        if pts_src is None or len(pts_src) == 0:
+            return info
+        wc_fn = _rt_sym("check_trajectory_workspace_clearance")
+        if callable(wc_fn):
+            try:
+                wc_res = wc_fn(pts_src)
+                if isinstance(wc_res, dict):
+                    if "min_tcp_z_mm" in wc_res:
+                        info["min_tcp_z_mm"] = float(wc_res["min_tcp_z_mm"])
+                    if "min_elbow_z_mm" in wc_res:
+                        info["min_elbow_z_mm"] = float(wc_res["min_elbow_z_mm"])
+                    if "min_base_clearance_mm" in wc_res:
+                        info["min_base_clearance_mm"] = float(wc_res["min_base_clearance_mm"])
+                    if "ok" in wc_res:
+                        info["workspace_clearance_ok"] = bool(wc_res["ok"])
+            except Exception:
+                pass
+        return info
+
+    def _apply_workspace_clearance_ui(self, info):
+        d = self.__dict__
+        lbl_tl = d.get("traj_label")
+        lbl_wc = d.get("lbl_workspace_clearance")
+        if not isinstance(info, dict) or (
+            info.get("min_tcp_z_mm") is None
+            and info.get("min_base_clearance_mm") is None
+            and info.get("workspace_clearance_ok") is None
+        ):
+            self._set_var_if_dirty("workspace_clearance_var", "")
+            if lbl_tl is not None:
+                self._set_widget_config_if_dirty(lbl_tl, "traj_label_fg", foreground="#0f172a")
+            if lbl_wc is not None:
+                self._set_widget_config_if_dirty(lbl_wc, "lbl_workspace_clearance", bg="#ffffff", fg="#334155")
+            return ""
+        min_z = info.get("min_tcp_z_mm")
+        min_el_z = info.get("min_elbow_z_mm")
+        min_bc = info.get("min_base_clearance_mm")
+        wc_ok_raw = info.get("workspace_clearance_ok")
+        mz_f = float(min_z) if (min_z is not None and math.isfinite(float(min_z))) else None
+        mel_f = float(min_el_z) if (min_el_z is not None and math.isfinite(float(min_el_z))) else None
+        mbc_f = float(min_bc) if (min_bc is not None and math.isfinite(float(min_bc))) else None
+        if wc_ok_raw is None:
+            wc_ok = not (
+                (mz_f is not None and mz_f < -15.0)
+                or (mel_f is not None and mel_f < -15.0)
+                or (mbc_f is not None and mbc_f < 0.0)
+            )
+        else:
+            wc_ok = bool(wc_ok_raw)
+        near_warn = wc_ok and (
+            (mz_f is not None and -15.0 <= mz_f < -10.0)
+            or (mel_f is not None and -15.0 <= mel_f < -10.0)
+            or (mbc_f is not None and 0.0 <= mbc_f < 10.0)
+        )
+        parts_wc = []
+        if mz_f is not None:
+            parts_wc.append(f"Z_min={mz_f:.1f} mm")
+        if mbc_f is not None:
+            parts_wc.append(f"Hở đế={mbc_f:.1f} mm")
+        metrics_str = ", ".join(parts_wc) if parts_wc else ("Đạt" if wc_ok else "Vi phạm ngưỡng")
+        if not wc_ok:
+            fg_col = "#dc2626"
+            bg_col = "#fef2f2"
+            wc_text = f"⚠ CẢNH BÁO VA CHẠM SÀN/ĐẾ: {metrics_str} (ngưỡng Z ≥ -15 mm, R_đế ≥ 65 mm)"
+            suffix = f" · ⚠ Sàn/Đế ({metrics_str})"
+        elif near_warn:
+            fg_col = "#b45309"
+            bg_col = "#fffbeb"
+            wc_text = f"⚠ Lưu ý gần biên sàn/đế: {metrics_str}"
+            suffix = f" · Sàn/Đế ({metrics_str})"
+        else:
+            fg_col = "#15803d"
+            bg_col = "#f0fdf4"
+            wc_text = f"✓ Khoảng sáng sàn/đế an toàn: {metrics_str}"
+            suffix = f" · {metrics_str}"
+        self._set_var_if_dirty("workspace_clearance_var", wc_text)
+        if lbl_tl is not None:
+            tl_fg = fg_col if (not wc_ok or near_warn) else "#0f172a"
+            self._set_widget_config_if_dirty(lbl_tl, "traj_label_fg", foreground=tl_fg)
+        if lbl_wc is not None:
+            self._set_widget_config_if_dirty(lbl_wc, "lbl_workspace_clearance", bg=bg_col, fg=fg_col)
+        return suffix
+
+    @staticmethod
+    def _rot_matrix_to_rpy_deg(R_mat, prev_rpy_deg=None):
+        r00, r01 = float(R_mat[0, 0]), float(R_mat[0, 1])
+        r10, r11 = float(R_mat[1, 0]), float(R_mat[1, 1])
+        r20, r21, r22 = float(R_mat[2, 0]), float(R_mat[2, 1]), float(R_mat[2, 2])
+        sy = -r20
+        cy = math.hypot(r00, r10)
+        rz = 0.0 if cy < 1e-13 else math.atan2(r10, r00)
+        if cy < 1e-6:
+            delta_s = math.atan2(r01 if sy >= 0.0 else -r01, r11)
+            rx = (rz + delta_s) if sy >= 0.0 else (delta_s - rz)
+        else:
+            rx = math.atan2(r21, r22)
+        ry = math.atan2(sy, cy)
+        r_deg, p_deg, y_deg = (math.degrees(rx), math.degrees(ry), math.degrees(rz))
+        if prev_rpy_deg is not None and len(prev_rpy_deg) == 3:
+            pr0, pp0, py0 = (float(prev_rpy_deg[0]), float(prev_rpy_deg[1]), float(prev_rpy_deg[2]))
+            p_alt = (180.0 - p_deg) if p_deg >= 0.0 else (-180.0 - p_deg)
+            c1 = (
+                r_deg + 360.0 * round((pr0 - r_deg) / 360.0),
+                p_deg + 360.0 * round((pp0 - p_deg) / 360.0),
+                y_deg + 360.0 * round((py0 - y_deg) / 360.0),
+            )
+            c2_raw = (r_deg + 180.0, p_alt, y_deg + 180.0)
+            c2 = (
+                c2_raw[0] + 360.0 * round((pr0 - c2_raw[0]) / 360.0),
+                c2_raw[1] + 360.0 * round((pp0 - c2_raw[1]) / 360.0),
+                c2_raw[2] + 360.0 * round((py0 - c2_raw[2]) / 360.0),
+            )
+            d1 = (c1[0] - pr0) ** 2 + (c1[1] - pp0) ** 2 + (c1[2] - py0) ** 2
+            d2 = (c2[0] - pr0) ** 2 + (c2[1] - pp0) ** 2 + (c2[2] - py0) ** 2
+            return c1 if d1 <= d2 else c2
+        return (r_deg, p_deg, y_deg)
+
+    def _resolve_current_teach_joint_pose(self, q_deg=None):
+        from modules.thong_so_robot import Q_HOME_DO, Q_MIN_TOL_DO, Q_MAX_TOL_DO
+        d = self.__dict__
+        src = "home"
+        cand = None
+        lt = d.get("last_target")
+        lt_valid = (
+            lt is not None
+            and len(lt) == 6
+            and (bool(d.get("homed", False)) or any(abs(float(x)) > 1e-9 for x in lt))
+        )
+        if q_deg is not None:
+            if len(q_deg) != 6:
+                raise ValueError(f"Góc khớp dạy điểm phải có đủ 6 trục J1..J6 (nhận {len(q_deg)})")
+            cand = tuple(float(x) for x in q_deg)
+            src = "pose_arg"
+        elif lt_valid:
+            cand = tuple(float(x) for x in lt)
+            src = "last_target"
+        else:
+            j_entries = d.get("jog_entries") or ()
+            if len(j_entries) == 6:
+                raw_strs = [e.get().strip() if hasattr(e, "get") else str(e).strip() for e in j_entries]
+                home_strs = ("0", "90", "0", "0", "-90", "0")
+                is_edited = bool(d.get("_jog_entries_dirty", False)) or any(
+                    raw_strs[k] not in (home_strs[k], f"{float(Q_HOME_DO[k]):.1f}", f"{float(Q_HOME_DO[k]):g}")
+                    for k in range(6)
+                )
+                if all(raw_strs) and is_edited:
+                    cand = tuple(float(s) for s in raw_strs)
+                    src = "jog_entries"
+                elif not all(raw_strs) and bool(d.get("_jog_entries_dirty", False)):
+                    raise ValueError("Ô góc nhập chạy tay đang để trống; vui lòng nhập đủ 6 góc J1..J6")
+            if cand is None:
+                cand = tuple(float(x) for x in Q_HOME_DO)
+                src = "home"
+        for idx_q, q_v in enumerate(cand):
+            if not math.isfinite(q_v):
+                raise ValueError(f"Góc khớp dạy điểm K{idx_q + 1} không hữu hạn ({q_v!r})")
+            if not (float(Q_MIN_TOL_DO[idx_q]) <= q_v <= float(Q_MAX_TOL_DO[idx_q])):
+                raise ValueError(
+                    f"Góc khớp dạy điểm K{idx_q + 1} = {q_v:.2f}° vượt giới hạn hành trình [{Q_MIN_TOL_DO[idx_q]:g}°, {Q_MAX_TOL_DO[idx_q]:g}°]"
+                )
+        return cand, src
+
+    def _on_btn_teach_add(self):
+        try:
+            return self.teach_add_current_pose()
+        except Exception:
+            return None
+
+    def teach_add_current_pose(self, q_deg=None):
+        d = self.__dict__
+        try:
+            q_tup, src = self._resolve_current_teach_joint_pose(q_deg=q_deg)
+            fk_fn = _rt_sym("fk_all")
+            T_ee = fk_fn(np.radians(q_tup))[-1]
+            xyz_mm = (float(T_ee[0, 3]), float(T_ee[1, 3]), float(T_ee[2, 3]))
+            wps = d.get("teach_waypoints")
+            if wps is None:
+                wps = []
+                self.teach_waypoints = wps
+            prev_rpy = wps[-1]["rpy_deg"] if wps else None
+            rpy_deg = self._rot_matrix_to_rpy_deg(T_ee[:3, :3], prev_rpy_deg=prev_rpy)
+            wp = {
+                "index": len(wps) + 1,
+                "q_deg": q_tup,
+                "xyz_mm": xyz_mm,
+                "rpy_deg": rpy_deg,
+                "source": src,
+            }
+            wps.append(wp)
+            n_wp = len(wps)
+            if d.get("teach_status_var") is not None:
+                self.teach_status_var.set(f"Dạy điểm: {n_wp} điểm")
+            self._note_src(
+                f"Đã ghi điểm dạy #{n_wp} ({src}): J=({q_tup[0]:.2f}, {q_tup[1]:.2f}, {q_tup[2]:.2f}, {q_tup[3]:.2f}, {q_tup[4]:.2f}, {q_tup[5]:.2f})° → "
+                f"TCP=({xyz_mm[0]:.2f}, {xyz_mm[1]:.2f}, {xyz_mm[2]:.2f}) mm, RPY=({rpy_deg[0]:.2f}, {rpy_deg[1]:.2f}, {rpy_deg[2]:.2f})°",
+                "QUỸ ĐẠO",
+            )
+            return wp
+        except Exception as exc:
+            self._note_src(f"Không thể ghi điểm dạy: {exc}", "QUỸ ĐẠO")
+            raise
+
+    def teach_clear_waypoints(self):
+        d = self.__dict__
+        if self._is_motion_active() or d.get("validation_busy", False):
+            self._note_src("Không thể xóa điểm dạy khi robot đang chuyển động hoặc đang bận tính toán.", "QUỸ ĐẠO")
+            return False
+        wps = d.get("teach_waypoints")
+        if isinstance(wps, list):
+            wps.clear()
+        else:
+            self.teach_waypoints = []
+        if d.get("teach_status_var") is not None:
+            self.teach_status_var.set("Dạy điểm: 0 điểm")
+        self._note_src("Đã xóa toàn bộ danh sách điểm dạy trong RAM.", "QUỸ ĐẠO")
+        return 0
+
+    def teach_pop_last_waypoint(self):
+        d = self.__dict__
+        if self._is_motion_active() or d.get("validation_busy", False):
+            self._note_src("Không thể xóa điểm dạy khi robot đang chuyển động hoặc đang bận tính toán.", "QUỸ ĐẠO")
+            return False
+        wps = d.get("teach_waypoints")
+        if not wps:
+            self._note_src("Danh sách điểm dạy đang trống.", "QUỸ ĐẠO")
+            return 0
+        removed = wps.pop()
+        n_rem = len(wps)
+        if d.get("teach_status_var") is not None:
+            self.teach_status_var.set(f"Dạy điểm: {n_rem} điểm")
+        self._note_src(f"Đã hoàn tác điểm dạy #{removed.get('index', n_rem + 1)}; còn {n_rem} điểm.", "QUỸ ĐẠO")
+        return n_rem
+
+    def teach_export_waypoints(self, file_path):
+        """Xuất danh sách điểm dạy trong RAM ra tệp .xlsx (chuẩn sheet D2 + TEACH_JOINTS), .json hoặc .csv."""
+        import csv
+        import json as _json
+        from pathlib import Path
+        d = self.__dict__
+        wps = d.get("teach_waypoints") or ()
+        if not wps:
+            raise ValueError("Chưa có điểm dạy nào trong RAM để lưu")
+        out_p = Path(str(file_path)).expanduser()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        ext = out_p.suffix.lower()
+        rows_norm = []
+        for idx_w, wp in enumerate(wps, start=1):
+            q_t = tuple(float(v) for v in wp["q_deg"])
+            xyz_t = tuple(float(v) for v in wp["xyz_mm"])
+            rpy_t = tuple(float(v) for v in wp["rpy_deg"])
+            rows_norm.append({
+                "index": idx_w,
+                "q_deg": q_t,
+                "xyz_mm": xyz_t,
+                "rpy_deg": rpy_t,
+                "source": str(wp.get("source", "teach")),
+            })
+        if ext == ".json":
+            payload = {
+                "format": "DATN_TEACH_WAYPOINTS_V1",
+                "count": len(rows_norm),
+                "waypoints": rows_norm,
+            }
+            out_p.write_text(_json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        elif ext == ".xlsx":
+            import openpyxl
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "D2"
+            ws.append(["X", "Y", "Z", "Roll", "Pitch", "Yaw"])
+            for r in rows_norm:
+                ws.append([*r["xyz_mm"], *r["rpy_deg"]])
+            ws_j = wb.create_sheet(title="TEACH_JOINTS")
+            ws_j.append(["Index", "J1", "J2", "J3", "J4", "J5", "J6", "Source"])
+            for r in rows_norm:
+                ws_j.append([r["index"], *r["q_deg"], r["source"]])
+            wb.save(str(out_p))
+            wb.close()
+        elif ext == ".csv":
+            with out_p.open("w", encoding="utf-8", newline="") as fh:
+                wr = csv.writer(fh)
+                wr.writerow(["X", "Y", "Z", "Roll", "Pitch", "Yaw", "J1", "J2", "J3", "J4", "J5", "J6", "Source"])
+                for r in rows_norm:
+                    wr.writerow([*r["xyz_mm"], *r["rpy_deg"], *r["q_deg"], r["source"]])
+        else:
+            raise ValueError(f"Định dạng tệp điểm dạy không hỗ trợ ({ext!r}); hãy dùng .xlsx, .json hoặc .csv")
+        self._note_src(f"Đã lưu {len(rows_norm)} điểm dạy vào {out_p.name}", "QUỸ ĐẠO")
+        return len(rows_norm)
+
+    def teach_import_waypoints(self, file_path, *, auto_apply=False, append=False):
+        """Nạp danh sách điểm dạy từ tệp .json, .xlsx hoặc .csv vào RAM (hỗ trợ cả J1..J6 lẫn tọa độ X,Y,Z[,R,P,Y])."""
+        import csv
+        import json as _json
+        from pathlib import Path
+        d = self.__dict__
+        if self._is_motion_active() or d.get("validation_busy", False):
+            self._note_src("Không thể nạp tệp điểm dạy khi robot đang chuyển động hoặc đang bận tính toán.", "QUỸ ĐẠO")
+            return False
+        in_p = Path(str(file_path)).expanduser()
+        if not in_p.is_file():
+            raise FileNotFoundError(f"Không tìm thấy tệp điểm dạy: {in_p}")
+        ext = in_p.suffix.lower()
+        fk_fn = _rt_sym("fk_all")
+        from modules import dh_nghich
+        from modules.thong_so_robot import Q_MIN_TOL_DO, Q_MAX_TOL_DO
+        loaded_wps = []
+
+        if ext == ".json":
+            raw_obj = _json.loads(in_p.read_text(encoding="utf-8"))
+            raw_list = raw_obj.get("waypoints", raw_obj) if isinstance(raw_obj, dict) else raw_obj
+            if not isinstance(raw_list, list) or not raw_list:
+                raise ValueError("Tệp JSON điểm dạy không chứa danh sách waypoints hợp lệ")
+            prev_rpy = None
+            for item in raw_list:
+                q_t = tuple(float(v) for v in item["q_deg"])
+                if len(q_t) != 6 or not all(math.isfinite(v) for v in q_t):
+                    raise ValueError("Mỗi điểm dạy JSON phải có đủ 6 góc q_deg hữu hạn")
+                for idx_q, q_v in enumerate(q_t):
+                    if not (float(Q_MIN_TOL_DO[idx_q]) <= q_v <= float(Q_MAX_TOL_DO[idx_q])):
+                        raise ValueError(f"Góc khớp K{idx_q+1}={q_v:.2f}° trong tệp vượt giới hạn hành trình")
+                T_ee = fk_fn(np.radians(q_t))[-1]
+                xyz_t = tuple(float(v) for v in item["xyz_mm"]) if "xyz_mm" in item else (float(T_ee[0, 3]), float(T_ee[1, 3]), float(T_ee[2, 3]))
+                rpy_t = tuple(float(v) for v in item["rpy_deg"]) if "rpy_deg" in item else self._rot_matrix_to_rpy_deg(T_ee[:3, :3], prev_rpy_deg=prev_rpy)
+                prev_rpy = rpy_t
+                loaded_wps.append({
+                    "q_deg": q_t,
+                    "xyz_mm": xyz_t,
+                    "rpy_deg": rpy_t,
+                    "source": str(item.get("source", "file_json")),
+                })
+        elif ext in (".xlsx", ".csv"):
+            if ext == ".xlsx":
+                import openpyxl
+                wb = openpyxl.load_workbook(str(in_p), read_only=True, data_only=True)
+                try:
+                    ws = wb["TEACH_JOINTS"] if "TEACH_JOINTS" in wb.sheetnames else (wb["D2"] if "D2" in wb.sheetnames else wb.active)
+                    raw_rows = list(ws.iter_rows(values_only=True))
+                finally:
+                    wb.close()
+            else:
+                with in_p.open("r", encoding="utf-8-sig", newline="") as fh:
+                    raw_rows = list(csv.reader(fh))
+            if len(raw_rows) < 2:
+                raise ValueError("Tệp bảng điểm dạy phải có dòng tiêu đề và ít nhất 1 dòng dữ liệu")
+            hdr = [str(c or "").strip().upper() for c in raw_rows[0]]
+            col_map = {name: i for i, name in enumerate(hdr) if name}
+            has_joints = all(f"J{k}" in col_map for k in range(1, 7))
+            has_xyz = all(ax_n in col_map for ax_n in ("X", "Y", "Z"))
+            if not (has_joints or has_xyz):
+                raise ValueError("Bảng điểm dạy phải có cột J1..J6 hoặc X,Y,Z")
+            has_rpy = all(rn in col_map for rn in ("ROLL", "PITCH", "YAW"))
+            src_col = col_map.get("SOURCE")
+            prev_rpy = None
+            xyz_only_rows = []
+            rpy_only_rows = []
+            for r_vals in raw_rows[1:]:
+                if r_vals is None or all(v is None or str(v).strip() == "" for v in r_vals):
+                    continue
+                if has_joints and all(r_vals[col_map[f"J{k}"]] is not None and str(r_vals[col_map[f"J{k}"]]).strip() != "" for k in range(1, 7)):
+                    q_t = tuple(float(r_vals[col_map[f"J{k}"]]) for k in range(1, 7))
+                    for idx_q, q_v in enumerate(q_t):
+                        if not math.isfinite(q_v) or not (float(Q_MIN_TOL_DO[idx_q]) <= q_v <= float(Q_MAX_TOL_DO[idx_q])):
+                            raise ValueError(f"Góc khớp K{idx_q+1}={q_v}° vượt giới hạn hành trình")
+                    T_ee = fk_fn(np.radians(q_t))[-1]
+                    xyz_t = (
+                        tuple(float(r_vals[col_map[ax_n]]) for ax_n in ("X", "Y", "Z"))
+                        if has_xyz and all(r_vals[col_map[ax_n]] is not None for ax_n in ("X", "Y", "Z"))
+                        else (float(T_ee[0, 3]), float(T_ee[1, 3]), float(T_ee[2, 3]))
+                    )
+                    rpy_t = (
+                        tuple(float(r_vals[col_map[rn]]) for rn in ("ROLL", "PITCH", "YAW"))
+                        if has_rpy and all(r_vals[col_map[rn]] is not None for rn in ("ROLL", "PITCH", "YAW"))
+                        else self._rot_matrix_to_rpy_deg(T_ee[:3, :3], prev_rpy_deg=prev_rpy)
+                    )
+                    prev_rpy = rpy_t
+                    src_s = str(r_vals[src_col]).strip() if (src_col is not None and src_col < len(r_vals) and r_vals[src_col]) else f"file_{ext[1:]}"
+                    loaded_wps.append({"q_deg": q_t, "xyz_mm": xyz_t, "rpy_deg": rpy_t, "source": src_s})
+                elif has_xyz:
+                    xyz_t = tuple(float(r_vals[col_map[ax_n]]) for ax_n in ("X", "Y", "Z"))
+                    rpy_t = tuple(float(r_vals[col_map[rn]]) for rn in ("ROLL", "PITCH", "YAW")) if has_rpy else (180.0, 0.0, 0.0)
+                    xyz_only_rows.append(xyz_t)
+                    rpy_only_rows.append(rpy_t)
+            if xyz_only_rows and not loaded_wps:
+                P_in = np.asarray(xyz_only_rows, dtype=np.float64)
+                R_in = [dh_nghich.rpy_sang_R(math.radians(r[0]), math.radians(r[1]), math.radians(r[2])) for r in rpy_only_rows]
+                q_seed = np.radians(np.asarray(HOME_ANGLE, dtype=np.float64))
+                q_sol_rad, ik_errs, ik_jumps = dh_nghich.ik_lien_tuc(R_in, P_in, q_seed)
+                if ik_errs:
+                    raise ValueError(f"Tệp tọa độ chứa {len(ik_errs)} điểm ngoài vùng làm việc IK")
+                q_sol_deg = np.degrees(q_sol_rad)
+                for idx_s in range(len(P_in)):
+                    loaded_wps.append({
+                        "q_deg": tuple(float(v) for v in q_sol_deg[idx_s]),
+                        "xyz_mm": tuple(float(v) for v in P_in[idx_s]),
+                        "rpy_deg": tuple(float(v) for v in rpy_only_rows[idx_s]),
+                        "source": f"ik_{ext[1:]}",
+                    })
+        else:
+            raise ValueError(f"Định dạng tệp điểm dạy không hỗ trợ ({ext!r}); hãy dùng .xlsx, .json hoặc .csv")
+
+        if not loaded_wps:
+            raise ValueError("Không đọc được điểm dạy hợp lệ nào từ tệp")
+        wps = d.get("teach_waypoints")
+        if wps is None:
+            wps = []
+            self.teach_waypoints = wps
+        if not append:
+            wps.clear()
+        base_i = len(wps)
+        for off_i, wp_item in enumerate(loaded_wps, start=1):
+            wp_item["index"] = base_i + off_i
+            wps.append(wp_item)
+        if d.get("teach_status_var") is not None:
+            self.teach_status_var.set(f"Dạy điểm: {len(wps)} điểm")
+        self._note_src(f"Đã nạp {len(loaded_wps)} điểm dạy từ {in_p.name} (tổng {len(wps)} điểm).", "QUỸ ĐẠO")
+        if auto_apply and len(wps) >= 2:
+            return self.teach_apply_as_trajectory(auto_calculate=True)
+        return len(wps)
+
+    def _on_btn_teach_save(self):
+        from tkinter import filedialog
+        if not (self.__dict__.get("teach_waypoints") or ()):
+            self._note_src("Chưa có điểm dạy nào trong RAM để lưu.", "QUỸ ĐẠO")
+            return False
+        fp = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Lưu danh sách điểm dạy (Excel D2 / JSON / CSV)",
+            defaultextension=".xlsx",
+            filetypes=[("Excel D2 (*.xlsx)", "*.xlsx"), ("JSON (*.json)", "*.json"), ("CSV (*.csv)", "*.csv")],
+        )
+        if not fp:
+            return False
+        try:
+            return self.teach_export_waypoints(fp)
+        except Exception as exc:
+            self._note_src(f"Lỗi lưu điểm dạy: {exc}", "QUỸ ĐẠO")
+            return False
+
+    def _on_btn_teach_load(self):
+        from tkinter import filedialog
+        if self._is_motion_active() or self.__dict__.get("validation_busy", False):
+            self._note_src("Không thể nạp điểm dạy khi robot đang chạy hoặc bận tính toán.", "QUỸ ĐẠO")
+            return False
+        fp = filedialog.askopenfilename(
+            parent=self.root,
+            title="Nạp danh sách điểm dạy (Excel D2 / JSON / CSV)",
+            filetypes=[("Tệp điểm dạy (*.xlsx *.json *.csv)", "*.xlsx *.json *.csv"), ("Excel (*.xlsx)", "*.xlsx"), ("JSON (*.json)", "*.json")],
+        )
+        if not fp:
+            return False
+        try:
+            return self.teach_import_waypoints(fp, auto_apply=False)
+        except Exception as exc:
+            self._note_src(f"Lỗi nạp điểm dạy: {exc}", "QUỸ ĐẠO")
+            return False
+
+    def teach_apply_as_trajectory(self, auto_calculate=True):
+        d = self.__dict__
+        if self._is_motion_active() or d.get("validation_busy", False):
+            self._note_src("Không thể nạp chuỗi điểm dạy khi robot đang chuyển động hoặc đang bận tính toán.", "QUỸ ĐẠO")
+            return False
+        wps = d.get("teach_waypoints") or ()
+        if len(wps) < 2:
+            self._note_src(f"Cần ít nhất 2 điểm dạy trong RAM để tạo quỹ đạo D2 (hiện có {len(wps)} điểm).", "QUỸ ĐẠO")
+            return False
+        kept_p = []
+        kept_rpy = []
+        kept_q = []
+        kept_rows = []
+        dup_rows = []
+        for idx_w, wp in enumerate(wps):
+            xyz = tuple(float(v) for v in wp["xyz_mm"])
+            rpy = tuple(float(v) for v in wp["rpy_deg"])
+            q_w = tuple(float(v) for v in wp["q_deg"])
+            if kept_p:
+                dp_norm = math.sqrt((xyz[0] - kept_p[-1][0]) ** 2 + (xyz[1] - kept_p[-1][1]) ** 2 + (xyz[2] - kept_p[-1][2]) ** 2)
+                drpy_norm = math.sqrt((rpy[0] - kept_rpy[-1][0]) ** 2 + (rpy[1] - kept_rpy[-1][1]) ** 2 + (rpy[2] - kept_rpy[-1][2]) ** 2)
+                if dp_norm <= 1e-6 and drpy_norm <= 1e-4:
+                    dup_rows.append(idx_w + 1)
+                    continue
+            kept_p.append(xyz)
+            kept_rpy.append(rpy)
+            kept_q.append(q_w)
+            kept_rows.append(idx_w + 1)
+        if len(kept_p) < 2:
+            self._note_src("Chuỗi điểm dạy cần ít nhất 2 tư thế phân biệt (không trùng tọa độ liên tiếp) để tạo quỹ đạo D2.", "QUỸ ĐẠO")
+            return False
+        p_arr = np.ascontiguousarray(kept_p, dtype=np.float64)
+        rpy_arr = np.ascontiguousarray(kept_rpy, dtype=np.float64)
+        rows_arr = np.ascontiguousarray(kept_rows, dtype=np.int64)
+        raw_teach = {
+            "worksheet": "TEACH_RAM",
+            "xyz_columns": (0, 1, 2),
+            "rpy_columns": (3, 4, 5),
+            "removed_duplicate_rows": dup_rows,
+            "input_P": p_arr,
+            "input_RPY": rpy_arr,
+            "input_rows": rows_arr,
+            "units": "mm",
+            "teach_q_deg": np.ascontiguousarray(kept_q, dtype=np.float64),
+        }
+        replan_id_tc = d.get("limit_replan_id")
+        if replan_id_tc is not None:
+            self._cancel_tracked_after(replan_id_tc)
+            self.limit_replan_id = None
+        self.load_generation = d.get("load_generation", 0) + 1
+        self.validation_busy = False
+        self._paused_segments = None
+        self._paused_stream_index = None
+        self._paused_remaining = None
+        self.paused = False
+        self.excel_path = None
+        self.d2_path = "TEACH_RAM"
+        self.raw_d2_path = "TEACH_RAM"
+        self.raw_d2 = raw_teach
+        self.raw_d2_points = p_arr
+        self.raw_d2_rpy = rpy_arr
+        self.raw_d2_rows = rows_arr
+        is_6d_d2, orient_summary = self._format_d2_orientation_summary(raw_teach)
+        self.raw_d2_info = {
+            "worksheet": "TEACH_RAM",
+            "xyz_columns": (0, 1, 2),
+            "rpy_columns": (3, 4, 5),
+            "orientation_summary": orient_summary,
+        }
+        self.points = None
+        self.plan = None
+        self.segments = None
+        self.pvt_segments = None
+        self._prepacked_move_payloads = None
+        self._prepacked_move_view = None
+        self._prepacked_pvt_payloads = None
+        self._prepacked_pvt_frames = None
+        self._prepacked_pvt_view = None
+        self._auto_timing_cache = None
+        self._last_calc_motion_opts_sig = None
+        self.calc_time_click_state = 0
+        p0, pn = p_arr[0], p_arr[-1]
+        n_pts = len(p_arr)
+        if "d2_info_text" in d:
+            mode_tag = "6D RPY" if is_6d_d2 else "3D XYZ"
+            self._set_var_if_dirty(
+                "d2_info_text",
+                f"D2 [TEACH {mode_tag}]: {n_pts} điểm | P0=({p0[0]:.1f}, {p0[1]:.1f}, {p0[2]:.1f}) → Pn=({pn[0]:.1f}, {pn[1]:.1f}, {pn[2]:.1f}) mm",
+            )
+        self._update_trajectory_badge("loaded")
+        self._note_src(
+            f"Đã chuyển {n_pts} điểm dạy trong RAM thành quỹ đạo D2 chuẩn ({orient_summary}, bỏ qua {len(dup_rows)} điểm trùng).",
+            "QUỸ ĐẠO",
+        )
+        if auto_calculate:
+            t_entries = d.get("timing_entries")
+            if isinstance(t_entries, dict) and "Bước d1 mm" in t_entries:
+                sp_ent = t_entries["Bước d1 mm"]
+                if hasattr(sp_ent, "get") and not sp_ent.get().strip():
+                    sp_ent.insert(0, "2")
+            ppr_now = self._get_motor_ppr()
+            use_pvt_now = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get())
+            def_v = "9" if (ppr_now > 400 and not use_pvt_now) else "50"
+            def_a = "5" if (ppr_now > 400 and not use_pvt_now) else "10"
+            for v_ent in (d.get("trajectory_vmax_entries") or ()):
+                if hasattr(v_ent, "get") and not v_ent.get().strip():
+                    v_ent.insert(0, def_v)
+            for a_ent in (d.get("trajectory_amax_entries") or ()):
+                if hasattr(a_ent, "get") and not a_ent.get().strip():
+                    a_ent.insert(0, def_a)
+            self._calculate_trajectory_time()
+            return bool(self.__dict__.get("points") is not None and (self.__dict__.get("segments") or self.__dict__.get("pvt_segments")))
+        return True
+
+    def _get_motion_options(self):
+        d = self.__dict__
+        ppr = self._get_motor_ppr()
+        use_pvt = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get())
+        use_zvd = bool(d.get("use_zvd_var") is not None and d["use_zvd_var"].get())
+        use_toppra = bool(d.get("use_toppra_var") is not None and d["use_toppra_var"].get())
+        lag_mm = self._get_brush_lag_mm()
+        return (ppr, use_pvt, use_zvd, use_toppra, lag_mm)
+
+    @staticmethod
+    def _is_pvt_dt_auto(val):
+        if val is None:
+            return True
+        raw = str(val).strip().lower()
+        return (not raw) or ("auto" in raw) or ("tự" in raw) or ("tu dong" in raw)
+
+    @staticmethod
+    def _parse_pvt_dt_s(val, default=0.01):
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            fval = float(val)
+            if 0.002 <= fval <= 0.06:
+                return fval
+            if 2.0 <= fval <= 60.0:
+                return fval * 1e-3
+            return default
+        raw = str(val or "").strip().lower()
+        if ("auto" in raw) or ("tự" in raw) or ("tu dong" in raw):
+            return default
+        if "250 hz" in raw or "0.004" in raw or raw in ("4", "4ms", "4 ms") or raw.startswith("4 ") or raw.startswith("4ms"):
+            return 0.004
+        if "200 hz" in raw or "0.005" in raw or raw in ("5", "5ms", "5 ms") or raw.startswith("5 ") or raw.startswith("5ms"):
+            return 0.005
+        if "100 hz" in raw or "0.01" in raw or raw in ("10", "10ms", "10 ms") or raw.startswith("10 ") or raw.startswith("10ms"):
+            return 0.01
+        if "50 hz" in raw or "0.02" in raw or raw in ("20", "20ms", "20 ms") or raw.startswith("20 ") or raw.startswith("20ms"):
+            return 0.02
+        for tok in raw.replace("(", " ").replace(")", " ").replace("ms", " ").split():
+            try:
+                fv = float(tok)
+                if 0.002 <= fv <= 0.06:
+                    return fv
+                if 2.0 <= fv <= 60.0:
+                    return fv * 1e-3
+            except ValueError:
+                continue
+        return default
+
+    def _resolve_auto_pvt_dt_s(self, raw_data=None, spacing_mm=None, baud=None):
+        d = self.__dict__
+        if baud is not None:
+            b_val = int(baud)
+        else:
+            b_raw = d.get("_active_baud_rate")
+            if not b_raw:
+                try:
+                    b_var = d.get("baud_rate")
+                    b_raw = int(str(b_var.get()).strip()) if b_var is not None else int(d.get("_active_baud_val", 460800) or 460800)
+                except Exception:
+                    b_raw = int(d.get("_active_baud_val", 460800) or 460800)
+            b_val = int(b_raw or 460800)
+        src_data = raw_data if raw_data is not None else d.get("raw_d2")
+        if src_data is not None and not (isinstance(src_data, dict) and src_data.get("input_P") is not None):
+            try:
+                src_data = self._normalize_raw_d2_in_ram(src_data)
+            except Exception:
+                pass
+        eff_sp = 2.0
+        if spacing_mm is not None:
+            try:
+                sp_v = float(spacing_mm)
+                if math.isfinite(sp_v) and sp_v > 0.0:
+                    eff_sp = sp_v
+            except (TypeError, ValueError):
+                pass
+        else:
+            t_entries = d.get("timing_entries")
+            if isinstance(t_entries, dict) and "Bước d1 mm" in t_entries:
+                try:
+                    raw_sp = t_entries["Bước d1 mm"].get().strip()
+                    if raw_sp:
+                        sp_v = float(raw_sp)
+                        if math.isfinite(sp_v) and sp_v > 0.0:
+                            eff_sp = sp_v
+                except Exception:
+                    pass
+        eff_sp = max(eff_sp, 1e-3)
+        path_len_mm = 0.0
+        n_pts = 0
+        high_curv = False
+        if isinstance(src_data, dict) and src_data.get("input_P") is not None:
+            try:
+                p_arr = np.asarray(src_data["input_P"], dtype=np.float64)
+                if p_arr.ndim == 2 and p_arr.shape[0] >= 2 and p_arr.shape[1] >= 3:
+                    n_pts = int(p_arr.shape[0])
+                    diffs = np.diff(p_arr[:, :3], axis=0)
+                    lens = np.linalg.norm(diffs, axis=1)
+                    path_len_mm = float(np.sum(lens))
+                    valid_u = diffs[lens > 1e-4] / lens[lens > 1e-4, None]
+                    if len(valid_u) >= 2:
+                        dots = np.sum(valid_u[:-1] * valid_u[1:], axis=1)
+                        if float(np.min(dots)) <= 0.70:
+                            high_curv = True
+            except Exception:
+                pass
+        else:
+            pts_cur = d.get("points")
+            if pts_cur is not None and len(pts_cur) >= 2:
+                n_pts = len(pts_cur)
+                try:
+                    if float(pts_cur[-1][0]) > 30.0:
+                        return 0.01
+                except Exception:
+                    pass
+        est_pts = max(n_pts, int(math.ceil(path_len_mm / eff_sp))) if path_len_mm > 0.0 else n_pts
+        if path_len_mm > 2000.0 or est_pts > 1500:
+            return 0.01
+        if b_val >= 2000000 and high_curv and bool(d.get("supports_pvt_batch", True)):
+            return 0.004
+        if b_val >= 921600:
+            return 0.005
+        if high_curv and 0.0 < path_len_mm <= 600.0:
+            return 0.005
+        return 0.01
+
+    def _get_pvt_dt_s(self, raw_data=None, spacing_mm=None, baud=None):
+        d = self.__dict__
+        pv = d.get("pvt_dt_ms_var") or d.get("pvt_dt_var")
+        try:
+            raw_mode = pv.get() if pv is not None else d.get("_pvt_dt_mode_val", "Tự động (Auto)")
+        except Exception:
+            raw_mode = d.get("_pvt_dt_mode_val", "Tự động (Auto)")
+        if self._is_pvt_dt_auto(raw_mode):
+            return self._resolve_auto_pvt_dt_s(raw_data=raw_data, spacing_mm=spacing_mm, baud=baud)
+        return self._parse_pvt_dt_s(raw_mode, default=0.01)
+
+    def set_pvt_dt_ms(self, val):
+        if self._is_motion_active():
+            self._note_src("Không thể đổi chu kỳ khung PVT khi robot đang chạy hoặc tạm dừng!", "HỆ THỐNG")
+            return self._get_pvt_dt_s()
+        if self._is_pvt_dt_auto(val):
+            label = "Tự động (Auto)"
+            self._pvt_dt_mode_val = label
+            pv = self.__dict__.get("pvt_dt_ms_var") or self.__dict__.get("pvt_dt_var")
+            if pv is not None:
+                pv.set(label)
+            dt_s = self._resolve_auto_pvt_dt_s()
+            self._pvt_dt_s_val = dt_s
+            self.calc_time_click_state = 0
+            self._limits_edited()
+            return dt_s
+        dt_s = self._parse_pvt_dt_s(val, default=0.01)
+        label = (
+            "4 ms (250 Hz)" if abs(dt_s - 0.004) < 1e-6 else
+            ("5 ms (200 Hz)" if abs(dt_s - 0.005) < 1e-6 else
+             ("10 ms (100 Hz)" if abs(dt_s - 0.01) < 1e-6 else
+              ("20 ms (50 Hz)" if abs(dt_s - 0.02) < 1e-6 else f"{dt_s * 1000.0:g} ms ({int(round(1.0 / dt_s))} Hz)")))
+        )
+        self._pvt_dt_mode_val = label
+        self._pvt_dt_s_val = dt_s
+        pv = self.__dict__.get("pvt_dt_ms_var") or self.__dict__.get("pvt_dt_var")
+        if pv is not None:
+            pv.set(label)
+        self.calc_time_click_state = 0
+        self._limits_edited()
+        return dt_s
+
+    @staticmethod
+    def _format_silicon_perf_text(diag, active_baud=None, pvt_batch_active=None, mcu_cushion_ms=None, host_q46_active=None):
+        if not isinstance(diag, dict):
+            return None
+        clk_hz = float(diag.get("system_core_clock_hz") or diag.get("system_core_clock") or 550000000.0)
+        if clk_hz <= 0.0:
+            clk_hz = 550000000.0
+        clk_mhz = clk_hz * 1e-6
+        fill_cyc = int(diag.get("fill_max_cycles", 0) or 0)
+        fill_us = (fill_cyc * 1e6 / clk_hz) if fill_cyc > 0 else 0.0
+        dma_pct = diag.get("dma_fill_cpu_pct")
+        if dma_pct is None:
+            dma_pct = 100.0 * fill_us / 320.0
+        isr_pct = diag.get("isr_cpu_pct")
+        if isr_pct is None:
+            sup_hz = float(diag.get("supervisor_hz") or 1000.0)
+            sup_cyc = float(diag.get("supervisor_max_cycles", 0) or 0.0)
+            sup_pct = 100.0 * sup_cyc / max(1.0, clk_hz / max(1.0, sup_hz))
+            isr_pct = min(100.0, float(dma_pct) + sup_pct)
+        parts = [
+            f"H723 @ {clk_mhz:.0f} MHz",
+            f"DMA fill: {fill_us:.1f} µs ({fill_cyc} cyc)",
+            f"ISR CPU: {float(dma_pct):.2f}%/320µs (tổng {float(isr_pct):.2f}%)",
+        ]
+        if active_baud:
+            parts.append(f"UART {int(active_baud):,} bps")
+        temp_c = diag.get("mcu_temp_c")
+        vdda_mv = diag.get("vdda_mv")
+        if temp_c is not None or vdda_mv is not None:
+            t_str = f"{int(round(float(temp_c)))}°C" if (temp_c is not None and math.isfinite(float(temp_c))) else "--°C"
+            v_str = f"{float(vdda_mv) * 0.001:.2f}V" if (vdda_mv is not None and math.isfinite(float(vdda_mv))) else "--V"
+            parts.append(f"{t_str} · {v_str}")
+        ovf = int(diag.get("uart_rx_overrun", 0) or 0)
+        if ovf > 0:
+            parts.append(f"ORE={ovf}")
+        cordic_ok = diag.get("cordic_ok")
+        if cordic_ok is not None:
+            parts.append("CORDIC: OK" if cordic_ok else "CORDIC: ERR")
+        fmac_ok = diag.get("fmac_ok")
+        if fmac_ok is not None:
+            parts.append("FMAC: OK" if fmac_ok else "FMAC: ERR")
+        mdma_ok = diag.get("mdma_ok")
+        if mdma_ok is not None:
+            parts.append("MDMA: OK" if mdma_ok else "MDMA: ERR")
+        iocomp_ok = diag.get("iocomp_ready")
+        if iocomp_ok is not None:
+            parts.append("IOComp: OK" if iocomp_ok else "IOComp: --")
+        if host_q46_active is True:
+            parts.append("Q46·Host · PVT×3" if pvt_batch_active is True else "Q46·Host")
+        elif pvt_batch_active is True:
+            parts.append("PVT×3")
+        elif pvt_batch_active is False:
+            parts.append("PVT×1")
+        if mcu_cushion_ms is not None and math.isfinite(float(mcu_cushion_ms)) and (float(mcu_cushion_ms) > 0.0 or mdma_ok is not None):
+            parts.append(f"Đệm MCU: {int(round(max(0.0, float(mcu_cushion_ms))))} ms")
+        return " · ".join(parts)
+
+    def _should_use_host_q46(self) -> bool:
+        d = self.__dict__
+        if not bool(d.get("supports_pvt", True)) or not bool(d.get("_supports_pvt_q46", True)):
+            return False
+        link_obj = d.get("link")
+        if link_obj is not None and not bool(link_obj.__dict__.get("_supports_pvt_q46", True)):
+            return False
+        qv = d.get("use_host_q46_var")
+        want_q46 = bool(qv.get()) if qv is not None else bool(d.get("_use_host_q46_bool", True))
+        if not want_q46:
+            return False
+        av = d.get("use_adaptive_pvt_var")
+        ad_on = bool(av.get()) if av is not None else bool(d.get("_use_adaptive_pvt_bool", True))
+        baud_cur = int(d.get("_active_baud_rate") or d.get("_active_baud_val") or (getattr(link_obj, "active_baud", 460800) if link_obj is not None else 460800) or 460800)
+        return bool(ad_on or baud_cur >= 921600)
+
+    def _apply_silicon_diagnostic_ui(self, diag_parsed):
+        if not isinstance(diag_parsed, dict):
+            return None
+        d = self.__dict__
+        link_obj = d.get("link")
+        pvt_batch_on = None
+        q46_on = None
+        if bool(d.get("supports_pvt", True)):
+            active_k = d.get("_active_stream_cmd_kind")
+            link_k = link_obj.__dict__.get("stream_cmd_kind") if link_obj is not None else None
+            if d.get("running", False) or (link_obj is not None and link_obj.__dict__.get("stream_segments") is not None):
+                eff_k = link_k if link_k in _PVT_STREAM_KINDS else active_k
+                if eff_k == PVT_Q46:
+                    q46_on = True
+                    pvt_batch_on = None
+                elif eff_k == PVT_BATCH:
+                    q46_on = False
+                    pvt_batch_on = True
+                elif eff_k == PVT:
+                    q46_on = False
+                    pvt_batch_on = False
+            if pvt_batch_on is None and q46_on is None:
+                pvt_batch_on = bool(
+                    d.get("supports_pvt_batch", True)
+                    and (link_obj is None or getattr(link_obj, "supports_pvt_batch", True))
+                )
+                if self._should_use_host_q46():
+                    use_pvt_explicit = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get())
+                    q46_on = True
+                    if use_pvt_explicit:
+                        pvt_batch_on = None
+        cush_ms = self.get_mcu_cushion_ms()
+        perf_txt = self._format_silicon_perf_text(
+            diag_parsed,
+            active_baud=d.get("_active_baud_rate"),
+            pvt_batch_active=pvt_batch_on,
+            mcu_cushion_ms=cush_ms,
+            host_q46_active=q46_on,
+        )
+        if perf_txt:
+            self._set_var_if_dirty("hw_diagnostic_var", perf_txt)
+        lbl_diag = d.get("lbl_hw_diagnostic")
+        if lbl_diag is not None:
+            temp_c = diag_parsed.get("mcu_temp_c")
+            vdda_mv = diag_parsed.get("vdda_mv")
+            tc_v = float(temp_c) if (temp_c is not None and math.isfinite(float(temp_c))) else None
+            vd_v = float(vdda_mv) if (vdda_mv is not None and math.isfinite(float(vdda_mv))) else None
+            if (tc_v is not None and tc_v >= 85.0) or (vd_v is not None and vd_v < 2900.0):
+                fg_d = "#dc2626"
+            elif (
+                (tc_v is not None and tc_v >= 75.0)
+                or (vd_v is not None and vd_v < 3050.0)
+                or diag_parsed.get("cordic_ok") is False
+                or diag_parsed.get("fmac_ok") is False
+                or diag_parsed.get("mdma_ok") is False
+            ):
+                fg_d = "#b45309"
+            else:
+                fg_d = "#0f766e"
+            self._set_widget_config_if_dirty(lbl_diag, "lbl_hw_diagnostic_fg", foreground=fg_d)
+        return perf_txt
+
+    def get_mcu_cushion_ms(self) -> float:
+        d = self.__dict__
+        link_obj = d.get("link")
+        if link_obj is None:
+            return 0.0
+        if not d.get("running", False) and link_obj.__dict__.get("stream_segments") is None:
+            return 0.0
+        return float(link_obj.mcu_cushion_ms)
+
+    @property
+    def mcu_cushion_ms(self) -> float:
+        return self.get_mcu_cushion_ms()
+
+    def _refresh_mcu_cushion_ui(self, force_reset=False):
+        d = self.__dict__
+        c_ms = 0.0 if force_reset else self.get_mcu_cushion_ms()
+        if "mcu_cushion_var" in d:
+            self._set_var_if_dirty("mcu_cushion_var", f"Đệm MCU: {int(round(max(0.0, c_ms)))} ms")
+        last_diag = d.get("last_diagnostic")
+        if isinstance(last_diag, dict):
+            self._apply_silicon_diagnostic_ui(last_diag)
+        return c_ms
+
+    def _on_host_q46_toggled(self):
+        d = self.__dict__
+        try:
+            self._use_host_q46_bool = bool(self.use_host_q46_var.get())
+        except Exception:
+            self._use_host_q46_bool = True
+        pvt_segs = d.get("pvt_segments")
+        if pvt_segs and not self._is_motion_active():
+            try:
+                self._refresh_pvt_stream_slab(pvt_segs)
+            except Exception:
+                pass
+        last_diag = d.get("last_diagnostic")
+        if isinstance(last_diag, dict):
+            self._apply_silicon_diagnostic_ui(last_diag)
+
+    def _on_adaptive_pvt_toggled(self):
+        d = self.__dict__
+        try:
+            self._use_adaptive_pvt_bool = bool(self.use_adaptive_pvt_var.get())
+        except Exception:
+            self._use_adaptive_pvt_bool = True
+        pvt_segs = d.get("pvt_segments")
+        if pvt_segs and not self._is_motion_active():
+            try:
+                self._refresh_pvt_stream_slab(pvt_segs)
+            except Exception:
+                pass
+
+    def _maybe_coalesce_pvt_segments(self, pvt_segs, *, force=None):
+        if not pvt_segs:
+            self.coalesced_pvt_segments = None
+            self._last_pvt_coalesce_stats = None
+            return pvt_segs
+        d = self.__dict__
+        if force is None:
+            av = d.get("use_adaptive_pvt_var")
+            enabled = bool(av.get()) if av is not None else bool(d.get("_use_adaptive_pvt_bool", True))
+        else:
+            enabled = bool(force)
+        n_raw = len(pvt_segs)
+        if not enabled or n_raw < 2:
+            self.coalesced_pvt_segments = pvt_segs if isinstance(pvt_segs, (list, tuple, np.ndarray, _Q46SegmentsView)) else list(pvt_segs)
+            self._last_pvt_coalesce_stats = {"raw_count": n_raw, "coalesced_count": n_raw, "reduction_pct": 0.0}
+            return pvt_segs
+        coal_fn = _rt_sym("coalesce_collinear_pvt_segments")
+        if callable(coal_fn):
+            try:
+                vs_kw = None
+                if not isinstance(pvt_segs, (np.ndarray, _Q46SegmentsView)):
+                    first_s = pvt_segs[0]
+                    if not isinstance(first_s, (dict, np.ndarray)) and getattr(first_s, "_vel_scale", None) is None:
+                        vs_kw = 0.16 if Link._detect_pvt_prescaled(pvt_segs) else 1.0
+                max_r_kw = (200000.0, 200000.0, 200000.0, 50000.0, 50000.0, 50000.0) if (self._get_motor_ppr() > 400 or bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) or vs_kw is not None) else 50000.0
+                merged_raw = coal_fn(pvt_segs, max_rate=max_r_kw, vel_scale=vs_kw)
+                merged = merged_raw if isinstance(merged_raw, (list, tuple, np.ndarray)) else list(merged_raw)
+                if len(merged) > 0:
+                    n_m = len(merged)
+                    red = max(0.0, (1.0 - float(n_m) / float(n_raw)) * 100.0)
+                    self.coalesced_pvt_segments = merged
+                    self._last_pvt_coalesce_stats = {"raw_count": n_raw, "coalesced_count": n_m, "reduction_pct": round(red, 2)}
+                    return merged
+            except Exception:
+                pass
+        self.coalesced_pvt_segments = pvt_segs if isinstance(pvt_segs, (list, tuple, np.ndarray, _Q46SegmentsView)) else list(pvt_segs)
+        self._last_pvt_coalesce_stats = {"raw_count": n_raw, "coalesced_count": n_raw, "reduction_pct": 0.0}
+        return pvt_segs
+
+    def _refresh_pvt_stream_slab(self, pvt_segs, precomputed_coalesced=None):
+        if not pvt_segs:
+            self.coalesced_pvt_segments = None
+            self.q46_segments = None
+            self._prepacked_pvt_slab_buf = None
+            self._prepacked_pvt_slab_view = None
+            self._prepacked_pvt_slab_spans = None
+            self._prepacked_pvt_seg_to_span = None
+            self._prepacked_pvt_q46_slab_buf = None
+            self._prepacked_pvt_q46_slab_view = None
+            self._prepacked_pvt_q46_slab_spans = None
+            self._prepacked_pvt_q46_seg_to_span = None
+            self._prepacked_pvt_slab_key = None
+            self._prepacked_coalesced_pvt_payloads = None
+            return None
+        d = self.__dict__
+        av = d.get("use_adaptive_pvt_var")
+        use_ad = bool(av.get()) if av is not None else bool(d.get("_use_adaptive_pvt_bool", True))
+        qv = d.get("use_host_q46_var")
+        use_q46 = bool(qv.get()) if qv is not None else bool(d.get("_use_host_q46_bool", True))
+        if use_ad and precomputed_coalesced is not None and len(precomputed_coalesced) > 0:
+            eff_segs = precomputed_coalesced if isinstance(precomputed_coalesced, (list, tuple, np.ndarray, _Q46SegmentsView)) else list(precomputed_coalesced)
+            n_raw = len(pvt_segs)
+            n_m = len(eff_segs)
+            red = max(0.0, (1.0 - float(n_m) / float(max(1, n_raw))) * 100.0)
+            self.coalesced_pvt_segments = eff_segs
+            self._last_pvt_coalesce_stats = {"raw_count": n_raw, "coalesced_count": n_m, "reduction_pct": round(red, 2)}
+        else:
+            eff_segs = self._maybe_coalesce_pvt_segments(pvt_segs, force=use_ad)
+        slab_buf, slab_view, slab_spans, seg_to_span = Link._pack_pvt_slab(eff_segs, velocities_prescaled=False, start_seq=0)
+        self._prepacked_pvt_slab_buf = slab_buf
+        self._prepacked_pvt_slab_view = slab_view
+        self._prepacked_pvt_slab_spans = slab_spans
+        self._prepacked_pvt_seg_to_span = seg_to_span
+        if use_q46 and bool(d.get("_supports_pvt_q46", True)):
+            q46_buf, q46_view, q46_spans, q46_s2s, q46_segs = Link._pack_pvt_q46_slab(eff_segs, velocities_prescaled=False, start_seq=0)
+            self._prepacked_pvt_q46_slab_buf = q46_buf
+            self._prepacked_pvt_q46_slab_view = q46_view
+            self._prepacked_pvt_q46_slab_spans = q46_spans
+            self._prepacked_pvt_q46_seg_to_span = q46_s2s
+            self.q46_segments = q46_segs
+        else:
+            self._prepacked_pvt_q46_slab_buf = None
+            self._prepacked_pvt_q46_slab_view = None
+            self._prepacked_pvt_q46_slab_spans = None
+            self._prepacked_pvt_q46_seg_to_span = None
+            self.q46_segments = None
+        if eff_segs is pvt_segs and d.get("_prepacked_pvt_payloads") is not None:
+            self._prepacked_coalesced_pvt_payloads = d.get("_prepacked_pvt_payloads")
+        else:
+            pack_pvt_fn = _rt_sym("pack_pvt_frames_batch")
+            raw_c = pack_pvt_fn(eff_segs, as_bytes=True)
+            arr_c = np.frombuffer(raw_c, dtype=np.uint8).reshape((len(eff_segs), 60))
+            self._prepacked_coalesced_pvt_payloads = np.ascontiguousarray(arr_c[:, 6:58]).tobytes()
+        self._prepacked_pvt_slab_key = (id(pvt_segs), len(pvt_segs), use_ad, use_q46, bool(d.get("_supports_pvt_q46", True)))
+        return eff_segs
+
+    def get_stream_pvt_segments(self, pvt_segs=None):
+        d = self.__dict__
+        src = pvt_segs if pvt_segs is not None else d.get("pvt_segments")
+        if not src:
+            return None
+        av = d.get("use_adaptive_pvt_var")
+        use_ad = bool(av.get()) if av is not None else bool(d.get("_use_adaptive_pvt_bool", True))
+        qv = d.get("use_host_q46_var")
+        use_q46 = bool(qv.get()) if qv is not None else bool(d.get("_use_host_q46_bool", True))
+        want_key = (id(src), len(src), use_ad, use_q46, bool(d.get("_supports_pvt_q46", True)))
+        if d.get("_prepacked_pvt_slab_key") != want_key or d.get("_prepacked_pvt_slab_view") is None:
+            self._refresh_pvt_stream_slab(src)
+        return d.get("coalesced_pvt_segments") if use_ad and d.get("coalesced_pvt_segments") else src
+
+    @staticmethod
+    def _build_motion_mode_info(*, ppr=400, use_pvt=False, use_zvd=False, use_toppra=False, lag_mm=0.0, dt_s=None, pvt_segments=None, shaper_mode=None, corner_blend_mm=0.0):
+        sm_code = str(shaper_mode).upper() if shaper_mode is not None else ("ZVD" if use_zvd else "OFF")
+        if not use_zvd or sm_code in ("OFF", "NONE"):
+            shaper_lbl = "None"
+            sm_code = "OFF"
+        elif sm_code == "EI":
+            shaper_lbl = "EI (±28%)"
+        else:
+            shaper_lbl = "ZVD 16.6Hz"
+            sm_code = "ZVD"
+        info = {
+            "mode": "PVT Q17.46 (0x26)" if use_pvt else "MOVE Legacy",
+            "shaper": shaper_lbl,
+            "shaper_mode": sm_code,
+            "planner": "TOPP-RA" if use_toppra else "S-Curve",
+            "ppr": int(ppr),
+            "slot_us": 2.5 if use_pvt else 10000.0,
+            "lag_mm": float(lag_mm),
+            "corner_blend_mm": float(corner_blend_mm),
+        }
+        eff_dt = float(dt_s) if (dt_s is not None and float(dt_s) > 0.0) else None
+        if use_pvt and pvt_segments is not None and len(pvt_segments) > 0:
+            try:
+                seg0_slots = float(pvt_segments[0][0])
+                if seg0_slots > 0.0:
+                    eff_dt = seg0_slots * 2.5e-6
+            except Exception:
+                pass
+        if use_pvt and eff_dt is not None and eff_dt > 0.0:
+            info["pvt_dt_ms"] = round(eff_dt * 1000.0, 3)
+            info["pvt_hz"] = round(1.0 / eff_dt, 1)
+        return info
+
+    def _format_motion_mode_summary(self, mode_info=None):
+        mi = mode_info if isinstance(mode_info, dict) else self.__dict__.get("_motion_mode_info")
+        if not isinstance(mi, dict):
+            ppr = self._get_motor_ppr()
+            return f"MOVE Legacy · {ppr} PPR · 0 drift"
+        parts = [mi.get("mode", "MOVE Legacy"), f"{int(mi.get('ppr', 400))} PPR"]
+        if str(mi.get("mode", "")).startswith("PVT") and mi.get("pvt_hz"):
+            dt_ms = float(mi.get("pvt_dt_ms", 10.0))
+            parts.append(f"{int(round(float(mi['pvt_hz'])))} Hz ({dt_ms:g} ms)")
+        if mi.get("shaper") and mi["shaper"] != "None":
+            parts.append(str(mi["shaper"]))
+        if mi.get("planner") and mi["planner"] != "S-Curve":
+            parts.append(str(mi["planner"]))
+        blend_mm = float(mi.get("corner_blend_mm", 0.0) or 0.0)
+        if blend_mm > 0.0:
+            parts.append(f"Bo góc G2 {blend_mm:g} mm")
+        lag = float(mi.get("lag_mm", 0.0) or 0.0)
+        if lag > 0.0:
+            parts.append(f"Bù trễ bút {lag:g} mm")
+        return " · ".join(parts)
+
+    def _sync_motion_mode_to_views(self, mode_info=None):
+        d = self.__dict__
+        mi = mode_info if mode_info is not None else d.get("_motion_mode_info")
+        if mi is None:
+            return
+        targets = []
+        for slot in ("window_3d", "robot_window", "cartesian_graph_window"):
+            entry = d.get(slot)
+            if entry is not None:
+                if isinstance(entry, tuple):
+                    targets.extend(entry)
+                else:
+                    targets.append(entry)
+        jg = d.get("joint_graph_windows")
+        if isinstance(jg, dict):
+            for entry in jg.values():
+                if isinstance(entry, tuple):
+                    targets.extend(entry)
+                elif entry is not None:
+                    targets.append(entry)
+        for obj in targets:
+            if obj is not None:
+                fn = getattr(obj, "set_motion_mode_info", None)
+                if callable(fn):
+                    try:
+                        fn(mi)
+                    except Exception:
+                        pass
+
+    @staticmethod
+    def _call_with_supported_kwargs(fn, *args, **candidate_kwargs):
+        import inspect
+        try:
+            sig = inspect.signature(fn)
+            params = sig.parameters
+            if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                return fn(*args, **candidate_kwargs)
+            filtered = {k: v for k, v in candidate_kwargs.items() if k in params}
+            return fn(*args, **filtered)
+        except (TypeError, ValueError):
+            return fn(*args)
+
+    @staticmethod
+    def _extract_pre_zvd_from_info(info):
+        if not isinstance(info, dict):
+            return None
+        raw = info.get("pre_zvd_points")
+        if raw is None:
+            raw = info.get("q_raw")
+        if raw is None:
+            return None
+        try:
+            arr = np.asarray(raw, dtype=np.float64)
+            if arr.ndim == 2 and arr.shape[0] >= 2:
+                if arr.shape[1] >= 7:
+                    return np.ascontiguousarray(arr[:, 1:7], dtype=np.float64)
+                if arr.shape[1] == 6:
+                    return np.ascontiguousarray(arr, dtype=np.float64)
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _extract_pre_zvd_7col_from_info(info, points=None):
+        if not isinstance(info, dict):
+            return None
+        raw = info.get("pre_zvd_points")
+        if raw is None:
+            raw = info.get("q_raw")
+        if raw is None:
+            return None
+        try:
+            arr = np.asarray(raw, dtype=np.float64)
+            if arr.ndim == 2 and arr.shape[0] >= 2:
+                if arr.shape[1] >= 7:
+                    return np.ascontiguousarray(arr[:, :7], dtype=np.float64)
+                if arr.shape[1] == 6 and points is not None and len(points) == arr.shape[0]:
+                    t_col = np.asarray([float(p[0]) for p in points], dtype=np.float64)
+                    return np.ascontiguousarray(np.column_stack((t_col, arr)), dtype=np.float64)
+        except Exception:
+            pass
+        return None
+
+    def _call_excel_cycle_with_options(self, path, spacing, scales, info, rates, accelerations, raw_data, *, ppr=400, use_pvt=False, use_zvd=False, use_toppra=False, lag_mm=0.0, allow_above_hardware=None, dt_s=None, shaper_mode=None, corner_blend_mm=None, compliance_ff_scale=None):
+        import inspect
+        excel_fn = _rt_sym("excel_cycle")
+        allow_above = bool(int(ppr) > 400 or use_pvt) if allow_above_hardware is None else bool(allow_above_hardware)
+        if shaper_mode is None:
+            cur_sm = self._get_shaper_mode()
+            eff_shaper = (cur_sm if cur_sm in ("ZVD", "EI") else "ZVD") if bool(use_zvd) else "OFF"
+            eff_use_zvd = bool(use_zvd)
+        else:
+            eff_shaper = self._parse_shaper_mode(shaper_mode, default=("ZVD" if use_zvd else "OFF"))
+            eff_use_zvd = eff_shaper in ("ZVD", "EI")
+        eff_blend = self._get_corner_blend_mm() if corner_blend_mm is None else self._parse_corner_blend_mm(corner_blend_mm)
+        eff_comp_ff = self._get_compliance_ff_scale() if compliance_ff_scale is None else self._parse_compliance_ff_scale(compliance_ff_scale)
+        try:
+            params = inspect.signature(excel_fn).parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            params = {}
+            has_var_kw = False
+        kw = {
+            "steps_per_degree": scales,
+            "info": info,
+            "max_rate": rates,
+            "max_accel": accelerations,
+            "allow_above_hardware": allow_above,
+            "raw_data": raw_data,
+        }
+        eff_dt = float(dt_s) if dt_s is not None else (self._get_pvt_dt_s(raw_data=raw_data, spacing_mm=spacing) if bool(use_pvt) else None)
+        if eff_dt is not None and (has_var_kw or "dt_s" in params):
+            kw["dt_s"] = eff_dt
+        if has_var_kw or "enable_toppra" in params:
+            kw["enable_toppra"] = bool(use_toppra)
+        elif "use_toppra" in params:
+            kw["use_toppra"] = bool(use_toppra)
+        if has_var_kw or "enable_zvd" in params:
+            kw["enable_zvd"] = bool(eff_use_zvd)
+        elif "use_zvd" in params:
+            kw["use_zvd"] = bool(eff_use_zvd)
+        if has_var_kw or "shaper_mode" in params:
+            kw["shaper_mode"] = eff_shaper if eff_use_zvd else "OFF"
+        if has_var_kw or "corner_blend_mm" in params:
+            kw["corner_blend_mm"] = float(eff_blend)
+        if has_var_kw or "compliance_ff_scale" in params:
+            kw["compliance_ff_scale"] = float(eff_comp_ff)
+        if has_var_kw or "zvd_f_hz" in params:
+            kw["zvd_f_hz"] = 16.60
+        if has_var_kw or "zvd_zeta" in params:
+            kw["zvd_zeta"] = 0.035
+        if has_var_kw or "brush_lag_mm" in params:
+            kw["brush_lag_mm"] = float(lag_mm)
+        elif "lag_mm" in params:
+            kw["lag_mm"] = float(lag_mm)
+        elif "tip_lead_mm" in params:
+            kw["tip_lead_mm"] = float(lag_mm)
+        if has_var_kw or "pulses_per_rev" in params:
+            kw["pulses_per_rev"] = float(ppr)
+        elif "ppr" in params:
+            kw["ppr"] = float(ppr)
+        pts = excel_fn(path, spacing, **kw)
+        if float(lag_mm) > 0.0 and isinstance(raw_data, dict) and raw_data.get("input_P") is not None:
+            lag_handled = has_var_kw or any(k in params for k in ("brush_lag_mm", "lag_mm", "tip_lead_mm")) or (isinstance(info, dict) and "brush_lag_mm" in info)
+            if not lag_handled:
+                lag_fn = _rt_sym("apply_brush_lag_compensation")
+                if callable(lag_fn):
+                    raw_mod = dict(raw_data)
+                    raw_mod["input_P"] = self._call_with_supported_kwargs(lag_fn, raw_data["input_P"], lag_mm=float(lag_mm))
+                    pts = excel_fn(path, spacing, **kw) if raw_mod is raw_data else excel_fn(path, spacing, **{**kw, "raw_data": raw_mod})
+        if bool(eff_use_zvd):
+            zvd_handled = has_var_kw or ("enable_zvd" in params) or ("use_zvd" in params) or (isinstance(info, dict) and info.get("zvd_enabled"))
+            if not zvd_handled:
+                zvd_fn = _rt_sym("apply_unified_zvd_shaper")
+                if callable(zvd_fn) and pts and len(pts) >= 2:
+                    pts_arr = np.asarray(pts, dtype=np.float64)
+                    if isinstance(info, dict):
+                        if "pre_zvd_points" not in info:
+                            info["pre_zvd_points"] = pts_arr[:, 1:7].copy()
+                        if "q_raw" not in info:
+                            info["q_raw"] = pts_arr[:, 1:7].copy()
+                    dt_val = float(np.median(np.diff(pts_arr[:, 0])))
+                    q_zvd = self._call_with_supported_kwargs(
+                        zvd_fn, pts_arr[:, 1:7], dt_val, f_nom_hz=16.60, zeta=0.035,
+                        preserve_endpoints=True, mode=(eff_shaper if eff_shaper in ("ZVD", "EI") else "ZVD"),
+                    )
+                    pts = list(zip(pts_arr[:, 0].tolist(), *np.asarray(q_zvd, dtype=np.float64).T.tolist()))
+        return pts
+
+    def _call_to_pvt_segments(self, to_pvt_fn, pts, scales, rates):
+        return self._call_with_supported_kwargs(
+            to_pvt_fn,
+            pts,
+            scales,
+            max_rate=rates,
+            slot_us=2.5,
+            vel_scale=1.0,
+        )
+
+    def _prepack_pvt_payloads(self, pvt_segs, precomputed_coalesced=None):
+        if not pvt_segs:
+            self._prepacked_pvt_frames = None
+            self._prepacked_pvt_payloads = None
+            self._prepacked_pvt_view = None
+            self._prepacked_pvt_batch_map = None
+            self._prepacked_pvt_batch_counts = None
+            self.coalesced_pvt_segments = None
+            self.q46_segments = None
+            self._prepacked_pvt_slab_buf = None
+            self._prepacked_pvt_slab_view = None
+            self._prepacked_pvt_slab_spans = None
+            self._prepacked_pvt_seg_to_span = None
+            self._prepacked_pvt_q46_slab_buf = None
+            self._prepacked_pvt_q46_slab_view = None
+            self._prepacked_pvt_q46_slab_spans = None
+            self._prepacked_pvt_q46_seg_to_span = None
+            self._prepacked_pvt_slab_key = None
+            self._prepacked_coalesced_pvt_payloads = None
+            return None
+        pack_pvt_fn = _rt_sym("pack_pvt_frames_batch")
+        raw_frames = pack_pvt_fn(pvt_segs, as_bytes=True)
+        n_pvt = len(raw_frames) // 60 if isinstance(raw_frames, (bytes, bytearray)) else 0
+        if n_pvt <= 0 or (len(raw_frames) % 60) != 0:
+            raise ValueError("pack_pvt_frames_batch trả về kích thước khung không khớp 60 byte")
+        arr_u8 = np.frombuffer(raw_frames, dtype=np.uint8).reshape((n_pvt, 60))
+        payload_bytes = np.ascontiguousarray(arr_u8[:, 6:58]).tobytes()
+        self._prepacked_pvt_frames = raw_frames
+        self._prepacked_pvt_payloads = payload_bytes
+        self._prepacked_pvt_view = memoryview(payload_bytes)
+        batch_map = Link._pack_pvt_batch_map(pvt_segs, velocities_prescaled=False)
+        self._prepacked_pvt_batch_map = batch_map
+        self._prepacked_pvt_batch_counts = tuple(v[2] for _, v in sorted(batch_map.items()))
+        self._refresh_pvt_stream_slab(pvt_segs, precomputed_coalesced=precomputed_coalesced)
+        link = self.__dict__.get("link")
+        if link is not None:
+            needed_scratch = max(4096, int(getattr(link, "MOVE_BURST_BATCH", 8)) * 2 * 128)
+            cur_scratch = link.__dict__.get("_burst_scratch_buffer")
+            if cur_scratch is None or len(cur_scratch) < needed_scratch:
+                link._burst_scratch_buffer = bytearray(needed_scratch)
+                link._burst_scratch_view = memoryview(link._burst_scratch_buffer)
+        return payload_bytes
 
     def _prepack_move_payloads(self, wire):
         if not wire:
@@ -5350,15 +11106,45 @@ class App:
         if durs and len(durs) == 3:
             parts.append(f"d1/d2/d3={durs[0]:.2f}/{durs[1]:.2f}/{durs[2]:.2f}s")
         if segments:
-            peak_rps, peak_acc = self._calc_peak_kinematics(segments)
+            start_st = self._calc_start_steps(points)
+            peak_rps, peak_acc = self._calc_peak_kinematics(
+                segments, ppr=self._get_motor_ppr(), start_steps=start_st, pvt_segments=self.__dict__.get("pvt_segments"),
+            )
             parts.append(f"V_peak={peak_rps:.2f} v/s, A_peak={peak_acc:.2f} v/s²")
         if min_sin_q5 is not None:
             w_tag = "CẢNH BÁO GẦN KỲ DỊ" if near_sing else "an toàn"
             parts.append(f"min|sin(q5)|={float(min_sin_q5):.4f} ({w_tag})")
-        parts.append(f"Hồ sơ: {profile_name} · 0 pulse drift · Pre-packed MOVE 0-copy")
+        w_min = info_dict.get("min_manipulability")
+        if w_min is not None and math.isfinite(float(w_min)):
+            parts.append(f"w_min={float(w_min):.4f}")
+        min_z_d = info_dict.get("min_tcp_z_mm")
+        min_bc_d = info_dict.get("min_base_clearance_mm")
+        wc_ok_d = info_dict.get("workspace_clearance_ok", True)
+        if min_z_d is not None and math.isfinite(float(min_z_d)):
+            bc_part = f", Hở đế={float(min_bc_d):.1f} mm" if (min_bc_d is not None and math.isfinite(float(min_bc_d))) else ""
+            wc_tag = "CẢNH BÁO VA CHẠM SÀN/ĐẾ" if (wc_ok_d is False) else "an toàn sàn/đế"
+            parts.append(f"Z_min={float(min_z_d):.1f} mm{bc_part} ({wc_tag})")
+        mode_summary = self._format_motion_mode_summary()
+        parts.append(f"Hồ sơ: {profile_name} · {mode_summary} · 0 pulse drift · Pre-packed 0-copy")
         return " | ".join(parts)
 
+    def _calc_start_steps(self, points=None):
+        try:
+            scales = self._scales(self.__dict__.get("step_entry") or self.step_entry)
+            if points and len(points) > 0 and len(points[0]) >= 7:
+                q0 = points[0][1:7]
+            else:
+                q0 = HOME_ANGLE
+            return tuple(int(round(float(q0[i]) * float(scales[i]))) for i in range(6))
+        except Exception:
+            return None
+
+
+_APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
     def _copy_k1_limits(self):
+        if self._is_motion_active():
+            self._note("Không thể đổi giới hạn khi robot đang chạy hoặc tạm dừng")
+            return
         d = self.__dict__
         v_entries = d.get("trajectory_vmax_entries")
         a_entries = d.get("trajectory_amax_entries")
@@ -5386,6 +11172,9 @@ class App:
             self._validate()
 
     def _apply_preset_limits(self, v_rps, a_rps2):
+        if self._is_motion_active():
+            self._note("Không thể đổi giới hạn khi robot đang chạy hoặc tạm dừng")
+            return
         d = self.__dict__
         v_entries = d.get("trajectory_vmax_entries")
         a_entries = d.get("trajectory_amax_entries")
@@ -5400,6 +11189,7 @@ class App:
             ve.insert(0, v_str)
             ae.delete(0, tk.END)
             ae.insert(0, a_str)
+        self.calc_time_click_state = 0
         self._limits_edited()
         replan_id = d.get("limit_replan_id")
         if replan_id is not None:
@@ -5410,6 +11200,9 @@ class App:
             self._validate()
 
     def apply_highest_ui_va_limits(self, include_jog=True, validate_now=True):
+        if self._is_motion_active():
+            self._note("Không thể đổi giới hạn cao nhất khi robot đang chạy hoặc tạm dừng")
+            return None
         d = self.__dict__
         v_rps = MAX_UI_TRAJ_VMAX_RPS[0]
         a_rps2 = MAX_UI_TRAJ_AMAX_RPS2[0]
@@ -5520,6 +11313,9 @@ class App:
         fb_cache = d.get("_fast_blit_cache_2d")
         if fb_cache is not None and hasattr(fb_cache, "mark_dirty"):
             fb_cache.mark_dirty()
+        mfb_cache = d.get("_fast_multi_blit_cache_2d")
+        if mfb_cache is not None and hasattr(mfb_cache, "mark_dirty"):
+            mfb_cache.mark_dirty()
         self._last_rendered_state = None
         self._refresh_detached_graphs(force=True)
         self._request_graph_refresh()
@@ -5723,10 +11519,17 @@ class App:
         except Exception:
             pass
         d = self.__dict__
-        if (not d.get("excel_path") and d.get("raw_d2") is None) or d.get("running", False):
+        self.calc_time_click_state = 0
+        if (not d.get("excel_path") and d.get("raw_d2") is None) or self._is_motion_active():
             return
         self.load_generation = d.get("load_generation", 0) + 1
         self.segments = None
+        self.pvt_segments = None
+        self._prepacked_pvt_payloads = None
+        self._prepacked_pvt_frames = None
+        self._prepacked_pvt_view = None
+        self._prepacked_pvt_batch_map = None
+        self._prepacked_pvt_batch_counts = None
         self.plan_limits = None
         self._set_traj_label_if_dirty('Giới hạn đã đổi · đang chờ tính lại thời gian d/d1/d2')
         replan_id = d.get("limit_replan_id")
@@ -6330,9 +12133,15 @@ class App:
                 self.points = None
                 self.plan = None
                 self.segments = None
+                self.pvt_segments = None
+                self._prepacked_pvt_payloads = None
+                self._prepacked_pvt_frames = None
+                self._prepacked_pvt_view = None
                 self.plan_limits = None
                 self.plan_phase_durations = None
                 self._auto_timing_cache = None
+                self._last_calc_motion_opts_sig = None
+                self._last_trajectory_info = None
                 self.raw_d2 = None
                 self.excel_path = None
                 self.d2_path = None
@@ -6348,6 +12157,10 @@ class App:
                 self._note(f"Lỗi nhập file quỹ đạo: {exc}", source="QUỸ ĐẠO")
             return False
 
+        replan_id_ld = d.get("limit_replan_id")
+        if replan_id_ld is not None:
+            self._cancel_tracked_after(replan_id_ld)
+            self.limit_replan_id = None
         new_gen = d.get("load_generation", 0) + 1
         self.load_generation = new_gen
         self.validation_busy = False
@@ -6359,9 +12172,17 @@ class App:
         self.points = new_pts
         self.plan = new_pts
         self.segments = None
+        self.pvt_segments = None
+        self._prepacked_pvt_payloads = None
+        self._prepacked_pvt_frames = None
+        self._prepacked_pvt_view = None
+        self._prepacked_pvt_batch_map = None
+        self._prepacked_pvt_batch_counts = None
         self.plan_limits = None
         self.plan_phase_durations = None
         self._auto_timing_cache = None
+        self._last_calc_motion_opts_sig = None
+        self._last_trajectory_info = None
         self.calc_time_click_state = 0
         self._update_trajectory_badge("loaded")
 
@@ -6397,14 +12218,288 @@ class App:
             )
         return True
 
+    def _fallback_pvt_q46_to_batch(self, seq=None):
+        d = self.__dict__
+        link = d.get("link") or self.link
+        self._supports_pvt_q46 = False
+        next_cmd = PVT_BATCH if bool(d.get("supports_pvt_batch", True)) else PVT
+        self._active_stream_cmd_kind = next_cmd
+        if link is not None:
+            with link.stream_guard:
+                link._supports_pvt_q46 = False
+                link.stream_nack_unknown_pvt_q46 = False
+                if link.__dict__.get("stream_segments") is not None:
+                    if int(link.__dict__.get("stream_cmd_kind", MOVE)) == PVT_Q46:
+                        link._downgrade_pvt_q46_to_batch_locked(failed_seq=seq)
+                    self._active_stream_cmd_kind = int(link.__dict__.get("stream_cmd_kind", next_cmd))
+                    tp_fb = link.__dict__.get("_bg_pump_thread")
+                    if tp_fb is not None and tp_fb.is_alive() and link.__dict__.get("running", False) and not link.__dict__.get("stream_paused", False) and not link.__dict__.get("stream_pausing", False):
+                        ev_q = link.__dict__.get("_bg_pump_event")
+                        if ev_q is not None:
+                            ev_q.set()
+                    last_diag = d.get("last_diagnostic")
+                    if isinstance(last_diag, dict):
+                        self._apply_silicon_diagnostic_ui(last_diag)
+                    return True
+            pvt_segs = d.get("_active_stream_pvt_segments") or d.get("pvt_segments")
+            if pvt_segs and d.get("running", False):
+                acked_idx = max(0, min(int(getattr(link, "stream_acked_segments", 0) or 0), len(pvt_segs)))
+                rem_segs = pvt_segs[acked_idx:]
+                if rem_segs:
+                    pack_pvt_fn = _rt_sym("pack_pvt_frames_batch")
+                    raw_frames = pack_pvt_fn(rem_segs, as_bytes=True)
+                    arr_u8 = np.frombuffer(raw_frames, dtype=np.uint8).reshape((len(rem_segs), 60))
+                    rem_pl = np.ascontiguousarray(arr_u8[:, 6:58]).tobytes()
+                    link.start_stream(rem_segs, prepacked_payloads=rem_pl, cmd_kind=next_cmd, velocities_prescaled=False)
+                    last_diag = d.get("last_diagnostic")
+                    if isinstance(last_diag, dict):
+                        self._apply_silicon_diagnostic_ui(last_diag)
+                    self._pump()
+                    return True
+        last_diag = d.get("last_diagnostic")
+        if isinstance(last_diag, dict):
+            self._apply_silicon_diagnostic_ui(last_diag)
+        return False
+
+    def _fallback_pvt_batch_to_pvt(self, seq=None):
+        d = self.__dict__
+        link = d.get("link") or self.link
+        self.supports_pvt_batch = False
+        self._active_stream_cmd_kind = PVT
+        if link is not None:
+            with link.stream_guard:
+                link.supports_pvt_batch = False
+                link.stream_nack_unknown_pvt_batch = False
+                if link.__dict__.get("stream_segments") is not None:
+                    if int(link.__dict__.get("stream_cmd_kind", MOVE)) == PVT_BATCH:
+                        link._downgrade_pvt_batch_to_single_locked(failed_seq=seq)
+                    tp_b = link.__dict__.get("_bg_pump_thread")
+                    if tp_b is not None and tp_b.is_alive() and link.__dict__.get("running", False) and not link.__dict__.get("stream_paused", False) and not link.__dict__.get("stream_pausing", False):
+                        ev_b = link.__dict__.get("_bg_pump_event")
+                        if ev_b is not None:
+                            ev_b.set()
+                    last_diag = d.get("last_diagnostic")
+                    if isinstance(last_diag, dict):
+                        self._apply_silicon_diagnostic_ui(last_diag)
+                    return True
+            pvt_segs = d.get("_active_stream_pvt_segments") or d.get("pvt_segments")
+            if pvt_segs and d.get("running", False):
+                acked_idx = max(0, min(int(getattr(link, "stream_acked_segments", 0) or 0), len(pvt_segs)))
+                rem_segs = pvt_segs[acked_idx:]
+                if rem_segs:
+                    pack_pvt_fn = _rt_sym("pack_pvt_frames_batch")
+                    raw_frames = pack_pvt_fn(rem_segs, as_bytes=True)
+                    arr_u8 = np.frombuffer(raw_frames, dtype=np.uint8).reshape((len(rem_segs), 60))
+                    rem_pl = np.ascontiguousarray(arr_u8[:, 6:58]).tobytes()
+                    link.start_stream(rem_segs, prepacked_payloads=rem_pl, cmd_kind=PVT, velocities_prescaled=False)
+                    last_diag = d.get("last_diagnostic")
+                    if isinstance(last_diag, dict):
+                        self._apply_silicon_diagnostic_ui(last_diag)
+                    self._pump()
+                    return True
+        last_diag = d.get("last_diagnostic")
+        if isinstance(last_diag, dict):
+            self._apply_silicon_diagnostic_ui(last_diag)
+        return False
+
+    def _fallback_pvt_to_move(self, seq=None, reason=NACK_UNKNOWN_COMMAND, decoded_reason=""):
+        d = self.__dict__
+        link = d.get("link") or self.link
+        acked_pvt_k = int(getattr(link, "stream_acked_segments", 0) or 0) if link is not None else 0
+        prev_pvt_segs = d.get("_active_stream_pvt_segments") or d.get("pvt_segments")
+        if link is not None:
+            try:
+                link.cancel_stream()
+                link.stream_error = None
+                link.stream_nack_unknown_pvt = False
+            except Exception:
+                pass
+        self.supports_pvt = False
+        self._supports_pvt_q46 = False
+        self.supports_pvt_batch = False
+        self.pvt_segments = None
+        self.coalesced_pvt_segments = None
+        self.q46_segments = None
+        self._active_stream_pvt_segments = None
+        self._prepacked_pvt_payloads = None
+        self._prepacked_pvt_frames = None
+        self._prepacked_pvt_view = None
+        self._prepacked_pvt_batch_map = None
+        self._prepacked_pvt_batch_counts = None
+        self._prepacked_pvt_slab_buf = None
+        self._prepacked_pvt_slab_view = None
+        self._prepacked_pvt_slab_spans = None
+        self._prepacked_pvt_seg_to_span = None
+        self._prepacked_pvt_q46_slab_buf = None
+        self._prepacked_pvt_q46_slab_view = None
+        self._prepacked_pvt_q46_slab_spans = None
+        self._prepacked_pvt_q46_seg_to_span = None
+        self._prepacked_pvt_slab_key = None
+        self._prepacked_coalesced_pvt_payloads = None
+        pvt_var = d.get("use_pvt_var")
+        if pvt_var is not None:
+            try:
+                pvt_var.set(False)
+            except Exception:
+                pass
+        self._active_stream_cmd_kind = MOVE
+        ppr = self._get_motor_ppr()
+        use_zvd = bool(d.get("use_zvd_var") is not None and d["use_zvd_var"].get())
+        shaper_fb = self._get_shaper_mode()
+        use_toppra = bool(d.get("use_toppra_var") is not None and d["use_toppra_var"].get())
+        try:
+            lag_mm = self._get_brush_lag_mm()
+        except Exception:
+            lag_mm = 0.0
+        try:
+            blend_fb = self._get_corner_blend_mm()
+        except Exception:
+            blend_fb = 0.0
+        mode_info = self._build_motion_mode_info(
+            ppr=ppr, use_pvt=False, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+            shaper_mode=shaper_fb, corner_blend_mm=blend_fb,
+        )
+        self._motion_mode_info = mode_info
+        self._sync_motion_mode_to_views(mode_info)
+        segs_now = d.get("segments")
+        pts_now = d.get("points")
+        try:
+            scales = tuple(self._scales(d.get("step_entry") or self.step_entry))
+            rates, accelerations, _ = self._trajectory_limits()
+            safe_rates = tuple(min(float(r), 50000.0) for r in rates)
+            safe_accels = tuple(min(float(a), 20000.0) for a in accelerations)
+            over_move_caps = bool((rates and max(rates) > 50000.0) or (accelerations and max(accelerations) > 20000.0))
+            fine_pvt_dt = bool(pts_now and len(pts_now) >= 2 and (float(pts_now[1][0]) - float(pts_now[0][0])) < 0.0099)
+            partial_pvt_done = bool(acked_pvt_k > 0 and prev_pvt_segs is not None and len(prev_pvt_segs) > 0)
+            if partial_pvt_done:
+                segs_now = None
+            elif segs_now and pts_now and not over_move_caps and not fine_pvt_dt:
+                try:
+                    self._wire_segments(pts_now, scales, safe_rates, safe_accels, allow_above_hardware=False)
+                except Exception:
+                    segs_now = None
+            elif over_move_caps or fine_pvt_dt:
+                segs_now = None
+            if not segs_now:
+                if d.get("manual_motion", False) and pts_now and len(pts_now) >= 2:
+                    from modules import manual as _man_fb
+                    pm_fb_fn = globals().get("manual_plan", _UNRESOLVED_SYM)
+                    if pm_fb_fn is _UNRESOLVED_SYM:
+                        pm_fb_fn = globals().get("plan_manual", _UNRESOLVED_SYM)
+                    if pm_fb_fn is _UNRESOLVED_SYM:
+                        pm_fb_fn = _man_fb.plan_manual
+                    start_q_fb = list(pts_now[0][1:7])
+                    if partial_pvt_done:
+                        s0_i = [int(round(float(start_q_fb[ax]) * float(scales[ax]))) for ax in range(6)]
+                        k_lim = min(int(acked_pvt_k), len(prev_pvt_segs))
+                        for seg_d in prev_pvt_segs[:k_lim]:
+                            dp_d = seg_d[1]
+                            for ax in range(6):
+                                s0_i[ax] += int(round(float(dp_d[ax])))
+                        start_q_fb = [s0_i[ax] / float(scales[ax]) for ax in range(6)]
+                    vmax_man = [float(e.get()) for e in (d.get("vmax_entries") or self.vmax_entries)]
+                    amax_man = [float(e.get()) for e in (d.get("amax_entries") or self.amax_entries)]
+                    pts_fb, segs_now = self._call_with_supported_kwargs(
+                        pm_fb_fn, start_q_fb, pts_now[-1][1:7], scales, vmax_man, amax_man,
+                        motor_rate_steps=safe_rates, motor_accel_steps=safe_accels,
+                        pulses_per_rev=float(ppr), allow_above_hardware=False,
+                    )
+                    self.points = pts_fb
+                    self.plan = pts_fb
+                elif d.get("raw_d2") is not None or d.get("excel_path"):
+                    t_entries = d.get("timing_entries")
+                    sp_entry = t_entries.get("Bước d1 mm") if isinstance(t_entries, dict) else None
+                    try:
+                        spacing_fb = float(sp_entry.get().strip()) if (sp_entry is not None and sp_entry.get().strip()) else 2.0
+                    except Exception:
+                        spacing_fb = 2.0
+                    raw_d2_norm = self._normalize_raw_d2_in_ram(d.get("raw_d2")) if d.get("raw_d2") is not None else self._parse_and_validate_excel_d2(d.get("excel_path"))
+                    info_fb = {}
+                    move_dt_s = max(0.01, self._get_pvt_dt_s())
+                    pts_fb = self._call_excel_cycle_with_options(
+                        d.get("excel_path") or "chu_x.xlsx", spacing_fb, scales, info_fb,
+                        safe_rates, safe_accels, raw_d2_norm,
+                        ppr=ppr, use_pvt=False, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                        allow_above_hardware=False, dt_s=move_dt_s,
+                        shaper_mode=shaper_fb, corner_blend_mm=blend_fb,
+                    )
+                    segs_now = list(info_fb.get("segments") or self._wire_segments(pts_fb, scales, safe_rates, safe_accels, allow_above_hardware=False))
+                    self.points = pts_fb
+                    self.plan = pts_fb
+                    self.plan_times = self._extract_time_tuple_fast(pts_fb)
+                elif pts_now:
+                    segs_now = self._wire_segments(pts_now, scales, safe_rates, safe_accels, allow_above_hardware=False)
+                self.segments = segs_now
+                self._prepacked_move_payloads = None
+                self._prepacked_move_view = None
+            app_ver_fb = d.get("app_version") or 31
+            cap_acc_fb = 20000 if app_ver_fb >= 31 else 1200
+            self.run_motor_accels = tuple(min(cap_acc_fb, max(1, math.floor(a))) for a in safe_accels)
+        except Exception:
+            segs_now = None
+        if segs_now and link is not None:
+            pre_pl = d.get("_prepacked_move_payloads")
+            if pre_pl is None:
+                pre_pl = self._prepack_move_payloads(segs_now)
+            if pre_pl is None:
+                try:
+                    pack_mv_batch = _rt_sym("pack_move_frames_batch")
+                    if callable(pack_mv_batch):
+                        raw_mv = pack_mv_batch(segs_now, as_bytes=True)
+                        if isinstance(raw_mv, (bytes, bytearray)) and len(raw_mv) == len(segs_now) * 36:
+                            arr_u8 = np.frombuffer(raw_mv, dtype=np.uint8).reshape((len(segs_now), 36))
+                            pre_pl = np.ascontiguousarray(arr_u8[:, 6:34]).tobytes()
+                            self._prepacked_move_payloads = pre_pl
+                            self._prepacked_move_view = memoryview(pre_pl)
+                except Exception:
+                    pass
+            self.running = True
+            link.start_stream(segs_now, prepacked_payloads=pre_pl, cmd_kind=MOVE)
+            self._pump()
+            self._note_src(
+                f"STM32 trả NACK=6 (UNKNOWN_COMMAND) cho PVT 0x26 (seq {seq}); đã hủy PVT, kẹp <= 50,000 STEP/s & 20,000 STEP/s² và fallback sang MOVE (0x04) ({len(segs_now)} đoạn).",
+                "STM32",
+            )
+            return True
+        self.running = False
+        self.manual_motion = False
+        self.returning_home = False
+        self._end_graph_run(completed=False)
+        self._finish_capture()
+        self._send(STOP)
+        self._note_src(
+            f"STM32 từ chối PVT 0x26 (NACK={reason}: {decoded_reason}) và không có lịch MOVE fallback hợp lệ <= 50k/20k — đã dừng an toàn.",
+            "STM32",
+        )
+        return False
+
     def _load_excel_worker(self,path,spacing,generation,scales,rates,accelerations,limits_signature):
         d = self.__dict__
         ev_put = (d.get("events") or self.events).put
         try:
             info = {}
-            points = _rt_sym("excel_cycle")(path, spacing, steps_per_degree=scales, info=info,
-                                 max_rate=rates, max_accel=accelerations,
-                                 raw_data=d.get('raw_d2'))
+            inferred_ppr = 4000 if (scales and float(scales[0]) > 50.0) else 400
+            use_pvt_now = bool(d.get("_use_pvt_bool", False))
+            allow_above = bool(use_pvt_now)
+            eff_rates = rates if allow_above else tuple(min(float(r), 50000.0) for r in rates)
+            eff_accels = accelerations if allow_above else tuple(min(float(a), 20000.0) for a in accelerations)
+            mode_str_w = d.get("_pvt_dt_mode_val", "Tự động (Auto)")
+            dt_w = (self._resolve_auto_pvt_dt_s(raw_data=d.get("raw_d2"), spacing_mm=spacing) if self._is_pvt_dt_auto(mode_str_w) else float(d.get("_pvt_dt_s_val", 0.01) or 0.01)) if use_pvt_now else None
+            shaper_w = str(d.get("_shaper_mode_code", "OFF") or "OFF")
+            blend_w = float(d.get("_corner_blend_mm_val", 0.0) or 0.0)
+            comp_ff_w = float(d.get("_compliance_ff_scale_val", 0.0) or 0.0)
+            dh_prof_w = str(d.get("_dh_profile_key_val", "standard_136") or "standard_136")
+            toppra_w = bool(d.get("_use_toppra_bool", False))
+            lag_w = float(d.get("_brush_lag_mm_val", 0.0) or 0.0)
+            t0_ik_w = time.perf_counter()
+            points = self._call_excel_cycle_with_options(
+                path, spacing, scales, info, eff_rates, eff_accels, d.get('raw_d2'),
+                ppr=inferred_ppr, use_pvt=use_pvt_now, use_zvd=(shaper_w in ("ZVD", "EI")),
+                use_toppra=toppra_w, lag_mm=lag_w, allow_above_hardware=allow_above,
+                dt_s=dt_w, shaper_mode=shaper_w, corner_blend_mm=blend_w,
+                compliance_ff_scale=comp_ff_w,
+            )
+            info["plan_elapsed_ms"] = round((time.perf_counter() - t0_ik_w) * 1000.0, 2)
             xyz_cols = info["xyz_columns"]
             columns = f"{xyz_cols[0] + 1}/{xyz_cols[1] + 1}/{xyz_cols[2] + 1}" if len(xyz_cols) == 3 else "/".join(str(i+1) for i in xyz_cols)
             _, orient_summary = self._format_d2_orientation_summary(d.get("raw_d2"))
@@ -6414,12 +12509,34 @@ class App:
             durations = info["optimized_durations"]
             end_t = points[-1][0]
             try:
-                executable=App._wire_segments(points,scales,rates,accelerations)
+                executable = info.get("segments") or App._wire_segments(points, scales, eff_rates, eff_accels, allow_above_hardware=allow_above)
                 error=None
             except ValueError as exc:
-                executable=None
-                error=f'Lịch {end_t:.2f} s theo mức nhập vượt giới hạn STEP hiện có: {exc}. Không gửi lịch khác thời gian.'
-            ev_put(("trajectory",generation,points,error,tuple(durations),executable,limits_signature,end_t))
+                if use_pvt_now:
+                    executable = None
+                    error = None
+                else:
+                    executable=None
+                    error=f'Lịch {end_t:.2f} s theo mức nhập vượt giới hạn STEP hiện có: {exc}. Không gửi lịch khác thời gian.'
+            pvt_segs_w = None
+            if error is None and use_pvt_now:
+                to_pvt_fn = _rt_sym("to_pvt_segments")
+                if callable(to_pvt_fn):
+                    try:
+                        pvt_segs_w = self._call_to_pvt_segments(to_pvt_fn, points, scales, eff_rates)
+                    except Exception as exc_pvt:
+                        if executable is None:
+                            error = f"Lỗi sinh lịch PVT: {exc_pvt}"
+            eff_dt_sig = float(dt_w if dt_w is not None else self._resolve_auto_pvt_dt_s(raw_data=d.get("raw_d2"), spacing_mm=spacing))
+            calc_opts_sig_w = (
+                (int(inferred_ppr), bool(use_pvt_now), bool(shaper_w in ("ZVD", "EI")), bool(toppra_w), float(lag_w)),
+                shaper_w,
+                round(float(blend_w), 6),
+                round(eff_dt_sig, 6),
+                round(float(comp_ff_w), 4),
+                str(dh_prof_w),
+            )
+            ev_put(("trajectory", generation, points, error, tuple(durations), executable, eff_rates + eff_accels, end_t, dict(info), pvt_segs_w, calc_opts_sig_w))
             ev_put(("notice", f"Tự sinh d/d2 quintic; d1 theo bước Excel {spacing:g} mm; "
                              f"thời lượng d/d1/d2={durations[0]:.2f}/{durations[1]:.2f}/{durations[2]:.2f} s; "
                              f"{info['planning_segments']} đoạn; tổng {end_t:.2f} s"))
@@ -6504,8 +12621,13 @@ class App:
 
         if missing:
             self.segments = None
+            self.pvt_segments = None
+            self._prepacked_pvt_payloads = None
+            self._prepacked_pvt_frames = None
+            self._prepacked_pvt_view = None
             self.plan_limits = None
             self.plan_phase_durations = None
+            self._last_calc_motion_opts_sig = None
             self._last_valid_trajectory_digest = None
             self._update_trajectory_badge("invalid")
             missing_str = ", ".join(missing)
@@ -6537,12 +12659,18 @@ class App:
             generation = cur_gen
 
             self.segments = None
+            self.pvt_segments = None
+            self._prepacked_pvt_payloads = None
+            self._prepacked_pvt_frames = None
+            self._prepacked_pvt_view = None
             self.plan_limits = None
             self.plan_phase_durations = None
+            self._last_calc_motion_opts_sig = None
             self._prepacked_move_payloads = None
             self._prepacked_move_view = None
             self._validation_gen = generation
             self.validation_busy = True
+            blend_mm_v = float(d.get("_corner_blend_mm_val", 0.0) or 0.0)
             if btn_val is not None:
                 btn_val.config(text="Đang tính...", state="normal")
             self._update_trajectory_badge("calculating")
@@ -6567,7 +12695,22 @@ class App:
                         tao_d1_fn = _rt_sym("tao_d1_theo_buoc")
                         _, raw_errors, _ = giai_ik_fn(raw_d2_norm["input_P"], raw_d2_norm["input_RPY"], Q_HOME_DO)
                         bao_loi_fn(None, raw_d2_norm["input_P"], raw_errors, [])
-                        d2_res = tao_d1_fn(raw_d2_norm["input_P"], raw_d2_norm["input_RPY"], raw_d2_norm["input_rows"], excel_spacing)
+                        if blend_mm_v > 0.0 and len(raw_d2_norm["input_P"]) >= 3:
+                            try:
+                                from modules import trajectory as _tr_mod, trajectory_legacy as _old_mod
+                                p_b, rpy_b = _tr_mod.blend_corners_g2_bounded(
+                                    raw_d2_norm["input_P"], raw_d2_norm["input_RPY"], max_dev_mm=0.92 * blend_mm_v
+                                )
+                                rows_b = (
+                                    raw_d2_norm["input_rows"]
+                                    if len(p_b) == len(raw_d2_norm["input_rows"])
+                                    else np.arange(2, 2 + len(p_b), dtype=np.int64)
+                                )
+                                d2_res = _tr_mod._subdivide_blended_stroke(p_b, rpy_b, rows_b, excel_spacing, _old_mod)
+                            except Exception:
+                                d2_res = tao_d1_fn(raw_d2_norm["input_P"], raw_d2_norm["input_RPY"], raw_d2_norm["input_rows"], excel_spacing)
+                        else:
+                            d2_res = tao_d1_fn(raw_d2_norm["input_P"], raw_d2_norm["input_RPY"], raw_d2_norm["input_rows"], excel_spacing)
                         q_rad, errors, jumps = giai_ik_fn(d2_res["P"], d2_res["RPY"], Q_HOME_DO)
                         bao_loi_fn(None, d2_res["P"], errors, jumps)
                         q_deg = np.degrees(q_rad)
@@ -6608,8 +12751,34 @@ class App:
                         d2_pts = len(d2_res["P"])
                         p_in = raw_d2_norm["input_P"]
                         max_jump = float(np.max(np.linalg.norm(np.diff(p_in, axis=0), axis=1))) if len(p_in) >= 2 else 0.0
+                        w_min_val = None
+                        try:
+                            from modules.dh_nghich import compute_manipulability_batch
+                            w_arr_v = compute_manipulability_batch(q_rad)
+                            if w_arr_v is not None and len(w_arr_v) > 0:
+                                w_min_val = float(np.min(w_arr_v))
+                        except Exception:
+                            w_min_val = None
+                        d2_meta_dict = {"d2_only_validated": True, "corner_blend_mm": float(blend_mm_v)}
+                        if w_min_val is not None and math.isfinite(w_min_val):
+                            d2_meta_dict["min_manipulability"] = w_min_val
+                        wc_fn_v = _rt_sym("check_trajectory_workspace_clearance")
+                        if callable(wc_fn_v):
+                            try:
+                                wc_v = wc_fn_v(q_deg)
+                                if isinstance(wc_v, dict):
+                                    d2_meta_dict["min_tcp_z_mm"] = float(wc_v.get("min_tcp_z_mm", 0.0))
+                                    d2_meta_dict["min_elbow_z_mm"] = float(wc_v.get("min_elbow_z_mm", 0.0))
+                                    d2_meta_dict["min_base_clearance_mm"] = float(wc_v.get("min_base_clearance_mm", 0.0))
+                                    d2_meta_dict["workspace_clearance_ok"] = bool(wc_v.get("ok", True))
+                                    if not wc_v.get("ok", True):
+                                        adv_warnings.append(
+                                            f"Vi phạm khoảng sáng sàn/đế (Z_min={d2_meta_dict['min_tcp_z_mm']:.1f} mm, Hở đế={d2_meta_dict['min_base_clearance_mm']:.1f} mm)"
+                                        )
+                            except Exception:
+                                pass
                         calc_latency_ms = (time.perf_counter() - t_calc_start) * 1000.0
-                        extra_info = (None, d2_len, d2_pts, excel_spacing, max_jump, calc_latency_ms, {"d2_only_validated": True}, None, adv_warnings)
+                        extra_info = (None, d2_len, d2_pts, excel_spacing, max_jump, calc_latency_ms, d2_meta_dict, None, adv_warnings)
                     else:
                         if not points or len(points) < 2:
                             raise ValueError("Quỹ đạo CSV cần ít nhất 2 điểm hợp lệ")
@@ -6625,8 +12794,20 @@ class App:
                                 f"Điểm {int(bad_pt) + 1} vượt giới hạn khớp K{int(bad_ax) + 1}: {pts_arr[bad_pt, bad_ax + 1]:.2f}°"
                             )
                         checked = points
+                        csv_meta = {"d2_only_validated": True}
+                        wc_fn_csv = _rt_sym("check_trajectory_workspace_clearance")
+                        if callable(wc_fn_csv):
+                            try:
+                                wc_c = wc_fn_csv(pts_arr[:, 1:7])
+                                if isinstance(wc_c, dict):
+                                    csv_meta["min_tcp_z_mm"] = float(wc_c.get("min_tcp_z_mm", 0.0))
+                                    csv_meta["min_elbow_z_mm"] = float(wc_c.get("min_elbow_z_mm", 0.0))
+                                    csv_meta["min_base_clearance_mm"] = float(wc_c.get("min_base_clearance_mm", 0.0))
+                                    csv_meta["workspace_clearance_ok"] = bool(wc_c.get("ok", True))
+                            except Exception:
+                                pass
                         calc_latency_ms = (time.perf_counter() - t_calc_start) * 1000.0
-                        extra_info = (None, None, len(points), None, 0.0, calc_latency_ms, {"d2_only_validated": True}, None, adv_warnings)
+                        extra_info = (None, None, len(points), None, 0.0, calc_latency_ms, csv_meta, None, adv_warnings)
                     ev_put(('validation', generation, checked, None, 1.0, None, None, None, None, extra_info))
                     dispatched_ev = True
                 except Exception as exc:
@@ -6826,9 +13007,12 @@ class App:
                 return
         app_ver = d.get("app_version")
         segs = d.get("segments")
+        pvt_segs = d.get("pvt_segments")
+        use_pvt_now = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) and bool(d.get("supports_pvt", True))
+        has_any_segs = bool(segs or (use_pvt_now and pvt_segs))
         if app_ver is None:
             err_msg = d.get("app_version_error", "")
-            if not segs and not is_manual:
+            if not has_any_segs and not is_manual:
                 hint = self._missing_trajectory_params_hint()
                 self._note_src(f"{hint} · Chưa chạy: Chưa xác định phiên bản STM32 · {err_msg}", "HỆ THỐNG")
             else:
@@ -6856,12 +13040,12 @@ class App:
         if d.get("commissioning_locked", True):
             self._note_src("Firmware khóa chuyển động: chưa hoàn tất xác minh phần cứng", "HỆ THỐNG")
             return
-        if not segs and not is_manual:
+        if not has_any_segs and not is_manual:
             self._note_src(self._missing_trajectory_params_hint(), "HỆ THỐNG")
             return
         faults_val = d.get("faults", 0)
         blocking_faults = faults_val if not d.get("bypass_warnings", False) else (faults_val & ~63)
-        if (not segs or
+        if (not has_any_segs or
                 time.monotonic() - d.get("last_status", 0.0) > .5 or
                 (require_homed and not d.get("homed", False)) or not d.get("on", False) or
                 blocking_faults or d.get("queue_estimate", 0) or d.get("firmware_moving", False)):
@@ -6878,7 +13062,11 @@ class App:
                     raise ValueError("Cần nhập và kiểm tra lại giới hạn 6 trục trước khi chạy") from exc
                 raise
             if not is_manual and has_plan_limits:
-                if current_limits != plan_lim:
+                allow_above = bool(use_pvt_now)
+                eff_rates = rates if allow_above else tuple(min(float(r), 50000.0) for r in rates)
+                eff_accels = accelerations if allow_above else tuple(min(float(a), 20000.0) for a in accelerations)
+                eff_lim = eff_rates + eff_accels
+                if current_limits != plan_lim and eff_lim != plan_lim:
                     raise ValueError("Giới hạn vận tốc/gia tốc đã đổi; hãy kiểm tra và lập lịch lại")
             if is_manual and d.get("manual_motor_signature") != current_limits:
                 raise ValueError('Giới hạn motor đã đổi sau khi lập lịch chạy tay')
@@ -6887,18 +13075,27 @@ class App:
                     raise ValueError('Giới hạn motor nhập cao cần firmware ứng dụng v31')
             pts = d.get("points") or self.points
             if not is_manual and has_plan_limits:
-                val_res = _rt_sym("preflight_check_batch")(pts, scales, max_rate=rates, max_accel=accelerations)
+                ppr = self._get_motor_ppr()
+                allow_above = bool(use_pvt_now)
+                eff_rates = rates if allow_above else tuple(min(float(r), 50000.0) for r in rates)
+                eff_accels = accelerations if allow_above else tuple(min(float(a), 20000.0) for a in accelerations)
+                val_res = self._call_with_supported_kwargs(
+                    _rt_sym("preflight_check_batch"), pts, scales,
+                    max_rate=eff_rates, max_accel=eff_accels, allow_above_hardware=allow_above,
+                )
                 if not val_res["is_valid"]:
                     raise ValueError("Chặn chạy: " + "; ".join(val_res["errors"]))
-                verified=self._wire_segments(pts,scales,rates,accelerations)
-                if verified != segs:
-                    raise ValueError('Lịch MOVE không khớp thời gian đang hiển thị; cần lập lịch lại')
-                if (max(rates)>10000 or max(accelerations)>1200) and app_ver<31:
+                if segs and not allow_above:
+                    verified = self._wire_segments(pts, scales, eff_rates, eff_accels, allow_above_hardware=False)
+                    if verified != segs:
+                        raise ValueError('Lịch MOVE không khớp thời gian đang hiển thị; cần lập lịch lại')
+                if (max(eff_rates)>10000 or max(eff_accels)>1200) and app_ver<31:
                     raise ValueError('Giới hạn motor nhập cao cần firmware ứng dụng v31')
             run_motor_accels = accelerations
             if min(run_motor_accels)<1:
                 raise ValueError('Gia tốc motor nhập quá thấp cho bộ giữ vị trí STM32 (dưới 1 STEP/s²)')
-            pause_cap = 20000 if app_ver >= 31 else 1200
+            is_pvt_active = bool(use_pvt_now and pvt_segs)
+            pause_cap = (200000 if is_pvt_active else 20000) if app_ver >= 31 else 1200
             _fl = math.floor
             run_motor_accels = (
                 min(pause_cap, _fl(run_motor_accels[0])),
@@ -6941,6 +13138,7 @@ class App:
             self.index=0
             self.paused = False
             self.pausing = False
+            self._host_pause_latched = False
             self._paused_stream_index = None
             self._paused_remaining = None
             self._paused_segments = None
@@ -7008,14 +13206,18 @@ class App:
                 raise ValueError("Không thể chạy tay: còn cảnh báo hoặc lỗi encoder chưa được bỏ qua")
             cmd_now = d.get("commanded") or self.commanded
             current = [
-                cmd_now[0] / scales[0],
-                cmd_now[1] / scales[1],
-                cmd_now[2] / scales[2],
-                cmd_now[3] / scales[3],
-                cmd_now[4] / scales[4],
-                cmd_now[5] / scales[5],
+                float(target[i]) if int(round(float(target[i]) * float(scales[i]))) == int(cmd_now[i]) else (cmd_now[i] / scales[i])
+                for i in range(6)
             ]
+            ppr_m = self._get_motor_ppr()
+            use_pvt_m = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) and bool(d.get("supports_pvt", True))
+            use_zvd_m = bool(d.get("use_zvd_var") is not None and d["use_zvd_var"].get())
+            av_m = d.get("use_adaptive_pvt_var")
+            use_ad_m = bool(av_m.get()) if av_m is not None else bool(d.get("_use_adaptive_pvt_bool", True))
+            shaper_mode_m = self._get_shaper_mode()
             motor_rates,motor_accels,motor_signature=self._trajectory_limits()
+            eff_rates_m = tuple(min(float(r), 200000.0 if use_pvt_m else 50000.0) for r in motor_rates)
+            eff_accels_m = tuple(min(float(a), 200000.0 if use_pvt_m else 20000.0) for a in motor_accels)
             token = object()
             self.manual_plan_token = token
             origin = tuple(cmd_now)
@@ -7026,16 +13228,254 @@ class App:
             self._paused_stream_index = None
             def worker():
                 try:
-                    from modules.manual import plan_manual
-                    points, segments = plan_manual(current,target,scales,vmax,amax,
-                                                   motor_rate_steps=motor_rates,motor_accel_steps=motor_accels)
-                    ev_put(('manual_plan',token,generation,origin,scales_tup,motor_signature,points,segments,None))
+                    from modules import manual as _man_mod
+                    custom_mp = globals().get("manual_plan", _UNRESOLVED_SYM)
+                    custom_pm = globals().get("plan_manual", _UNRESOLVED_SYM)
+                    pm_mod_fn = getattr(_man_mod, "plan_manual", None)
+                    pm_fn = custom_mp if (custom_mp is not _UNRESOLVED_SYM and custom_mp is not pm_mod_fn) else (
+                        custom_pm if (custom_pm is not _UNRESOLVED_SYM and custom_pm is not pm_mod_fn) else pm_mod_fn
+                    )
+                    pm_code = getattr(pm_fn, "__code__", None)
+                    is_pm_patched = bool(
+                        (custom_mp is not _UNRESOLVED_SYM and custom_mp is not pm_mod_fn)
+                        or (custom_pm is not _UNRESOLVED_SYM and custom_pm is not pm_mod_fn)
+                        or getattr(pm_fn, "__module__", "") != "modules.manual"
+                        or getattr(pm_fn, "__name__", "") != "plan_manual"
+                        or (pm_code is not None and not pm_code.co_filename.replace("\\", "/").endswith("/modules/manual.py"))
+                    )
+                    tp_fn_chk = _rt_sym("to_pvt_segments")
+                    tp_code = getattr(tp_fn_chk, "__code__", None)
+                    is_tp_patched = bool(
+                        tp_fn_chk is not None
+                        and (
+                            getattr(tp_fn_chk, "__module__", "") != "modules.trajectory"
+                            or getattr(tp_fn_chk, "__name__", "") != "to_pvt_segments"
+                            or (tp_code is not None and not tp_code.co_filename.replace("\\", "/").endswith("/modules/trajectory.py"))
+                        )
+                    )
+                    custom_pm_pvt = globals().get("plan_manual_pvt", _UNRESOLVED_SYM)
+                    pm_pvt_fn = custom_pm_pvt if custom_pm_pvt is not _UNRESOLVED_SYM else getattr(_man_mod, "plan_manual_pvt", None)
+                    used_pvt_plan = bool(use_pvt_m)
+                    pvt_segs_w = None
+                    coal_pvt_segs_w = None
+                    pre_zvd_w = None
+                    points = None
+                    segments = None
+                    if used_pvt_plan and not is_pm_patched and not is_tp_patched and callable(pm_pvt_fn):
+                        eff_mode_m = (shaper_mode_m if shaper_mode_m in ("ZVD", "EI") else "ZVD") if use_zvd_m else "OFF"
+                        zvd_arg_m = eff_mode_m.lower() if use_zvd_m else None
+                        try:
+                            safe_r_mv = tuple(min(float(r), 50000.0) for r in eff_rates_m)
+                            safe_a_mv = tuple(min(float(a), 20000.0) for a in eff_accels_m)
+                            _, segments = self._call_with_supported_kwargs(
+                                pm_fn,
+                                current, target, scales, vmax, amax,
+                                motor_rate_steps=safe_r_mv,
+                                motor_accel_steps=safe_a_mv,
+                                pulses_per_rev=float(ppr_m),
+                                allow_above_hardware=False,
+                                fine_pvt_grid=False,
+                            )
+                        except Exception:
+                            segments = None
+                        try:
+                            points, pvt_segs_w = self._call_with_supported_kwargs(
+                                pm_pvt_fn,
+                                current, target, scales, vmax, amax,
+                                motor_rate_steps=eff_rates_m,
+                                motor_accel_steps=eff_accels_m,
+                                pulses_per_rev=float(ppr_m),
+                                dt_s=0.010,
+                                allow_above_hardware=True,
+                                enable_zvd=use_zvd_m,
+                                shaper_mode=eff_mode_m,
+                                zvd_mode=zvd_arg_m,
+                                adaptive_coalesce=False,
+                            )
+                            if use_zvd_m and points is not None and len(points) >= 2:
+                                pts_pre_m, _ = self._call_with_supported_kwargs(
+                                    pm_pvt_fn,
+                                    current, target, scales, vmax, amax,
+                                    motor_rate_steps=eff_rates_m,
+                                    motor_accel_steps=eff_accels_m,
+                                    pulses_per_rev=float(ppr_m),
+                                    dt_s=0.010,
+                                    allow_above_hardware=True,
+                                    enable_zvd=False,
+                                    adaptive_coalesce=False,
+                                )
+                                arr_pre_m = np.asarray(pts_pre_m, dtype=np.float64)
+                                if arr_pre_m.ndim == 2 and arr_pre_m.shape[1] >= 7:
+                                    q_pre_6 = np.ascontiguousarray(arr_pre_m[:, 1:7], dtype=np.float64)
+                                    n_pad_m = len(points) - len(q_pre_6)
+                                    pre_zvd_w = (
+                                        np.vstack([q_pre_6, np.repeat(q_pre_6[-1:, :], n_pad_m, axis=0)])
+                                        if n_pad_m > 0
+                                        else q_pre_6[: len(points)].copy()
+                                    )
+                            if use_ad_m:
+                                _, coal_pvt_segs_w = self._call_with_supported_kwargs(
+                                    pm_pvt_fn,
+                                    current, target, scales, vmax, amax,
+                                    motor_rate_steps=eff_rates_m,
+                                    motor_accel_steps=eff_accels_m,
+                                    pulses_per_rev=float(ppr_m),
+                                    dt_s=0.010,
+                                    allow_above_hardware=True,
+                                    enable_zvd=use_zvd_m,
+                                    shaper_mode=eff_mode_m,
+                                    zvd_mode=zvd_arg_m,
+                                    adaptive_coalesce=True,
+                                )
+                        except ValueError:
+                            points = None
+                            pvt_segs_w = None
+                            coal_pvt_segs_w = None
+                    if points is None:
+                        try:
+                            points, segments = self._call_with_supported_kwargs(
+                                pm_fn,
+                                current, target, scales, vmax, amax,
+                                motor_rate_steps=eff_rates_m,
+                                motor_accel_steps=eff_accels_m,
+                                pulses_per_rev=float(ppr_m),
+                                allow_above_hardware=use_pvt_m,
+                                fine_pvt_grid=use_pvt_m,
+                            )
+                        except ValueError as exc_pm:
+                            if use_pvt_m or "vượt trần firmware" in str(exc_pm):
+                                safe_r = tuple(min(float(r), 50000.0) for r in eff_rates_m)
+                                safe_a = tuple(min(float(a), 20000.0) for a in eff_accels_m)
+                                points, segments = self._call_with_supported_kwargs(
+                                    pm_fn,
+                                    current, target, scales, vmax, amax,
+                                    motor_rate_steps=safe_r,
+                                    motor_accel_steps=safe_a,
+                                    pulses_per_rev=float(ppr_m),
+                                    allow_above_hardware=False,
+                                    fine_pvt_grid=False,
+                                )
+                                used_pvt_plan = False
+                            else:
+                                raise
+                        if used_pvt_plan and points is not None and len(points) >= 2:
+                            pts_arr_m = np.asarray(points, dtype=np.float64)
+                            if pts_arr_m.ndim == 2 and pts_arr_m.shape[1] >= 7:
+                                t_col_m = pts_arr_m[:, 0]
+                                q_raw_m = np.ascontiguousarray(pts_arr_m[:, 1:7], dtype=np.float64)
+                                if len(t_col_m) >= 2 and (t_col_m[-1] - t_col_m[0]) >= 0.020 and float(np.max(np.diff(t_col_m))) > 0.012:
+                                    n_up = max(2, int(round(float(t_col_m[-1] - t_col_m[0]) / 0.010)))
+                                    t_up = np.linspace(float(t_col_m[0]), float(t_col_m[-1]), n_up + 1)
+                                    tang_m = np.asarray(self._compute_pchip_tangents(t_col_m, q_raw_m), dtype=np.float64)
+                                    idx_r = np.clip(np.searchsorted(t_col_m, t_up, side="right"), 1, len(t_col_m) - 1)
+                                    idx_l = idx_r - 1
+                                    h_m = np.maximum(t_col_m[idx_r] - t_col_m[idx_l], 1e-12)
+                                    s_m = np.clip((t_up - t_col_m[idx_l]) / h_m, 0.0, 1.0)
+                                    s2_m = s_m * s_m
+                                    s3_m = s2_m * s_m
+                                    q_up = (
+                                        (2.0 * s3_m - 3.0 * s2_m + 1.0)[:, None] * q_raw_m[idx_l]
+                                        + ((s3_m - 2.0 * s2_m + s_m) * h_m)[:, None] * tang_m[idx_l]
+                                        + (-2.0 * s3_m + 3.0 * s2_m)[:, None] * q_raw_m[idx_r]
+                                        + ((s3_m - s2_m) * h_m)[:, None] * tang_m[idx_r]
+                                    )
+                                    q_up[0] = q_raw_m[0]
+                                    q_up[-1] = q_raw_m[-1]
+                                    t_col_m = t_up
+                                    q_raw_m = q_up
+                                dt_m = float(t_col_m[1] - t_col_m[0]) if len(t_col_m) >= 2 else 0.010
+                                if use_zvd_m and 0.001 <= dt_m <= 0.060 and float(np.max(np.abs(q_raw_m[-1] - q_raw_m[0]))) > 0.0:
+                                    zvd_fn = _rt_sym("apply_unified_zvd_shaper")
+                                    if callable(zvd_fn):
+                                        eff_mode_m = shaper_mode_m if shaper_mode_m in ("ZVD", "EI") else "ZVD"
+                                        q_zvd_m = np.asarray(
+                                            self._call_with_supported_kwargs(
+                                                zvd_fn, q_raw_m, dt_m, 16.60, 0.035,
+                                                preserve_endpoints=True, mode=eff_mode_m,
+                                            ),
+                                            dtype=np.float64,
+                                        )
+                                        q_zvd_m[0] = q_raw_m[0]
+                                        q_zvd_m[-1] = q_raw_m[-1]
+                                        t_zvd_m = float(t_col_m[0]) + np.arange(len(q_zvd_m), dtype=np.float64) * dt_m
+                                        n_pad_m = len(q_zvd_m) - len(q_raw_m)
+                                        pre_zvd_w = (
+                                            np.vstack([q_raw_m, np.repeat(q_raw_m[-1:, :], n_pad_m, axis=0)])
+                                            if n_pad_m > 0
+                                            else q_raw_m[: len(q_zvd_m)].copy()
+                                        )
+                                        q0_l, q1_l, q2_l, q3_l, q4_l, q5_l = q_zvd_m.T.tolist()
+                                        points = list(zip(t_zvd_m.tolist(), q0_l, q1_l, q2_l, q3_l, q4_l, q5_l))
+                                to_pvt_fn = _rt_sym("to_pvt_segments")
+                                if callable(to_pvt_fn):
+                                    pvt_segs_w = self._call_to_pvt_segments(to_pvt_fn, points, scales_tup, eff_rates_m)
+                    ev_put(('manual_plan',token,generation,origin,scales_tup,motor_signature,points,segments,None,pvt_segs_w,pre_zvd_w,shaper_mode_m,coal_pvt_segs_w))
                 except Exception as exc:
                     ev_put(('manual_plan',token,generation,origin,scales_tup,motor_signature,None,None,str(exc)))
             threading.Thread(target=worker,daemon=True).start()
             return True
         except Exception as exc: self._note_src(str(exc), "HỆ THỐNG")
         return False
+
+    def _on_cart_jog_button(self, axis_name, sign):
+        d = self.__dict__
+        try:
+            if axis_name in ("x", "y", "z"):
+                raw_s = (d["cart_jog_step_mm_var"].get() if d.get("cart_jog_step_mm_var") is not None else "2.0").strip().replace(",", ".")
+                step_v = float(raw_s)
+                if not math.isfinite(step_v) or not (0.05 <= step_v <= 50.0):
+                    raise ValueError("Bước Jog Δmm phải nằm trong [0.05, 50.0] mm")
+                kw = {f"d{axis_name}_mm": float(sign) * step_v}
+            else:
+                raw_d = (d["cart_jog_step_deg_var"].get() if d.get("cart_jog_step_deg_var") is not None else "2.0").strip().replace(",", ".")
+                step_d = float(raw_d)
+                if not math.isfinite(step_d) or not (0.1 <= step_d <= 30.0):
+                    raise ValueError("Bước Jog Δ° phải nằm trong [0.1, 30.0] độ")
+                kw = {f"d{axis_name}_deg": float(sign) * step_d}
+            return self.jog_cartesian_openloop(**kw)
+        except Exception as exc:
+            self._note_src(str(exc), "HỆ THỐNG")
+            return False
+
+    def jog_cartesian_openloop(self, dx_mm=0.0, dy_mm=0.0, dz_mm=0.0, droll_deg=0.0, dpitch_deg=0.0, dyaw_deg=0.0):
+        """Jog vi bước Đề-các & Hướng bút vòng hở (XYZ mm / RPY độ) qua IK liên tục + _plan_to (PVT Q17.46 + ZVD/EI)."""
+        d = self.__dict__
+        if self._is_motion_active():
+            self._note_src("Robot đang bận chạy hoặc lập lịch; chờ dừng hẳn trước khi Jog TCP", "HỆ THỐNG")
+            return False
+        cmd_now = d.get("commanded")
+        if cmd_now is None or len(cmd_now) != 6:
+            self._note_src("Cần Homing / xác lập vị trí gốc trước khi Jog TCP/Bút", "HỆ THỐNG")
+            return False
+        try:
+            from modules import dh_nghich, dh_thuan
+            scales = self._scales(d.get("step_entry") or self.step_entry)
+            q0_deg = np.array([cmd_now[i] / scales[i] for i in range(6)], dtype=np.float64)
+            q0_rad = np.radians(q0_deg)
+            T0 = dh_thuan.fk_all(q0_rad)[-1]
+            dxyz = np.array([float(dx_mm), float(dy_mm), float(dz_mm)], dtype=np.float64)
+            drpy = np.array([float(droll_deg), float(dpitch_deg), float(dyaw_deg)], dtype=np.float64)
+            if not (np.all(np.isfinite(dxyz)) and np.all(np.isfinite(drpy))):
+                raise ValueError("Tham số Jog TCP/Bút không hữu hạn")
+            p_target = T0[:3, 3] + dxyz
+            if np.any(np.abs(drpy) > 1e-9):
+                R_delta = dh_nghich.rpy_sang_R(math.radians(drpy[0]), math.radians(drpy[1]), math.radians(drpy[2]))
+                R_target = T0[:3, :3] @ R_delta
+            else:
+                R_target = T0[:3, :3].copy()
+            q_path, ik_errs, ik_jumps = dh_nghich.ik_lien_tuc([T0[:3, :3], R_target], np.vstack((T0[:3, 3], p_target)), q0_rad)
+            if ik_errs or ik_jumps or len(q_path) < 2:
+                raise ValueError("Bước Jog TCP/Bút vượt biên khớp hoặc vùng làm việc an toàn")
+            target_deg = np.degrees(q_path[-1]).tolist()
+            jog_ents = d.get("jog_entries") or ()
+            for idx_e, ent in enumerate(jog_ents[:6]):
+                ent.delete(0, tk.END)
+                ent.insert(0, f"{target_deg[idx_e]:.4f}")
+            self._jog_entries_dirty = True
+            return self._plan_to(target_deg)
+        except Exception as exc:
+            self._note_src(str(exc), "HỆ THỐNG")
+            return False
 
     def _manual(self):
         d = self.__dict__
@@ -7063,6 +13503,15 @@ class App:
             self._plan_to(target)
         except Exception as exc: self._note_src(str(exc), "HỆ THỐNG")
 
+    @staticmethod
+    def _pack_pause_payload_safe(accels):
+        fn = _rt_sym("pause_payload")
+        try:
+            return fn(accels)
+        except ValueError:
+            clamped = tuple(min(20000, max(1, int(round(float(a))))) for a in accels)
+            return fn(clamped)
+
     def _pause(self):
         d = self.__dict__
         app_ver = d.get("app_version")
@@ -7078,38 +13527,99 @@ class App:
             self._note_src('Chưa có STATUS/PING mới; không gửi lệnh tạm dừng', "HỆ THỐNG")
             return
         link_obj = d.get("link")
+        prev_link_pause_state = None
         if link_obj is not None:
             with link_obj.stream_guard:
                 ld = link_obj.__dict__
                 link_idx = ld.get("stream_index", 0)
                 link_q = ld.get("stream_queued", 0)
+                link_pending_cnt = int(ld.get("_pending_seg_count", ld.get("_pending_count", 0)) or 0)
                 link_mv = ld.get("stream_moving", False)
+                link_est_q = float(ld.get("_est_pvt_queued", 0.0) or 0.0)
+                link_is_pvt = (ld.get("stream_cmd_kind") in _PVT_STREAM_KINDS)
+                prev_link_pause_state = (
+                    bool(ld.get("stream_pausing", False)),
+                    float(ld.get("_pause_cmd_latch_until", 0.0) or 0.0),
+                    bool(ld.get("_host_pause_latched", False)),
+                )
+                link_obj.stream_pausing = True
+                link_obj._pause_cmd_latch_until = now_p + 1.0
+                link_obj._host_pause_latched = True
         else:
             link_idx = 0
             link_q = 0
+            link_pending_cnt = 0
             link_mv = False
+            link_est_q = 0.0
+            link_is_pvt = False
+        prev_paused_idx = d.get("_paused_stream_index")
+        prev_t_paused = d.get("t_paused")
+        prev_p_started = d.get("_pause_started_at")
+        prev_sm_pause = d.get("_mcu_phase_smooth")
+        prev_vp_pause = d.get("_virt_phase_state")
         cur_stream_idx = int(link_idx if link_idx > 0 else (d.get("_stream_index", 0) or d.get("index", 0)))
         self._paused_stream_index = cur_stream_idx
-        q_est_now = int(d.get("queue_estimate", 0) or link_q or 0)
+        app_q_est = int(d.get("queue_estimate", 0) or 0)
+        eff_link_q = max(int(link_q) + link_pending_cnt, int(math.ceil(link_est_q))) if link_is_pvt else int(link_q)
+        q_est_now = max(app_q_est, eff_link_q) if link_is_pvt else int(app_q_est or eff_link_q)
         fw_mov_now = 1 if bool(d.get("firmware_moving", False) or link_mv) else 0
         self.current_seg_idx = max(0, cur_stream_idx - q_est_now - fw_mov_now)
         t_start = d.get("run_started_at")
         pause_acc = float(d.get("_pause_duration_accum", 0.0))
-        self.t_paused = max(0.0, (now_p - t_start - pause_acc) if t_start is not None else 0.0)
+        if t_start is not None and isinstance(prev_sm_pause, tuple) and len(prev_sm_pause) == 3 and prev_sm_pause[2] == t_start:
+            dt_sm_p = max(0.0, min(0.045, float(now_p) - float(prev_sm_pause[1])))
+            phys_paused = max(0.0, float(prev_sm_pause[0]) + dt_sm_p)
+            self._mcu_phase_smooth = (phys_paused, float(now_p), t_start)
+        elif t_start is not None and isinstance(d.get("_mcu_phase_anchor"), tuple) and len(d["_mcu_phase_anchor"]) == 3 and d["_mcu_phase_anchor"][2] == t_start:
+            anc_p = d["_mcu_phase_anchor"]
+            dt_anc_p = max(0.0, min(0.045, float(now_p) - float(anc_p[1])))
+            phys_paused = max(0.0, float(anc_p[0]) + dt_anc_p)
+            self._mcu_phase_smooth = (phys_paused, float(now_p), t_start)
+        else:
+            phys_paused = max(0.0, (now_p - t_start - pause_acc) if t_start is not None else 0.0)
+            if t_start is not None:
+                self._mcu_phase_smooth = (phys_paused, float(now_p), t_start)
+        fo_pct_p = self._get_feed_override_pct()
+        fo_sup_p = (d.get("_supports_feed_override", True) is not False)
+        if fo_sup_p and (bool(d.get("_feed_override_touched_in_run", False)) or abs(fo_pct_p - 100.0) > 1e-6):
+            scale_p = max(0.05, min(1.5, fo_pct_p * 0.01))
+            pts_p = d.get("points")
+            t_end_p = float(pts_p[-1][0]) if (pts_p is not None and len(pts_p) > 0) else None
+            pts_sig_p = (self._get_plan_revision(pts_p), self._points_content_signature(pts_p)) if pts_p is not None else None
+            if isinstance(prev_vp_pause, tuple) and len(prev_vp_pause) >= 5 and prev_vp_pause[3] == t_start and prev_vp_pause[4] == pts_sig_p:
+                virt_p = float(prev_vp_pause[0]) + max(0.0, phys_paused - float(prev_vp_pause[1])) * scale_p
+            else:
+                virt_p = phys_paused * scale_p
+            if t_end_p is not None and t_end_p >= 0.0:
+                virt_p = max(0.0, min(t_end_p, virt_p))
+            else:
+                virt_p = max(0.0, virt_p)
+            self.t_paused = virt_p
+            self._virt_phase_state = (virt_p, phys_paused, float(now_p), t_start, pts_sig_p)
+        else:
+            self.t_paused = phys_paused
         self._pause_started_at = now_p
         accels = d.get("run_motor_accels") or (1000, 1000, 1000, 1000, 1000, 1000)
-        seq_p = self._send(PAUSE,_rt_sym("pause_payload")(accels))
+        seq_p = self._send(PAUSE, self._pack_pause_payload_safe(accels))
         if seq_p is not None:
             self._pause_ack_seq = seq_p
             self._resume_seq = None
             self._pause_cmd_latch_until = now_p + 1.0
+            self._host_pause_latched = True
             self.pausing = True
-            if link_obj is not None:
-                with link_obj.stream_guard:
-                    link_obj.stream_pausing = True
-                    link_obj._pause_cmd_latch_until = now_p + 1.0
             self._set_var_if_dirty("pause_reply", 'Đã yêu cầu giảm tốc · chờ STATUS xác nhận giữ vị trí')
             self._update_control_buttons_interlock()
+        else:
+            self._paused_stream_index = prev_paused_idx
+            self.t_paused = prev_t_paused
+            self._pause_started_at = prev_p_started
+            self._mcu_phase_smooth = prev_sm_pause
+            self._virt_phase_state = prev_vp_pause
+            if link_obj is not None and prev_link_pause_state is not None:
+                with link_obj.stream_guard:
+                    link_obj.stream_pausing = prev_link_pause_state[0]
+                    link_obj._pause_cmd_latch_until = prev_link_pause_state[1]
+                    link_obj._host_pause_latched = prev_link_pause_state[2]
 
     def _motion_button_click(self, button, action):
         self._set_widget_config_if_dirty(button, f"motion_btn_{id(button)}", bg='#1e293b', fg='white')
@@ -7161,26 +13671,24 @@ class App:
         saved_idx = d.get("_paused_stream_index")
         if saved_idx is None:
             saved_idx = d.get("current_seg_idx")
-        if saved_idx is not None:
-            if link_obj is not None:
-                ld = link_obj.__dict__
-                with link_obj.stream_guard:
-                    if ld.get("stream_segments") is not None and ld.get("stream_index", 0) < saved_idx:
-                        link_obj.stream_index = saved_idx
-            if "_stream_index" in d and d.get("_stream_index", 0) < saved_idx:
+        if saved_idx is not None and "_stream_index" in d and (link_obj is None or link_obj.__dict__.get("stream_segments") is None):
+            if d.get("_stream_index", 0) < saved_idx:
                 self._stream_index = saved_idx
         seq_r = self._send(RESUME)
         if seq_r is not None:
             self._resume_seq = seq_r
             self._pause_ack_seq = None
             self._pause_cmd_latch_until = 0.0
+            self._host_pause_latched = False
             if link_obj is not None:
                 with link_obj.stream_guard:
                     link_obj._pause_cmd_latch_until = 0.0
+                    link_obj._host_pause_latched = False
             self._set_var_if_dirty("pause_reply", 'Đã yêu cầu tiếp tục · chờ STATUS xác nhận')
             self._update_control_buttons_interlock()
 
     def _return_home(self):
+        self._reset_feed_override_to_100(send_if_open=True)
         d = self.__dict__
         homed = d.get("homed", False)
         if homed and (d.get("running", False) or d.get("paused", False) or d.get("pausing", False) or d.get("firmware_moving", False) or d.get("queue_estimate", 0)):
@@ -7230,18 +13738,20 @@ class App:
                 self.held_pause_ack = False
         elif not d.get("pausing", False):
             accels_h = d.get("run_motor_accels") or (1000, 1000, 1000, 1000, 1000, 1000)
-            seq_hp = self._send(PAUSE, _rt_sym("pause_payload")(accels_h))
+            seq_hp = self._send(PAUSE, self._pack_pause_payload_safe(accels_h))
             if seq_hp is None:
                 self.pending_held_action = None
             else:
                 self._pause_ack_seq = seq_hp
                 self._resume_seq = None
                 self._pause_cmd_latch_until = now_h + 1.0
+                self._host_pause_latched = True
                 self.pausing = True
                 if link_h is not None:
                     with link_h.stream_guard:
                         link_h.stream_pausing = True
                         link_h._pause_cmd_latch_until = now_h + 1.0
+                        link_h._host_pause_latched = True
                 self._set_var_if_dirty("pause_reply", 'Đang yêu cầu giảm tốc trước khi xử lý lệnh')
                 self._update_control_buttons_interlock()
 
@@ -7295,7 +13805,13 @@ class App:
             or (link_obj is not None and link_obj.__dict__.get("stream_done", False))
         )
         if is_completed and t_end_plan is not None and t_end_plan > 0.0:
-            if float(d.get("_pause_mcu_accum", 0.0) or 0.0) > 0.0 and hist:
+            if bool(d.get("_feed_override_touched_in_run", False)) and hist:
+                last_t = float(hist.get_last_time() if isinstance(hist, _NumpyTelemetryRing) else hist[-1][0])
+                origin = d.get("_run_origin_mcu_time")
+                if origin is None:
+                    origin = float(hist.get_first_time() if (isinstance(hist, _NumpyTelemetryRing) and hasattr(hist, "get_first_time")) else (hist.get_continuous_arrays()[0][0] if isinstance(hist, _NumpyTelemetryRing) else hist[0][0]))
+                self.graph_run_end = max(0.0, last_t - float(origin))
+            elif float(d.get("_pause_mcu_accum", 0.0) or 0.0) > 0.0 and hist:
                 last_t = float(hist.get_last_time() if isinstance(hist, _NumpyTelemetryRing) else hist[-1][0])
                 origin = d.get("_run_origin_mcu_time")
                 if origin is None:
@@ -7329,35 +13845,82 @@ class App:
 
     def _pump(self):
         d = self.__dict__
-        segs = d.get("segments")
-        if not d.get("running", False) or not segs:
-            return
         link = d.get("link") or self.link
         ld = link.__dict__
+        if d.get("running", False) and ld.get("stream_nack_unknown_pvt", False):
+            self._fallback_pvt_to_move()
+            return
+        segs = ld.get("stream_segments")
+        if not segs:
+            segs = d.get("_active_stream_pvt_segments") if d.get("_active_stream_cmd_kind") in _PVT_STREAM_KINDS else None
+        if not segs:
+            segs = d.get("pvt_segments") if d.get("_active_stream_cmd_kind") in _PVT_STREAM_KINDS else d.get("segments")
+        if not segs:
+            segs = d.get("segments")
+        if not d.get("running", False) or not segs:
+            return
+        if not ld.get("_supports_pvt_q46", True) and d.get("_supports_pvt_q46", True):
+            self._supports_pvt_q46 = False
+            if d.get("_active_stream_cmd_kind") == PVT_Q46:
+                self._active_stream_cmd_kind = PVT_BATCH if ld.get("supports_pvt_batch", True) else PVT
+            last_dg_q = d.get("last_diagnostic")
+            if isinstance(last_dg_q, dict):
+                self._apply_silicon_diagnostic_ui(last_dg_q)
+        if not ld.get("supports_pvt_batch", True) and d.get("supports_pvt_batch", True):
+            self.supports_pvt_batch = False
+            if d.get("_active_stream_cmd_kind") == PVT_BATCH:
+                self._active_stream_cmd_kind = PVT
+            last_dg_b = d.get("last_diagnostic")
+            if isinstance(last_dg_b, dict):
+                self._apply_silicon_diagnostic_ui(last_dg_b)
         idx = ld.get("stream_index", 0)
         self.index = idx
         total = len(segs)
         s_err = ld.get("stream_error")
         s_done = ld.get("stream_done", False)
+        active_k = d.get("_active_stream_cmd_kind")
+        eff_k_lbl = ld.get("stream_cmd_kind") if ld.get("stream_segments") is not None else active_k
+        cmd_lbl = "Q46·Host" if eff_k_lbl == PVT_Q46 else ("PVT×3" if eff_k_lbl == PVT_BATCH else ("PVT" if eff_k_lbl in _PVT_STREAM_KINDS else "MOVE"))
+        cush_ms = float(link.mcu_cushion_ms)
+        if "mcu_cushion_var" in d:
+            self._set_var_if_dirty("mcu_cushion_var", f"Đệm MCU: {int(round(max(0.0, cush_ms)))} ms")
         if not s_err and not s_done:
-            q_cnt = ld.get("stream_queued", 0)
-            sig = (idx, total, q_cnt)
+            q_cnt = int(ld.get("stream_queued", 0) or 0)
+            q_cap_disp = int(ld.get("queue_cap", QUEUE_CAP) or QUEUE_CAP)
+            is_pvt_p = (active_k in _PVT_STREAM_KINDS or ld.get("stream_cmd_kind") in _PVT_STREAM_KINDS)
+            if is_pvt_p and q_cnt >= 31 and q_cap_disp >= 32:
+                q_est_disp = int(round(max(float(q_cnt), float(ld.get("_est_pvt_queued", q_cnt) or q_cnt))))
+                q_disp_str = f"≥31 (~{q_est_disp})/{q_cap_disp}"
+            else:
+                q_disp_str = f"{q_cnt}/{q_cap_disp}"
+            cush_int = int(round(max(0.0, cush_ms))) if is_pvt_p else 0
+            sig = (idx, total, q_disp_str, cmd_lbl, cush_int)
             tl = d.get("traj_label")
             if tl is not None and tl.__dict__.get("_last_pump_sig") != sig:
                 tl._last_pump_sig = sig
                 pct = (idx / total * 100.0) if total else 0.0
-                new_traj_text = f"Đạt giới hạn 6 trục · Đang phát xung: {pct:.1f}% ({idx}/{total} đoạn) · Hàng đợi MCU: {q_cnt}/16"
+                cush_sfx = f" · Đệm MCU: {cush_int} ms" if (is_pvt_p and cush_int > 0) else ""
+                new_traj_text = f"Đạt giới hạn 6 trục · {cmd_lbl}: {pct:.1f}% ({idx}/{total} đoạn) · Hàng đợi MCU: {q_disp_str}{cush_sfx}"
                 self._set_traj_label_if_dirty(new_traj_text)
         if s_err:
             self.running = False
             self.manual_motion = False
+            self._active_stream_pvt_segments = None
+            self._refresh_mcu_cushion_ui(force_reset=True)
+            self._update_control_buttons_interlock()
             self._end_graph_run(completed=False)
             self._finish_capture()
-            self._note(f"Đã dừng luồng MOVE: {s_err}")
+            self._note(f"Đã dừng luồng {cmd_lbl}: {s_err}")
             return
         if not s_done:
             with link.stream_guard:
-                can_service = bool(link.is_open and idx < total and not ld.get("stream_paused", False) and not ld.get("stream_pausing", False))
+                can_service = bool(
+                    link.is_open
+                    and ld.get("stream_segments") is not None
+                    and not ld.get("stream_paused", False)
+                    and not ld.get("stream_pausing", False)
+                    and not ld.get("_host_pause_latched", False)
+                )
             if can_service:
                 try:
                     link._service_stream(time.monotonic())
@@ -7368,7 +13931,10 @@ class App:
         self._pump_id = None
         self.running=False
         self.manual_motion=False
+        self._active_stream_pvt_segments = None
         self._paused_stream_index = None
+        self._refresh_mcu_cushion_ui(force_reset=True)
+        self._update_control_buttons_interlock()
         self._end_graph_run(completed=True)
         completed_capture = d.get("capture")
         self._safe_after(1200, lambda: self._finish_capture() if self.__dict__.get("capture") is completed_capture else None)
@@ -7378,6 +13944,7 @@ class App:
         self._note_src("Đã hoàn tất chu kỳ: STM32 xác nhận dừng và hàng đợi trống", "HỆ THỐNG")
 
     def _home(self):
+        self._reset_feed_override_to_100(send_if_open=True)
         d = self.__dict__
         sh_seq = d.get("set_home_seq")
         if sh_seq is not None and self._is_ctrl_pending_stale("zero", sh_seq):
@@ -7447,15 +14014,19 @@ class App:
         d = self.__dict__
         link = d.get("link") or self.link
         if link is not None:
+            link._feed_override_scale = 1.0
             link.cancel_stream()
+        self._active_stream_pvt_segments = None
+        self._refresh_mcu_cushion_ui(force_reset=True)
         self._paused_stream_index = None
         self._pause_ack_seq = None
         self._resume_seq = None
         self._pause_cmd_latch_until = 0.0
+        self._host_pause_latched = False
         self.t_paused = None
         self._pause_started_at = None
         self._pause_mcu_started_at = None
-        self.bypass_warnings = False
+        keep_bypass = bool(d.get("bypass_warnings", False))
         self.bypass_pending = None
         self._update_bypass_warning_ui()
         self._brake_unknown()
@@ -7480,12 +14051,55 @@ class App:
         if btn_on is not None:
             self._set_widget_config_if_dirty(btn_on, "btn_on_toggle", text="ON: TẮT", bg="#4b5563", fg="white", state="normal")
         self._update_control_buttons_interlock()
-        self._send(STOP)
+        if link is not None and link.is_open:
+            self._send(STOP)
+            if keep_bypass and d.get("app_version") is not None and d.get("firmware_version") == FIRMWARE_VERSION:
+                seq_bp = self._send(BYPASS, b"\x01")
+                if seq_bp is not None:
+                    self.bypass_pending = (seq_bp, True)
+                    self._record_ctrl_pending("bypass", seq_bp)
+        self._virt_phase_state = None
+        self._feed_override_touched_in_run = False
+        self._reset_feed_override_to_100(send_if_open=True)
 
     @staticmethod
-    def _calc_peak_kinematics(segments):
+    def _calc_peak_kinematics(segments, ppr=400, start_steps=None, pvt_segments=None):
+        eff_ppr = float(ppr) if (ppr is not None and float(ppr) > 0.0) else 400.0
+        inv_ppr = 1.0 / eff_ppr
+        src_pvt = pvt_segments
+        if not src_pvt and segments and len(segments) > 0 and isinstance(segments[0], (tuple, list)) and len(segments[0]) == 4:
+            src_pvt = segments
+        if src_pvt:
+            try:
+                peak_rps = 0.0
+                peak_accel_rps2 = 0.0
+                for seg in src_pvt:
+                    dt_s = float(seg[0]) * 2.5e-6
+                    if dt_s <= 0.0:
+                        continue
+                    inv_dt = 1.0 / dt_s
+                    vs_seg = float(getattr(seg, "_vel_scale", 1.0) or 1.0)
+                    inv_vs_ppr = inv_ppr / (vs_seg if vs_seg > 0.0 else 1.0)
+                    dp, v0, v1 = seg[1], seg[2], seg[3]
+                    for j in range(6):
+                        r_dp = abs(float(dp[j])) * inv_dt * inv_ppr
+                        r_v0 = abs(float(v0[j])) * inv_vs_ppr
+                        r_v1 = abs(float(v1[j])) * inv_vs_ppr
+                        a_seg = abs(float(v1[j]) - float(v0[j])) * inv_dt * inv_vs_ppr
+                        if r_dp > peak_rps:
+                            peak_rps = r_dp
+                        if r_v0 > peak_rps:
+                            peak_rps = r_v0
+                        if r_v1 > peak_rps:
+                            peak_rps = r_v1
+                        if a_seg > peak_accel_rps2:
+                            peak_accel_rps2 = a_seg
+                return peak_rps, peak_accel_rps2
+            except Exception:
+                pass
         if not segments:
             return 0.0, 0.0
+        s0_arr = np.asarray(start_steps, dtype=np.float64).reshape(6) if start_steps is not None else np.zeros(6, dtype=np.float64)
         try:
             if hasattr(segments, 'ndim') and getattr(segments, 'ndim', 0) == 2 and segments.shape[1] >= 7:
                 dt_s = segments[:, 0] * 1e-6
@@ -7496,10 +14110,10 @@ class App:
                 tgts = seg_arr[:, 1:7]
             inv_dt = 1.0 / dt_s[:, None]
             if len(tgts) > 1:
-                diffs0 = np.abs(tgts[0])
+                diffs0 = np.abs(tgts[0] - s0_arr)
                 diffs_rest = np.abs(np.diff(tgts, axis=0))
-                rates0 = diffs0 * (inv_dt[0, 0] * 0.0025)
-                rates_rest = diffs_rest * (inv_dt[1:] * 0.0025)
+                rates0 = diffs0 * (inv_dt[0, 0] * inv_ppr)
+                rates_rest = diffs_rest * (inv_dt[1:] * inv_ppr)
                 peak_rps = float(max(np.max(rates0), np.max(rates_rest)))
                 accel0 = rates0 * inv_dt[0, 0]
                 accel1 = np.abs(rates_rest[0] - rates0) * inv_dt[1, 0]
@@ -7509,7 +14123,7 @@ class App:
                 else:
                     peak_accel_rps2 = float(max(np.max(accel0), np.max(accel1)))
             else:
-                rates0 = np.abs(tgts[0]) * (inv_dt[0, 0] * 0.0025)
+                rates0 = np.abs(tgts[0] - s0_arr) * (inv_dt[0, 0] * inv_ppr)
                 peak_rps = float(np.max(rates0))
                 peak_accel_rps2 = float(np.max(rates0 * inv_dt[0, 0]))
             return peak_rps, peak_accel_rps2
@@ -7518,11 +14132,11 @@ class App:
             peak_accel_rps2 = 0.0
             _abs = abs
             _max = max
-            p0, p1, p2, p3, p4, p5 = 0, 0, 0, 0, 0, 0
+            p0, p1, p2, p3, p4, p5 = (int(s0_arr[0]), int(s0_arr[1]), int(s0_arr[2]), int(s0_arr[3]), int(s0_arr[4]), int(s0_arr[5]))
             pr0, pr1, pr2, pr3, pr4, pr5 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
             for interval_us, tgt in segments:
                 inv_dt = 1_000_000.0 / interval_us
-                scale_r = inv_dt * 0.0025
+                scale_r = inv_dt * inv_ppr
                 t0, t1, t2, t3, t4, t5 = tgt[0], tgt[1], tgt[2], tgt[3], tgt[4], tgt[5]
                 r0 = _abs(t0 - p0) * scale_r
                 r1 = _abs(t1 - p1) * scale_r
@@ -7615,7 +14229,7 @@ class App:
                 try:
                     for ev_idx, (item, is_st) in enumerate(valid_events):
                         if item[0]=='manual_plan':
-                            _, token, generation, origin, scales, motor_signature, points, segments, error = item
+                            _, token, generation, origin, scales, motor_signature, points, segments, error, *extra_manual = item
                             if token is not d.get("manual_plan_token"):
                                 continue
                             self.manual_plan_token = None
@@ -7631,10 +14245,55 @@ class App:
                                 self._note('Hủy lịch chạy tay do quỹ đạo/tỉ số/giới hạn motor/vị trí đã thay đổi'); continue
                             self.points, self.segments = points,segments
                             self._prepack_move_payloads(segments)
+                            ppr_now = self._get_motor_ppr()
+                            use_pvt_m = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) and bool(d.get("supports_pvt", True))
+                            use_zvd_now = bool(d.get("use_zvd_var") is not None and d["use_zvd_var"].get())
+                            pvt_segs_m = extra_manual[0] if len(extra_manual) > 0 else None
+                            pre_zvd_m = extra_manual[1] if len(extra_manual) > 1 else None
+                            shaper_m_ev = extra_manual[2] if len(extra_manual) > 2 else self._get_shaper_mode()
+                            coal_pvt_segs_m = extra_manual[3] if len(extra_manual) > 3 else None
+                            if use_pvt_m:
+                                if pvt_segs_m is not None and len(pvt_segs_m) > 0:
+                                    try:
+                                        self._prepack_pvt_payloads(pvt_segs_m, precomputed_coalesced=coal_pvt_segs_m)
+                                    except Exception:
+                                        pvt_segs_m = None
+                                else:
+                                    to_pvt_fn = _rt_sym("to_pvt_segments")
+                                    if callable(to_pvt_fn):
+                                        try:
+                                            r_m, _, _ = self._trajectory_limits()
+                                            pvt_segs_m = self._call_to_pvt_segments(to_pvt_fn, points, scales, r_m)
+                                            self._prepack_pvt_payloads(pvt_segs_m)
+                                        except Exception:
+                                            pvt_segs_m = None
+                            else:
+                                pvt_segs_m = None
+                            self._last_pre_zvd_points = pre_zvd_m if (use_pvt_m and use_zvd_now and pre_zvd_m is not None) else None
+                            self._base_pre_zvd_points_7col = None
+                            if pvt_segs_m:
+                                self.pvt_segments = pvt_segs_m
+                            else:
+                                self.pvt_segments = None
+                                self._prepacked_pvt_payloads = None
+                                self._prepacked_pvt_frames = None
+                                self._prepacked_pvt_view = None
+                            eff_zvd_m = bool(pvt_segs_m and use_zvd_now and shaper_m_ev in ("ZVD", "EI"))
+                            self._motion_mode_info = self._build_motion_mode_info(
+                                ppr=ppr_now, use_pvt=bool(pvt_segs_m),
+                                use_zvd=eff_zvd_m,
+                                use_toppra=bool(d.get("use_toppra_var") is not None and d["use_toppra_var"].get()),
+                                lag_mm=0.0,
+                                pvt_segments=(pvt_segs_m if pvt_segs_m else None),
+                                shaper_mode=(shaper_m_ev if eff_zvd_m else "OFF"),
+                            )
+                            self._sync_motion_mode_to_views(self._motion_mode_info)
                             self.plan = points
                             self.plan_phase_durations=None
                             self.plan_times = self._extract_time_tuple_fast(points)
-                            self._set_traj_label_if_dirty(f'Chạy tay: {points[-1][0]:.2f} s, {len(segments)} đoạn')
+                            eff_stream_m = self.get_stream_pvt_segments(pvt_segs_m) if pvt_segs_m else segments
+                            man_mode_lbl = ("PVT Q46·Host (0x2A)" if self._should_use_host_q46() else "PVT") if pvt_segs_m else "MOVE"
+                            self._set_traj_label_if_dirty(f'Chạy tay ({man_mode_lbl}): {points[-1][0]:.2f} s, {len(eff_stream_m or ())} đoạn')
                             self.manual_motion = True
                             self.manual_motor_signature=motor_signature
                             self._start(require_homed=False)
@@ -7652,10 +14311,16 @@ class App:
                                 continue
                             if error:
                                 self.segments = None
+                                self.pvt_segments = None
+                                self._prepacked_pvt_payloads = None
+                                self._prepacked_pvt_frames = None
+                                self._prepacked_pvt_view = None
                                 self._prepacked_move_payloads = None
                                 self._prepacked_move_view = None
+                                self._last_calc_motion_opts_sig = None
                                 self._update_trajectory_badge("invalid")
                                 self._update_phase_bar(None, 0.0)
+                                self._apply_workspace_clearance_ui(None)
                                 requested=limit_info[1] if len(limit_info)>1 else None
                                 self._set_traj_label_if_dirty(f'T theo mức nhập {requested:.2f} s · firmware hiện không nhận lịch này' if requested else 'Quỹ đạo không hợp lệ')
                                 self._note(f"Kiểm tra quỹ đạo THẤT BẠI: {error}")
@@ -7670,7 +14335,14 @@ class App:
                                 extra_info = limit_info[3] if len(limit_info)>3 else None
                                 info_dict = extra_info[6] if (extra_info and len(extra_info) > 6 and isinstance(extra_info[6], dict)) else {}
                                 prepacked_buf = extra_info[7] if (extra_info and len(extra_info) > 7) else None
+                                self._ensure_workspace_clearance_in_info(info_dict, points)
                                 self._last_trajectory_info = info_dict
+                                wc_suffix_val = self._apply_workspace_clearance_ui(info_dict)
+                                pre_zvd_val = self._extract_pre_zvd_from_info(info_dict)
+                                pre_zvd_7_val = self._extract_pre_zvd_7col_from_info(info_dict, points)
+                                if pre_zvd_val is not None or not info_dict.get("d2_only_validated"):
+                                    self._last_pre_zvd_points = pre_zvd_val
+                                    self._base_pre_zvd_points_7col = pre_zvd_7_val
                                 if segments:
                                     if prepacked_buf is not None:
                                         self._prepacked_move_payloads = prepacked_buf
@@ -7682,7 +14354,9 @@ class App:
                                     self._update_phase_bar(durations, total_t)
                                     dur_str = f" [d1 nối: {durations[0]:.2f}s | d2 nội suy: {durations[1]:.2f}s | về gốc: {durations[2]:.2f}s]" if durations and len(durations)==3 else ""
                                     timing=f'T MOVE {total_t:.5f} s'
-                                    peak_rps, peak_accel_rps2 = self._calc_peak_kinematics(segments)
+                                    peak_rps, peak_accel_rps2 = self._calc_peak_kinematics(
+                                        segments, ppr=self._get_motor_ppr(), start_steps=self._calc_start_steps(points), pvt_segments=d.get("pvt_segments"),
+                                    )
                                     n_segs = len(segments)
                                     self._note(f"Kiểm tra quỹ đạo THÀNH CÔNG: Quỹ đạo HỢP LỆ! Tổng thời gian {timing}{dur_str}")
                                     if extra_info and extra_info[0]:
@@ -7715,13 +14389,18 @@ class App:
                                     seg_dt_ms = (float(segments[0][0]) * 1e-3) if segments else 30.0
                                     self._note(f"  • Đỉnh motor: V={peak_rps:.2f} vòng/s, A={peak_accel_rps2:.2f} vòng/s² | {n_segs} đoạn xung (chu kỳ {seg_dt_ms:g} ms) · Sẵn sàng phát xung!")
                                     if d.get("excel_path"):
-                                        self._set_traj_label_if_dirty(f'Đạt giới hạn 6 trục · d/d1/d2 · {n_segs} đoạn · {timing}')
+                                        self._set_traj_label_if_dirty(f'Đạt giới hạn 6 trục · d/d1/d2 · {n_segs} đoạn · {timing}{wc_suffix_val}')
                                     else:
-                                        self._set_traj_label_if_dirty(f'Đạt giới hạn 6 trục · {n_segs} đoạn · {timing}')
+                                        self._set_traj_label_if_dirty(f'Đạt giới hạn 6 trục · {n_segs} đoạn · {timing}{wc_suffix_val}')
                                 else:
+                                    self.pvt_segments = None
+                                    self._prepacked_pvt_payloads = None
+                                    self._prepacked_pvt_frames = None
+                                    self._prepacked_pvt_view = None
                                     self._prepacked_move_payloads = None
                                     self._prepacked_move_view = None
                                     self.plan_phase_durations = None
+                                    self._last_calc_motion_opts_sig = None
                                     self._update_phase_bar(None, 0.0)
                                     d2_l = extra_info[1] if (extra_info and len(extra_info) > 1) else None
                                     d2_p = extra_info[2] if (extra_info and len(extra_info) > 2) else len(points)
@@ -7736,23 +14415,68 @@ class App:
                                     if adv_warn_list:
                                         for w in adv_warn_list:
                                             self._note(f"  • Lưu ý an toàn: {w}")
-                                    self._set_traj_label_if_dirty(f"D2 & IK 6-DOF hợp lệ · {d2_p} điểm · Bấm 'Tính thời gian' để lập lịch MOVE")
+                                    self._set_traj_label_if_dirty(f"D2 & IK 6-DOF hợp lệ · {d2_p} điểm{wc_suffix_val} · Bấm 'Tính thời gian' để lập lịch MOVE")
                         elif item[0]=="trajectory":
-                            _,generation,points,error,durations,segments,limits_signature,requested=item
+                            _,generation,points,error,durations,segments,limits_signature,requested,*traj_extra=item
                             if generation != d.get("load_generation", 0):
                                 continue
+                            info_tr = traj_extra[0] if (len(traj_extra) > 0 and isinstance(traj_extra[0], dict)) else {}
+                            pvt_segs_tr = traj_extra[1] if len(traj_extra) > 1 else None
+                            calc_sig_tr = traj_extra[2] if len(traj_extra) > 2 else None
                             if error:
                                 self.points=points
                                 self.plan=points
                                 self.segments=None
+                                self.pvt_segments = None
+                                self._prepacked_pvt_payloads = None
+                                self._prepacked_pvt_frames = None
+                                self._prepacked_pvt_view = None
                                 self._prepacked_move_payloads = None
                                 self._prepacked_move_view = None
                                 self.plan_limits=None
+                                self._last_calc_motion_opts_sig = None
+                                self._update_trajectory_badge("invalid")
+                                self._apply_workspace_clearance_ui(None)
                                 self._set_traj_label_if_dirty(f'T theo mức nhập {requested:.2f} s · STM32 chưa được phép chạy lịch này' if requested else "Excel / IK không hợp lệ")
                                 self._note(f"Kiểm tra quỹ đạo THẤT BẠI: {error}")
                             else:
                                 self.points=points; self.segments=segments
                                 self._prepack_move_payloads(segments)
+                                use_pvt_tr = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get())
+                                if use_pvt_tr and pvt_segs_tr is None and points is not None and len(points) >= 2:
+                                    to_pvt_fn_tr = _rt_sym("to_pvt_segments")
+                                    if callable(to_pvt_fn_tr):
+                                        try:
+                                            r_tr = limits_signature[:6] if (limits_signature and len(limits_signature) >= 6) else self._trajectory_limits()[0]
+                                            sc_tr = tuple(self._scales(d.get("step_entry") or self.step_entry))
+                                            pvt_segs_tr = self._call_to_pvt_segments(to_pvt_fn_tr, points, sc_tr, r_tr)
+                                        except Exception:
+                                            pvt_segs_tr = None
+                                if use_pvt_tr and pvt_segs_tr:
+                                    self.pvt_segments = pvt_segs_tr
+                                    self._prepack_pvt_payloads(pvt_segs_tr)
+                                else:
+                                    self.pvt_segments = None
+                                    self._prepacked_pvt_payloads = None
+                                    self._prepacked_pvt_frames = None
+                                    self._prepacked_pvt_view = None
+                                self._ensure_workspace_clearance_in_info(info_tr, points)
+                                self._last_trajectory_info = info_tr
+                                wc_suffix_tr = self._apply_workspace_clearance_ui(info_tr)
+                                self._last_pre_zvd_points = self._extract_pre_zvd_from_info(info_tr)
+                                self._base_pre_zvd_points_7col = self._extract_pre_zvd_7col_from_info(info_tr, points)
+                                if calc_sig_tr is not None:
+                                    self._last_calc_motion_opts_sig = calc_sig_tr
+                                ppr_tr, _, use_zvd_tr, use_toppra_tr, lag_tr = self._get_motion_options()
+                                shaper_tr = str(info_tr.get("shaper_mode") or self._get_shaper_mode())
+                                blend_tr = float(info_tr.get("corner_blend_mm", self._get_corner_blend_mm()) or 0.0)
+                                self._motion_mode_info = self._build_motion_mode_info(
+                                    ppr=ppr_tr, use_pvt=bool(use_pvt_tr and pvt_segs_tr),
+                                    use_zvd=use_zvd_tr, use_toppra=use_toppra_tr, lag_mm=lag_tr,
+                                    pvt_segments=(pvt_segs_tr if (use_pvt_tr and pvt_segs_tr) else None),
+                                    shaper_mode=shaper_tr, corner_blend_mm=blend_tr,
+                                )
+                                self._sync_motion_mode_to_views(self._motion_mode_info)
                                 self.plan=points
                                 self.manual_time_applied = None
                                 self.plan_limits=limits_signature
@@ -7760,15 +14484,40 @@ class App:
                                 self.plan_times=self._extract_time_tuple_fast(points)
                                 self.simulation_signature=None
                                 total_t = points[-1][0]
-                                n_segs = len(segments)
+                                self._update_trajectory_badge("valid")
+                                self._update_phase_bar(durations, total_t)
+                                if durations and len(durations) == 3:
+                                    for _e_attr, _d_val in (("entry_t_d1", durations[0]), ("entry_t_d2", durations[1]), ("entry_t_d3", durations[2])):
+                                        _ent = d.get(_e_attr)
+                                        if _ent is not None:
+                                            _fmt_d = f"{_d_val:.5f}"
+                                            if _ent.get() != _fmt_d:
+                                                _ent.delete(0, tk.END)
+                                                _ent.insert(0, _fmt_d)
+                                n_segs = len(pvt_segs_tr) if (use_pvt_tr and pvt_segs_tr) else len(segments or ())
+                                mode_lbl_tr = "PVT" if (use_pvt_tr and pvt_segs_tr) else "MOVE"
                                 dur_str = f" [d1 nối: {durations[0]:.2f}s | d2 nội suy: {durations[1]:.2f}s | về gốc: {durations[2]:.2f}s]" if durations and len(durations)==3 else ""
-                                timing=f'T MOVE {total_t:.5f} s'
-                                peak_rps, _ = self._calc_peak_kinematics(segments)
-                                diag_txt = self._format_trajectory_quality_diagnostics(points, segments, durations=durations)
-                                self._note(f"Kiểm tra quỹ đạo THÀNH CÔNG: Quỹ đạo HỢP LỆ! Tổng thời gian {timing}{dur_str}")
+                                timing=f'T {mode_lbl_tr} {total_t:.5f} s'
+                                peak_rps, _ = self._calc_peak_kinematics(
+                                    segments or (), ppr=ppr_tr, start_steps=self._calc_start_steps(points), pvt_segments=d.get("pvt_segments"),
+                                )
+                                diag_txt = self._format_trajectory_quality_diagnostics(points, segments, info=info_tr, durations=durations)
+                                is_ik_hit_tr = bool(isinstance(info_tr, dict) and info_tr.get("ik_cache_hit"))
+                                ik_ms_tr = float(info_tr.get("plan_elapsed_ms", 0.0) or 0.0) if isinstance(info_tr, dict) else 0.0
+                                ik_note_tr = (
+                                    f" · (Cache IK) (IK Cache · {ik_ms_tr:.1f} ms)"
+                                    if (is_ik_hit_tr and ik_ms_tr > 0.0)
+                                    else (" · (Cache IK)" if is_ik_hit_tr else "")
+                                )
+                                ik_lbl_tr = (
+                                    f" · {ik_ms_tr:.1f} ms (Cache IK)"
+                                    if (is_ik_hit_tr and ik_ms_tr > 0.0)
+                                    else (" · (Cache IK)" if is_ik_hit_tr else "")
+                                )
+                                self._note(f"Kiểm tra quỹ đạo THÀNH CÔNG: Quỹ đạo HỢP LỆ! Tổng thời gian {timing}{dur_str}{ik_note_tr}")
                                 self._note(f"  • Chẩn đoán quỹ đạo: {diag_txt}")
                                 self._note(f"  • Đỉnh motor: V={peak_rps:.2f} vòng/s | {n_segs} đoạn xung · Sẵn sàng phát xung!")
-                                self._set_traj_label_if_dirty(f"IK + lịch hợp lệ: {len(points)} điểm d/d1/d2 · {n_segs} đoạn · {timing}")
+                                self._set_traj_label_if_dirty(f"IK + lịch hợp lệ: {len(points)} điểm d/d1/d2 · {n_segs} đoạn · {timing}{ik_lbl_tr}{wc_suffix_tr}")
                         elif item[0]=="notice":
                             self._note(item[1])
                         elif item[0] == "disconnect":
@@ -7808,6 +14557,7 @@ class App:
                             self.last_actual = None
                             self.last_target = None
                             self._connected_port_name = None
+                            self._active_baud_rate = None
                             self._reset_hardware_ui_failsafe()
                             self._show_alarms(None)
                             self.on_pending_seq = None
@@ -7831,13 +14581,15 @@ class App:
                                 self._accept_app_version(seq, payload)
                                 continue
                             if d.get("app_version") is None:
-                                if kind == NACK and seq == d.get("app_version_seq"):
+                                _v_seqs = d.get("_app_version_valid_seqs")
+                                if kind == NACK and (seq == d.get("app_version_seq") or (isinstance(_v_seqs, set) and seq in _v_seqs)):
                                     _, reason_txt = self._decode_nack_detail(payload)
                                     err_ver = f"Firmware cũ không hỗ trợ truy vấn phiên bản mã ứng dụng ({reason_txt})"
                                     self.app_version_error = err_ver
                                     self._note_src(err_ver, "STM32")
                                 continue
                             if kind == STATUS:
+                                self._baud_verify_state = None
                                 self.last_status_packet = (kind, seq, payload, stamp)
                                 defer_ui = bool(
                                     coalesce_status_ui
@@ -7853,7 +14605,9 @@ class App:
                                 if ev_idx == last_diag_ev_idx:
                                     if payload and len(payload) >= 120:
                                         try:
-                                            self.last_diagnostic = _rt_sym("parse_rx_diagnostics")(payload)
+                                            diag_parsed = _rt_sym("parse_rx_diagnostics")(payload)
+                                            self.last_diagnostic = diag_parsed
+                                            self._apply_silicon_diagnostic_ui(diag_parsed)
                                         except Exception:
                                             self.last_diagnostic = payload
                                     else:
@@ -7861,10 +14615,60 @@ class App:
                             elif kind in (ACK, NACK):
                                 pend_map = d.get("pending")
                                 sent = pend_map.pop(seq, None) if pend_map is not None else None
+                                if kind == ACK and sent and sent[0] == PING:
+                                    self._baud_verify_state = None
                                 if sent and sent[0] == BRAKE:
                                     self._brake_reply(seq, kind == ACK, payload)
                                 if sent and sent[0] == BYPASS:
                                     self._bypass_reply(seq, kind == ACK, payload)
+                                if sent and sent[0] == SET_BAUD:
+                                    pend_b = d.get("_pending_baud_req")
+                                    self._pending_baud_req = None
+                                    if isinstance(pend_b, tuple) and len(pend_b) >= 3 and pend_b[0] == seq:
+                                        target_b, prev_b = int(pend_b[1]), int(pend_b[2])
+                                    else:
+                                        try:
+                                            target_b = int((d.get("baud_rate").get() if d.get("baud_rate") is not None else 460800))
+                                        except Exception:
+                                            target_b = 460800
+                                        prev_b = int(d.get("_active_baud_rate") or 460800)
+                                    if kind == ACK:
+                                        try:
+                                            link.set_baudrate(target_b)
+                                            self._active_baud_rate = target_b
+                                            self._active_baud_val = int(target_b)
+                                            if d.get("baud_rate") is not None:
+                                                self.baud_rate.set(str(target_b))
+                                            self._on_effective_baud_changed(prev_b, target_b)
+                                            self._baud_verify_state = (target_b, prev_b, stamp)
+                                            self._send(PING)
+                                            self._note_src(f"STM32 ACK đổi baudrate sang {target_b} bps (0x27); đã đồng bộ COM và gửi PING xác nhận", "COM")
+                                        except Exception as exc_b:
+                                            if d.get("baud_rate") is not None:
+                                                self.baud_rate.set(str(prev_b))
+                                            self._active_baud_rate = prev_b
+                                            tried = d.get("_baud_fallback_tried")
+                                            if isinstance(tried, set):
+                                                tried.add(target_b)
+                                            # Wait 550 ms (> 500 ms MCU auto-rollback window) without sending frames before re-pinging at prev_b
+                                            rb_until = stamp + 0.55
+                                            self._baud_rollback_silence_until = rb_until
+                                            self._baud_rollback_ping_target = (prev_b, rb_until)
+                                            self._note_src(f"USB-UART PC không chuyển được sang {target_b} bps ({exc_b}); chờ 550 ms cho STM32 tự hoàn tác về {prev_b} bps rồi PING xác nhận", "COM")
+                                    else:
+                                        tried = d.get("_baud_fallback_tried")
+                                        if isinstance(tried, set):
+                                            tried.add(target_b)
+                                        _, reason_txt = self._decode_nack_detail(payload)
+                                        if target_b >= 2000000 and prev_b < 921600 and (not isinstance(tried, set) or 921600 not in tried):
+                                            self._note_src(f"STM32/chip không ACK {target_b} bps ({reason_txt}); tự fallback sang 921600 bps", "COM")
+                                            if d.get("baud_rate") is not None:
+                                                self.baud_rate.set("921600")
+                                            self._request_baud_switch(921600, prev_baud=prev_b)
+                                        else:
+                                            if d.get("baud_rate") is not None:
+                                                self.baud_rate.set(str(prev_b))
+                                            self._note_src(f"STM32 từ chối đổi baudrate {target_b} (NACK seq {seq}: {reason_txt}); giữ nguyên {prev_b} bps", "COM")
                                 if sent and sent[0] == ENABLE:
                                     self._driver_reply(seq, kind == ACK, payload)
                                 if sent and sent[0] == HOME and seq == d.get('set_home_seq'):
@@ -7916,9 +14720,14 @@ class App:
                                         self._finish_capture()
                                         if action == 'set_home': self._home()
                                         elif action == 'home': self._return_home()
+                                        elif action == 'cancel_soft':
+                                            self._motion_buttons_reset('#334155' if d.get('on', False) else '#4b5563')
+                                            self._update_control_buttons_interlock()
+                                            self._note_src('Đã hoàn tất DỪNG LỆNH mềm (CLEAR_HELD): giữ nguyên Phanh (PB14): MỞ, ON: BẬT, ENA 1..6 và Bỏ qua ALARM', 'STM32')
                                 pings_dict = d.get("pings")
                                 if kind == ACK and pings_dict and seq in pings_dict and sent is None:
                                     ping_sent_time = pings_dict.pop(seq, None)
+                                    self._baud_verify_state = None
                                     self.last_ping_ack = stamp
                                     self.one_way_warned = False
                                     if ping_sent_time is not None:
@@ -7970,6 +14779,14 @@ class App:
                                         self._stream_plot_frozen = False
                                         self._trajectory_plot_completed = False
                                         self._run_origin_mcu_time = None
+                                        self._mcu_phase_anchor = None
+                                        self._mcu_phase_smooth = None
+                                        self._virt_phase_state = None
+                                        cur_fo_run = self._get_feed_override_pct()
+                                        self._feed_override_touched_in_run = (abs(cur_fo_run - 100.0) > 1e-6)
+                                        self._last_rms_ui_ts = 0.0
+                                        if self._feed_override_touched_in_run:
+                                            self._flush_feed_override_tx()
                                         self.current_seg_idx = 0
                                         self.t_paused = None
                                         self._pause_started_at = None
@@ -7979,6 +14796,7 @@ class App:
                                         self._pause_ack_seq = None
                                         self._resume_seq = None
                                         self._pause_cmd_latch_until = 0.0
+                                        self._host_pause_latched = False
                                         self._paused_stream_index = None
                                         self._update_control_buttons_interlock()
                                         hist_obj = d.get("history")
@@ -7997,11 +14815,67 @@ class App:
                                         self._last_rendered_state = None
                                         self._graph_telemetry_cache_key = None
                                         if self._begin_capture():
-                                            segs_now = d.get("segments")
-                                            pre_pl = d.get("_prepacked_move_payloads")
-                                            if pre_pl is None and segs_now:
-                                                pre_pl = self._prepack_move_payloads(segs_now)
-                                            link.start_stream(segs_now, prepacked_payloads=pre_pl)
+                                            use_pvt_now = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get())
+                                            pvt_segs_raw = d.get("pvt_segments")
+                                            if use_pvt_now and pvt_segs_raw and d.get("supports_pvt", True):
+                                                eff_pvt_segs = self.get_stream_pvt_segments(pvt_segs_raw)
+                                                self._active_stream_pvt_segments = eff_pvt_segs
+                                                pvt_pl = d.get("_prepacked_coalesced_pvt_payloads") or d.get("_prepacked_pvt_payloads")
+                                                if pvt_pl is None or len(pvt_pl) != len(eff_pvt_segs) * 52:
+                                                    try:
+                                                        self._refresh_pvt_stream_slab(pvt_segs_raw)
+                                                        pvt_pl = d.get("_prepacked_coalesced_pvt_payloads")
+                                                    except Exception:
+                                                        pvt_pl = None
+                                                use_q46_now = self._should_use_host_q46()
+                                                use_batch_now = bool(d.get("supports_pvt_batch", True) and getattr(link, "supports_pvt_batch", True))
+                                                cmd_pvt_now = PVT_Q46 if use_q46_now else (PVT_BATCH if use_batch_now else PVT)
+                                                self._active_stream_cmd_kind = cmd_pvt_now
+                                                link._feed_override_scale = max(0.05, min(1.5, self._get_feed_override_pct() * 0.01))
+                                                if cmd_pvt_now == PVT_Q46:
+                                                    if d.get("_prepacked_pvt_q46_slab_view") is None:
+                                                        try:
+                                                            self._refresh_pvt_stream_slab(pvt_segs_raw)
+                                                        except Exception:
+                                                            pass
+                                                    slab_tup = (
+                                                        (
+                                                            d.get("_prepacked_pvt_q46_slab_buf"),
+                                                            d.get("_prepacked_pvt_q46_slab_view"),
+                                                            d.get("_prepacked_pvt_q46_slab_spans"),
+                                                            d.get("_prepacked_pvt_q46_seg_to_span"),
+                                                        )
+                                                        if d.get("_prepacked_pvt_q46_slab_view") is not None
+                                                        else None
+                                                    )
+                                                else:
+                                                    slab_tup = (
+                                                        (
+                                                            d.get("_prepacked_pvt_slab_buf"),
+                                                            d.get("_prepacked_pvt_slab_view"),
+                                                            d.get("_prepacked_pvt_slab_spans"),
+                                                            d.get("_prepacked_pvt_seg_to_span"),
+                                                        )
+                                                        if use_batch_now and d.get("_prepacked_pvt_slab_view") is not None
+                                                        else None
+                                                    )
+                                                link.start_stream(
+                                                    eff_pvt_segs,
+                                                    prepacked_payloads=pvt_pl,
+                                                    cmd_kind=cmd_pvt_now,
+                                                    velocities_prescaled=False,
+                                                    prepacked_slab=slab_tup,
+                                                )
+                                                if cmd_pvt_now == PVT_Q46 and d.get("q46_segments") is not None:
+                                                    link._q46_segments = d.get("q46_segments")
+                                            else:
+                                                self._active_stream_pvt_segments = None
+                                                segs_now = d.get("segments")
+                                                pre_pl = d.get("_prepacked_move_payloads")
+                                                if pre_pl is None and segs_now:
+                                                    pre_pl = self._prepack_move_payloads(segs_now)
+                                                self._active_stream_cmd_kind = MOVE
+                                                link.start_stream(segs_now, prepacked_payloads=pre_pl, cmd_kind=MOVE)
                                             self._pump()
                                         else:
                                             self.running = False
@@ -8030,18 +14904,86 @@ class App:
                                             link.stream_pausing = False
                                     self._set_var_if_dirty("pause_reply", 'STM32 đã nhận yêu cầu · chờ STATUS xác nhận')
                                     self._note_src(f"STM32 ACK lệnh {'Tạm dừng' if sent[0] == PAUSE else 'Tiếp tục'} (seq {seq}); chờ STATUS xác nhận", "STM32")
+                                if kind == ACK and sent and sent[0] == FEED_OVERRIDE:
+                                    self._supports_feed_override = True
                                 if kind == NACK and sent is None:
-                                    reason, _ = self._decode_nack_detail(payload)
-                                    if reason == NACK_QUEUE_FULL and d.get("running", False):
+                                    reason, decoded_reason = self._decode_nack_detail(payload)
+                                    abs_ui_nacks = getattr(link, "_absorbed_ui_nack_seqs", None)
+                                    if reason == NACK_UNKNOWN_COMMAND and isinstance(abs_ui_nacks, set) and (seq & 255) in abs_ui_nacks:
+                                        abs_ui_nacks.discard(seq & 255)
+                                    elif reason == NACK_UNKNOWN_COMMAND and d.get("running", False):
+                                        if getattr(link, "stream_nack_unknown_pvt_q46", False) or (
+                                            d.get("_active_stream_cmd_kind") == PVT_Q46
+                                            and not getattr(link, "stream_nack_unknown_pvt_batch", False)
+                                            and not getattr(link, "stream_nack_unknown_pvt", False)
+                                        ):
+                                            self._fallback_pvt_q46_to_batch(seq=seq)
+                                        elif getattr(link, "stream_nack_unknown_pvt_batch", False) or (
+                                            d.get("_active_stream_cmd_kind") == PVT_BATCH
+                                            and not getattr(link, "stream_nack_unknown_pvt", False)
+                                        ):
+                                            self._fallback_pvt_batch_to_pvt(seq=seq)
+                                        elif (
+                                            d.get("_active_stream_cmd_kind") == PVT
+                                            or getattr(link, "stream_cmd_kind", MOVE) == PVT
+                                            or getattr(link, "stream_nack_unknown_pvt", False)
+                                        ):
+                                            self._fallback_pvt_to_move(seq=seq, reason=reason, decoded_reason=decoded_reason)
+                                    elif reason == NACK_QUEUE_FULL and d.get("running", False):
                                         self.queue_full_retries = d.get("queue_full_retries", 0) + 1
                                 if kind == NACK and sent:
                                     reason, decoded_reason = self._decode_nack_detail(payload)
-                                    is_move_queue_full = (sent[0] == MOVE and reason == NACK_QUEUE_FULL)
+                                    is_feed_override_cmd = (sent[0] == FEED_OVERRIDE)
+                                    is_pvt_q46_unknown_cmd = (sent[0] == PVT_Q46 and reason == NACK_UNKNOWN_COMMAND)
+                                    is_pvt_batch_unknown_cmd = (sent[0] == PVT_BATCH and reason == NACK_UNKNOWN_COMMAND)
+                                    is_pvt_unknown_cmd = (sent[0] == PVT and reason == NACK_UNKNOWN_COMMAND)
+                                    is_move_queue_full = (sent[0] in (MOVE, PVT, PVT_BATCH, PVT_Q46) and reason == NACK_QUEUE_FULL)
                                     is_benign_pause_resume_nack = (sent[0] in (PAUSE, RESUME) and reason == 2)
-                                    if is_move_queue_full:
+                                    if is_feed_override_cmd:
+                                        if reason == NACK_UNKNOWN_COMMAND:
+                                            self._supports_feed_override = False
+                                    elif is_pvt_q46_unknown_cmd:
+                                        self._fallback_pvt_q46_to_batch(seq=seq)
+                                    elif is_pvt_batch_unknown_cmd:
+                                        self._fallback_pvt_batch_to_pvt(seq=seq)
+                                    elif is_pvt_unknown_cmd:
+                                        self._fallback_pvt_to_move(seq=seq, reason=reason, decoded_reason=decoded_reason)
+                                    elif is_move_queue_full:
                                         with link.stream_guard:
-                                            if link.stream_segments is not None and link.stream_index > 0:
-                                                link.stream_index -= 1
+                                            ld = link.__dict__
+                                            if (
+                                                link.stream_segments is not None
+                                                and link.stream_index > 0
+                                                and ld.get("stream_last_ack") != stamp
+                                                and ld.get("_nack_resync_target") is None
+                                            ):
+                                                s_key = seq & 255
+                                                seq_map_l = ld.get("stream_seq_to_idx")
+                                                cnt_map_l = ld.get("stream_seq_batch_counts")
+                                                seg_slots_l = ld.get("_pending_seg_slots")
+                                                k_rw = (
+                                                    int(seg_slots_l[s_key])
+                                                    if (isinstance(seg_slots_l, list) and seg_slots_l[s_key] > 0)
+                                                    else int(
+                                                        (cnt_map_l or {}).get(s_key, 0)
+                                                        or (
+                                                            len(sent[2]) // 40
+                                                            if (
+                                                                sent[0] == PVT_BATCH
+                                                                and len(sent) > 2
+                                                                and isinstance(sent[2], (bytes, bytearray, memoryview))
+                                                                and len(sent[2]) >= 40
+                                                            )
+                                                            else 1
+                                                        )
+                                                    )
+                                                )
+                                                k_rw = max(1, k_rw)
+                                                seg_idx_l = seq_map_l.get(s_key) if isinstance(seq_map_l, dict) else None
+                                                link._ack_pending_ex(seq, stamp, is_ack=False)
+                                                target_rw = int(seg_idx_l) if seg_idx_l is not None else max(0, link.stream_index - k_rw)
+                                                if target_rw < link.stream_index:
+                                                    link.stream_index = target_rw
                                             link._queue_full_backoff_until = stamp + 0.005
                                         self.queue_full_retries = d.get("queue_full_retries", 0) + 1
                                     elif is_benign_pause_resume_nack:
@@ -8066,7 +15008,7 @@ class App:
                                         self._set_var_if_dirty("pause_reply", f'STM32 báo trạng thái hiện tại không cần {"Tạm dừng" if sent[0] == PAUSE else "Tiếp tục"} lặp lại ({decoded_reason})')
                                         self._note_src(f'Bỏ qua lệnh {"Tạm dừng" if sent[0] == PAUSE else "Tiếp tục"} trùng trạng thái (seq {seq}: {decoded_reason})', "STM32")
                                     else:
-                                        if sent[0] in (ARM, MOVE, CLEAR_HELD):
+                                        if sent[0] in (ARM, MOVE, PVT, PVT_BATCH, CLEAR_HELD):
                                             self.running = False
                                             self.returning_home = False
                                             self._end_graph_run()
@@ -8097,7 +15039,7 @@ class App:
                                             self._finish_capture()
                                             self._send(STOP)
                                             self._note_src('Đã gửi DỪNG vì STM32 từ chối hủy hàng đợi; không đặt gốc hoặc lập đường về', "STM32")
-                                        if sent[0] == MOVE:
+                                        if sent[0] in (MOVE, PVT, PVT_BATCH):
                                             self.manual_motion = False
                                             self.returning_home = False
                                             self._motion_buttons_reset('#334155')
@@ -8109,12 +15051,15 @@ class App:
                                                 if seq == d.get("_pause_ack_seq"):
                                                     self._pause_ack_seq = None
                                                     self._pause_cmd_latch_until = 0.0
+                                                    self._host_pause_latched = False
                                                     with link.stream_guard:
                                                         link._pause_cmd_latch_until = 0.0
+                                                        link._host_pause_latched = False
                                                         if not d.get("paused", False):
                                                             link.stream_pausing = False
                                                 if not d.get("paused", False):
                                                     self.pausing = False
+                                                    self._host_pause_latched = False
                                                     self._pause_started_at = None
                                                     self._pause_mcu_started_at = None
                                                     self.t_paused = None
@@ -8137,15 +15082,126 @@ class App:
             if on_dl and now > on_dl:
                 self.on_status_deadline = 0.0
             app_ver_now = d.get("app_version")
+            baud_tgt_now = int(d.get("_baud_target") or 460800)
+            if (
+                is_open_now
+                and app_ver_now is None
+                and baud_tgt_now != 460800
+                and baud_tgt_now in SUPPORTED_BAUDS
+                and not d.get("_baud_probe_fallback_done", False)
+                and (now - float(d.get("opened_at", now) or now)) >= 0.45
+            ):
+                p_name_probe = d.get("_connected_port_name") or (d.get("port_name").get().strip() if d.get("port_name") is not None else "")
+                if p_name_probe:
+                    self._baud_probe_fallback_done = True
+                    try:
+                        link.close()
+                        self._active_baud_rate = 460800
+                        self._pending_baud_switch_after_handshake = baud_tgt_now
+                        self.opened_at = now
+                        self.app_version_deadline = now + 2.0
+                        self.app_version_seq = link.open(p_name_probe, 460800)
+                        self._app_version_valid_seqs = {self.app_version_seq} if self.app_version_seq is not None else set()
+                        self._last_app_version_query_at = now
+                        self._note_src(f"Không thấy phản hồi ở {baud_tgt_now} bps; tự thử handshake ở 460800 bps rồi gửi lệnh đổi baud 0x27 -> {baud_tgt_now} bps", "COM")
+                    except Exception:
+                        self._pending_baud_switch_after_handshake = None
+            app_dl_now = float(d.get("app_version_deadline", 0.0) or 0.0)
+            if (
+                is_open_now
+                and app_ver_now is None
+                and app_dl_now > 0.0
+                and now >= float(d.get("_baud_rollback_silence_until", 0.0) or 0.0)
+                and d.get("_baud_verify_state") is None
+            ):
+                retry_iv = 0.25 if now < app_dl_now else 0.50
+                if (now - float(d.get("_last_app_version_query_at", 0.0) or 0.0)) >= retry_iv:
+                    self._last_app_version_query_at = now
+                    try:
+                        q_seq = link.send(APP_VERSION_QUERY)
+                        self.app_version_seq = q_seq
+                        v_set = d.get("_app_version_valid_seqs")
+                        if not isinstance(v_set, set):
+                            v_set = set()
+                            self._app_version_valid_seqs = v_set
+                        elif len(v_set) >= 16:
+                            v_set.clear()
+                        v_set.add(q_seq)
+                    except Exception:
+                        pass
             if (is_open_now and app_ver_now is None and
-                    now >= d.get("app_version_deadline", 0.0) and d.get("app_version_error") == "Đang hỏi phiên bản mã ứng dụng"):
+                    now >= app_dl_now and d.get("app_version_error") == "Đang hỏi phiên bản mã ứng dụng"):
                 err_to = "Timeout: board không trả lời truy vấn phiên bản mã ứng dụng"
                 self.app_version_error = err_to
                 self._set_warning("link", err_to)
                 self._note(f"Chưa xác định phiên bản STM32 · {err_to}")
-            if is_open_now and app_ver_now is not None and now - d.get("last_ping", 0.0) >= .1:
+            rb_ping = d.get("_baud_rollback_ping_target")
+            if is_open_now and isinstance(rb_ping, tuple) and len(rb_ping) >= 2 and now >= float(rb_ping[1]):
+                rb_prev = int(rb_ping[0])
+                old_rb_b = int(d.get("_active_baud_rate") or d.get("_active_baud_val") or rb_prev)
+                self._baud_rollback_ping_target = None
+                self._baud_rollback_silence_until = 0.0
+                self._active_baud_rate = rb_prev
+                self._active_baud_val = rb_prev
+                self._on_effective_baud_changed(old_rb_b, rb_prev)
+                try:
+                    self._send(PING)
+                    q_rb = link.send(APP_VERSION_QUERY)
+                    self.app_version_seq = q_rb
+                    if isinstance(d.get("_app_version_valid_seqs"), set):
+                        d["_app_version_valid_seqs"].add(q_rb)
+                    self._note_src(f"Đã qua cửa sổ hoàn tác 550 ms; gửi PING/APP_VERSION_QUERY đồng bộ lại ở {rb_prev} bps", "COM")
+                except Exception:
+                    pass
+            if is_open_now and app_ver_now is not None and now - d.get("last_ping", 0.0) >= .1 and now >= float(d.get("_baud_rollback_silence_until", 0.0) or 0.0):
                 self.last_ping = now
                 self._send(PING)
+            bv_state = d.get("_baud_verify_state")
+            if is_open_now and isinstance(bv_state, tuple) and len(bv_state) >= 3:
+                bv_tgt, bv_prev, bv_stamp = int(bv_state[0]), int(bv_state[1]), float(bv_state[2])
+                if now - bv_stamp >= 0.58:
+                    self._baud_verify_state = None
+                    tried = d.get("_baud_fallback_tried")
+                    if isinstance(tried, set):
+                        tried.add(bv_tgt)
+                    p_name_bv = d.get("_connected_port_name") or (d.get("port_name").get().strip() if d.get("port_name") is not None else "")
+                    reopen_baud = bv_prev if bv_prev in SUPPORTED_BAUDS else 460800
+                    switched_ok = False
+                    try:
+                        link.set_baudrate(reopen_baud)
+                        switched_ok = True
+                    except Exception:
+                        if p_name_bv:
+                            try:
+                                link.close()
+                                self.app_version = None
+                                self.opened_at = now
+                                self.app_version_deadline = now + 2.0
+                                self.app_version_seq = link.open(p_name_bv, reopen_baud)
+                                self._app_version_valid_seqs = {self.app_version_seq} if self.app_version_seq is not None else set()
+                                self._last_app_version_query_at = now
+                                switched_ok = True
+                            except Exception:
+                                switched_ok = False
+                    if switched_ok:
+                        self._active_baud_rate = reopen_baud
+                        self._active_baud_val = int(reopen_baud)
+                        self._baud_probe_fallback_done = (reopen_baud == 460800)
+                        self._baud_target = reopen_baud
+                        self._pending_baud_switch_after_handshake = None
+                        if d.get("baud_rate") is not None:
+                            self.baud_rate.set(str(reopen_baud))
+                        self._on_effective_baud_changed(bv_tgt, reopen_baud)
+                        try:
+                            self._send(PING)
+                            if d.get("app_version") is None:
+                                q_bv = link.send(APP_VERSION_QUERY)
+                                self.app_version_seq = q_bv
+                                if isinstance(d.get("_app_version_valid_seqs"), set):
+                                    d["_app_version_valid_seqs"].add(q_bv)
+                        except Exception:
+                            pass
+                        self._note_src(f"Quá cửa sổ 580 ms không thấy phản hồi ở {bv_tgt} bps; tự đồng bộ hoàn tác sang {reopen_baud} bps + gửi PING/APP_VERSION_QUERY", "COM")
             pings_dict = d.get("pings")
             if pings_dict:
                 expired_pings = [seq for seq, stamp in pings_dict.items() if now - stamp > 1.0]
@@ -8156,8 +15212,21 @@ class App:
                 expired_pending = [seq for seq, (_, stamp) in pend_dict.items() if now - stamp > 1.0]
                 for seq in expired_pending:
                     kind, stamp = pend_dict.pop(seq)
+                    if kind == FEED_OVERRIDE:
+                        continue
                     if kind == ENABLE:
                         self._driver_reply(seq, False)
+                    if kind == SET_BAUD:
+                        pend_b = d.get("_pending_baud_req")
+                        self._pending_baud_req = None
+                        if isinstance(pend_b, tuple) and len(pend_b) >= 3 and pend_b[0] == seq:
+                            t_b, p_b = int(pend_b[1]), int(pend_b[2])
+                            tried = d.get("_baud_fallback_tried")
+                            if isinstance(tried, set):
+                                tried.add(t_b)
+                            if d.get("baud_rate") is not None:
+                                self.baud_rate.set(str(p_b))
+                            self._note_src(f"Timeout ACK đổi baudrate {t_b} bps (seq {seq}); giữ nguyên {p_b} bps", "COM")
                     bp_pend = d.get("bypass_pending")
                     if kind == BYPASS and bp_pend is not None and bp_pend[0] == seq:
                         self.bypass_pending = None
@@ -8213,21 +15282,24 @@ class App:
                         self._note_src("Đã gửi DỪNG do mất xác nhận MOVE; cần xác nhận lại gốc trước khi chạy tiếp", "STM32")
                     if kind in (PAUSE, RESUME):
                         if kind == PAUSE:
+                            self.pending_held_action = None
+                            self.held_pause_ack = False
                             if seq == d.get("_pause_ack_seq"):
                                 self._pause_ack_seq = None
                                 self._pause_cmd_latch_until = 0.0
+                                self._host_pause_latched = False
                                 with link.stream_guard:
                                     link._pause_cmd_latch_until = 0.0
+                                    link._host_pause_latched = False
                                     if not d.get("paused", False):
                                         link.stream_pausing = False
                             if not d.get("paused", False):
                                 self.pausing = False
+                                self._host_pause_latched = False
                                 self._pause_started_at = None
                                 self._pause_mcu_started_at = None
                                 self.t_paused = None
                                 self._paused_stream_index = None
-                            self.pending_held_action = None
-                            self.held_pause_ack = False
                         elif kind == RESUME and seq == d.get("_resume_seq"):
                             self._resume_seq = None
                         self._set_var_if_dirty("pause_reply", f'Timeout ACK {"Tạm dừng" if kind == PAUSE else "Tiếp tục"} seq {seq} · giữ nguyên trạng thái phiên chạy')
@@ -8245,6 +15317,7 @@ class App:
                 self.running = False
                 self.paused = False
                 self.pausing = False
+                self._host_pause_latched = False
                 self._pause_ack_seq = None
                 self._resume_seq = None
                 self._pause_cmd_latch_until = 0.0
@@ -8357,6 +15430,22 @@ class App:
             "firmware_version": int(res["firmware_version"][idx]),
         }
 
+    def _unwrap_app_uptime_ms(self, raw_up_ms):
+        d = self.__dict__
+        raw_u32 = int(raw_up_ms) & 0xFFFFFFFF
+        prev_u32 = d.get("_app_last_uptime_u32")
+        if prev_u32 is None:
+            self._app_last_uptime_u32 = raw_u32
+            self._app_unwrapped_uptime_ms = raw_u32
+            return raw_u32
+        delta_u32 = (raw_u32 - int(prev_u32)) & 0xFFFFFFFF
+        if delta_u32 < 0x80000000:
+            self._app_last_uptime_u32 = raw_u32
+            unw = int(d.get("_app_unwrapped_uptime_ms", prev_u32)) + delta_u32
+            self._app_unwrapped_uptime_ms = unw
+            return unw
+        return int(d.get("_app_unwrapped_uptime_ms", prev_u32))
+
     def _status(self, s, stamp, defer_ui=False):
         d = self.__dict__
         if isinstance(s, (bytes, bytearray, memoryview)):
@@ -8392,11 +15481,15 @@ class App:
         self.connection_warned = False
         self.last_status=stamp
         was_homed = bool(d.get("homed", False))
+        prev_fw_moving = bool(d.get("firmware_moving", False))
+        prev_q_busy = bool(d.get("queue_estimate", 0))
         q_est = s["queued"]
         self.queue_estimate=q_est
         flags_val = s["flags"]
         fw_moving = bool(flags_val & 8)
         self.firmware_moving=fw_moving
+        if prev_fw_moving != fw_moving or prev_q_busy != bool(q_est):
+            self._update_control_buttons_interlock()
         running_now = d.get("running", False)
         if fw_moving and running_now:
             self._motion_button_confirm('Về home' if d.get('returning_home', False) else 'Chạy')
@@ -8407,13 +15500,14 @@ class App:
         raw_pausing_now = bool(flags_val & 128)
         p_ack_seq = d.get("_pause_ack_seq")
         pause_ack_pending = bool(p_ack_seq is not None and p_ack_seq in (d.get("pending") or ()))
+        host_pause_latch = bool(d.get("_host_pause_latched", False))
         pause_latch_active = bool(pause_ack_pending or stamp < float(d.get("_pause_cmd_latch_until", 0.0) or 0.0))
         if raw_paused_now or raw_pausing_now:
             self._pause_ack_seq = None
             self._pause_cmd_latch_until = 0.0
             paused_now = raw_paused_now
             pausing_now = raw_pausing_now
-        elif pause_latch_active and (was_pausing or was_paused):
+        elif (pause_latch_active or host_pause_latch) and (was_pausing or was_paused):
             paused_now = was_paused
             pausing_now = True if not was_paused else False
         else:
@@ -8421,6 +15515,7 @@ class App:
             pausing_now = raw_pausing_now
             if not paused_now and not pausing_now:
                 self._resume_seq = None
+                self._host_pause_latched = False
         self.paused=paused_now
         self.pausing=pausing_now
         link_st = d.get("link")
@@ -8429,19 +15524,29 @@ class App:
                 if link_st.__dict__.get("stream_segments") is not None and stamp >= float(link_st.__dict__.get("stream_last_status", 0.0) or 0.0):
                     link_st.stream_paused = paused_now
                     link_st.stream_pausing = pausing_now
-                if not pause_latch_active:
+                if not pause_latch_active and not host_pause_latch:
                     link_st._pause_cmd_latch_until = 0.0
+        unwrapped_up_s = (self._unwrap_app_uptime_ms(s["uptime_ms"]) * 0.001) if "uptime_ms" in s else None
         if (paused_now or pausing_now) and not (was_paused or was_pausing):
             if d.get("_pause_started_at") is None:
                 self._pause_started_at = stamp
         if paused_now and not was_paused:
             if was_pausing or d.get("_pause_started_at") is None:
                 self._pause_started_at = stamp
-            if "uptime_ms" in s and (was_pausing or d.get("_pause_mcu_started_at") is None):
-                self._pause_mcu_started_at = s["uptime_ms"] * 0.001
+            if unwrapped_up_s is not None and (was_pausing or d.get("_pause_mcu_started_at") is None):
+                self._pause_mcu_started_at = unwrapped_up_s
             t_start_p = d.get("run_started_at")
             if t_start_p is not None and (was_pausing or d.get("t_paused") is None):
-                self.t_paused = max(0.0, stamp - float(t_start_p) - float(d.get("_pause_duration_accum", 0.0)))
+                prev_sm_st = d.get("_mcu_phase_smooth")
+                if isinstance(prev_sm_st, tuple) and len(prev_sm_st) == 3 and prev_sm_st[2] == t_start_p:
+                    self.t_paused = max(0.0, float(prev_sm_st[0]))
+                    self._mcu_phase_smooth = (self.t_paused, float(stamp), t_start_p)
+                elif unwrapped_up_s is not None and d.get("_run_origin_mcu_time") is not None:
+                    self.t_paused = max(0.0, unwrapped_up_s - float(d.get("_pause_mcu_accum", 0.0)) - float(d["_run_origin_mcu_time"]))
+                    self._mcu_phase_smooth = (self.t_paused, float(stamp), t_start_p)
+                else:
+                    self.t_paused = max(0.0, stamp - float(t_start_p) - float(d.get("_pause_duration_accum", 0.0)))
+                    self._mcu_phase_smooth = (self.t_paused, float(stamp), t_start_p)
             self._set_var_if_dirty("pause_reply", 'STM32 xác nhận đã giảm tốc và giữ vị trí · có thể Tiếp tục')
             self._motion_button_confirm('Tạm dừng')
             self._update_control_buttons_interlock()
@@ -8456,9 +15561,13 @@ class App:
                 self._pause_started_at = None
             p_mcu_start = d.get("_pause_mcu_started_at")
             if p_mcu_start is not None:
-                if was_paused and "uptime_ms" in s:
-                    self._pause_mcu_accum = float(d.get("_pause_mcu_accum", 0.0)) + max(0.0, s["uptime_ms"] * 0.001 - p_mcu_start)
+                if was_paused and unwrapped_up_s is not None:
+                    self._pause_mcu_accum = float(d.get("_pause_mcu_accum", 0.0)) + max(0.0, unwrapped_up_s - p_mcu_start)
                 self._pause_mcu_started_at = None
+            prev_tp_res = d.get("t_paused")
+            t_start_res = d.get("run_started_at")
+            if prev_tp_res is not None and t_start_res is not None:
+                self._mcu_phase_smooth = (max(0.0, float(prev_tp_res)), float(stamp), t_start_res)
             self.t_paused = None
             self._paused_stream_index = None
             if was_paused and running_now:
@@ -8584,6 +15693,7 @@ class App:
                         link_flt.cancel_stream()
                     self.paused = False
                     self.pausing = False
+                    self._host_pause_latched = False
                     self._pause_ack_seq = None
                     self._resume_seq = None
                     self._pause_cmd_latch_until = 0.0
@@ -8606,6 +15716,7 @@ class App:
             self.running = False
             self.paused = False
             self.pausing = False
+            self._host_pause_latched = False
             self._pause_ack_seq = None
             self._resume_seq = None
             if d.get("capture") is not None:
@@ -8656,7 +15767,9 @@ class App:
                 self._set_var_if_dirty("summary", full_summary)
                 hw_var = d.get("hw_diagnostic_var")
                 if hw_var is not None:
-                    self._set_var_if_dirty(hw_var, f"Phần cứng: {dma_health} · {flash_ver_text}")
+                    perf_txt = self._format_silicon_perf_text(d.get("last_diagnostic"), active_baud=d.get("_active_baud_rate"))
+                    hw_msg = f"{perf_txt} · {flash_ver_text}" if perf_txt else f"Phần cứng: {dma_health} · {flash_ver_text}"
+                    self._set_var_if_dirty("hw_diagnostic_var", hw_msg)
         def _safe_set(var, text):
             if var.__dict__.get("_last_val") != text:
                 var._last_val = text
@@ -8676,6 +15789,8 @@ class App:
         enc_raw = s["encoder"]
         cmd_tup = cmd_raw if isinstance(cmd_raw, tuple) else tuple(cmd_raw)
         act_tup = enc_raw if isinstance(enc_raw, tuple) else tuple(enc_raw)
+        self._last_live_cmd_raw = cmd_tup
+        self._last_live_enc_raw = act_tup
         homed_now = homed_flag
         enc_calib_ok = (not ignore_enc_active and homed_now and enc_calib_confirmed and
                         enc_sig_confirmed and not encoder_range_error and
@@ -8708,14 +15823,19 @@ class App:
                     self._last_rendered_homed = homed_now
                     self._last_cmd_q100 = q100_cmd
                     steps_vars = d.get("steps") or self.steps
+                    step_tips = d.get("_fb_step_detail_texts")
                     for i in range(6):
                         if step_scale is None:
-                            _safe_set(steps_vars[i], "góc lệnh: chưa có tỉ số STEP/độ")
-                        elif homed_now:
-                            travelled = cmd_raw[i] * inv_step[i] - HOME_ANGLE[i]
-                            _safe_set(steps_vars[i], f"góc đi từ home: {travelled:+.3f}°")
+                            _safe_set(steps_vars[i], "—")
+                            if isinstance(step_tips, list) and i < len(step_tips):
+                                step_tips[i] = f"Trục K{i+1}: Chưa có tỉ số STEP/độ hợp lệ (xung thô: {cmd_raw[i]} STEP)"
                         else:
-                            _safe_set(steps_vars[i], f"góc lệnh: {cmd_raw[i] * inv_step[i]:+.3f}° · chưa homing")
+                            deg_cmd_i = cmd_raw[i] * inv_step[i]
+                            travelled = deg_cmd_i - HOME_ANGLE[i]
+                            _safe_set(steps_vars[i], f"{deg_cmd_i:+.2f}°")
+                            if isinstance(step_tips, list) and i < len(step_tips):
+                                st_home = f"Δ từ Home = {travelled:+.3f}° · đã đặt gốc" if homed_now else "chưa đặt gốc (Set gốc)"
+                                step_tips[i] = f"Trục K{i+1}: Góc lệnh = {deg_cmd_i:+.3f}° ({st_home} · xung lệnh = {cmd_raw[i]} STEP)"
 
             if enc_changed:
                 q100_enc = (
@@ -8733,11 +15853,18 @@ class App:
                     self._last_rendered_calib_ok = enc_calib_ok
                     self._last_joint_q100 = q100_enc
                     enc_vars = d.get("enc_scale") or self.enc_scale
+                    enc_tips = d.get("_fb_enc_detail_texts")
                     for i in range(6):
                         if enc_calib_ok:
-                            _safe_set(enc_vars[i], f"đo: {HOME_ANGLE[i] + enc_raw[i] * inv_enc[i]:+.3f}° (Δ {enc_raw[i]} count)")
+                            deg_enc_i = HOME_ANGLE[i] + enc_raw[i] * inv_enc[i]
+                            _safe_set(enc_vars[i], f"{deg_enc_i:+.2f}°")
+                            if isinstance(enc_tips, list) and i < len(enc_tips):
+                                enc_tips[i] = f"Trục K{i+1}: Đo thực tế = {deg_enc_i:+.3f}° (Δ {enc_raw[i]} count · 4000 counts/vòng TI12 x4)"
                         else:
-                            _safe_set(enc_vars[i], f"STM32 báo: {enc_raw[i]} count · chưa xác minh tín hiệu/mốc/hiệu chuẩn")
+                            _safe_set(enc_vars[i], "—")
+                            if isinstance(enc_tips, list) and i < len(enc_tips):
+                                why_enc = "đang bỏ qua Encoder (STM32 rời)" if ignore_enc_active else "chưa xác minh tín hiệu/mốc Home/hiệu chuẩn"
+                                enc_tips[i] = f"Trục K{i+1}: STM32 báo {enc_raw[i]} count · {why_enc}"
         target = None
         can_compute_target = (inv_step is not None)
         if inv_step is not None and can_compute_target:
@@ -8790,10 +15917,10 @@ class App:
         else:
             self.last_actual = None
         try:
-            planned = self._planned_at(stamp)
             active_run_session = bool(running_now or pausing_now or d.get("run_started_at") is not None)
-            if "uptime_ms" in s and active_run_session and not d.get("_stream_plot_frozen", False) and not paused_now:
-                raw_mcu_time = s["uptime_ms"] * 0.001
+            has_live_mcu_time = bool(unwrapped_up_s is not None and active_run_session and not d.get("_stream_plot_frozen", False) and not paused_now)
+            if has_live_mcu_time:
+                raw_mcu_time = unwrapped_up_s
                 p_mcu_acc = float(d.get("_pause_mcu_accum", 0.0))
                 p_mcu_start = d.get("_pause_mcu_started_at")
                 if p_mcu_start is not None and raw_mcu_time >= p_mcu_start:
@@ -8803,7 +15930,15 @@ class App:
                 hist_empty = (hist.size == 0) if isinstance(hist, _NumpyTelemetryRing) else (len(hist) == 0)
                 if hist_empty or d.get("_run_origin_mcu_time") is None:
                     self._run_origin_mcu_time = mcu_time
+                    prev_sm_cur = d.get("_mcu_phase_smooth")
+                    if not (isinstance(prev_sm_cur, tuple) and len(prev_sm_cur) == 3 and prev_sm_cur[2] == d.get("run_started_at")):
+                        self._mcu_phase_smooth = None
                 origin_t = float(self._run_origin_mcu_time)
+                rel_t = mcu_time - origin_t
+                if running_now and d.get("run_started_at") is not None:
+                    self._mcu_phase_anchor = (float(rel_t), float(stamp), d.get("run_started_at"))
+            planned = self._planned_at(stamp)
+            if has_live_mcu_time:
                 t_end_plan = d.get("_planned_duration_s")
                 if t_end_plan is None:
                     pts_cur = d.get("points")
@@ -8813,12 +15948,43 @@ class App:
                             self._planned_duration_s = t_end_plan
                         except Exception:
                             t_end_plan = None
-                rel_t = mcu_time - origin_t
                 just_completed = False
-                if t_end_plan is not None and t_end_plan > 0.0 and rel_t >= t_end_plan and not pausing_now:
+                fo_touched_done = bool(d.get("_feed_override_touched_in_run", False))
+                eff_done_el = (
+                    float(d["_virt_phase_state"][0])
+                    if (fo_touched_done and isinstance(d.get("_virt_phase_state"), tuple) and len(d["_virt_phase_state"]) >= 1)
+                    else rel_t
+                )
+                hw_settled_at_goal = False
+                if (
+                    fo_touched_done
+                    and running_now
+                    and not d.get("paused", False)
+                    and not pausing_now
+                    and not fw_moving
+                    and q_est == 0
+                    and t_end_plan is not None
+                    and t_end_plan > 0.0
+                    and eff_done_el >= 0.75 * t_end_plan
+                    and target is not None
+                ):
+                    lnk_done = d.get("link")
+                    stream_idle_now = (lnk_done is None) or (lnk_done.__dict__.get("stream_segments") is None)
+                    pts_goal_chk = d.get("points")
+                    if stream_idle_now and pts_goal_chk is not None and len(pts_goal_chk) > 0:
+                        end_q_chk = pts_goal_chk[-1][1:7]
+                        hw_settled_at_goal = all(abs(float(target[k_g]) - float(end_q_chk[k_g])) <= 0.05 for k_g in range(6))
+                if t_end_plan is not None and t_end_plan > 0.0 and (eff_done_el >= t_end_plan - 1e-6 or hw_settled_at_goal) and not pausing_now:
                     if not fw_moving and q_est == 0:
+                        if hw_settled_at_goal:
+                            pts_end_snap = d.get("points")
+                            if pts_end_snap is not None and len(pts_end_snap) > 0:
+                                planned = tuple(float(v) for v in pts_end_snap[-1][1:7])
+                                vp_old = d.get("_virt_phase_state")
+                                if isinstance(vp_old, tuple) and len(vp_old) >= 5:
+                                    self._virt_phase_state = (float(t_end_plan), vp_old[1], float(stamp), vp_old[3], vp_old[4])
                         cur_last_t = hist.get_last_time() if isinstance(hist, _NumpyTelemetryRing) else (hist[-1][0] if hist else None)
-                        actual_end = max(float(t_end_plan), float(rel_t))
+                        actual_end = float(rel_t) if bool(d.get("_feed_override_touched_in_run", False)) else max(float(t_end_plan), float(rel_t))
                         if cur_last_t is not None:
                             actual_end = max(actual_end, float(cur_last_t - origin_t))
                         mcu_time = origin_t + actual_end
@@ -8835,6 +16001,9 @@ class App:
                     hist.append((mcu_time, d.get("last_actual"), target, planned))
                     self._telemetry_revision = d.get("_telemetry_revision", 0) + 1
                     if not defer_ui:
+                        if just_completed or (stamp - float(d.get("_last_rms_ui_ts", 0.0) or 0.0)) >= 0.08:
+                            self._last_rms_ui_ts = float(stamp)
+                            self.update_tracking_rms_indicator()
                         self._request_graph_refresh()
                 elif self._stream_plot_frozen and not defer_ui:
                     self._request_graph_refresh()
@@ -8888,7 +16057,9 @@ class App:
             m[edge_idx] = m_e
         return tuple(map(tuple, m.tolist()))
 
-    def _planned_at(self, stamp):
+    def _planned_at(self, stamp=None):
+        if stamp is None:
+            stamp = time.monotonic()
         d = self.__dict__
         t_start = d.get("run_started_at")
         pts = d.get("points")
@@ -8898,11 +16069,21 @@ class App:
             t_start = 0.0
         last_stamp = d.get("_last_planned_stamp")
         pts_sig = (self._get_plan_revision(pts), self._points_content_signature(pts))
+        anchor_now = d.get("_mcu_phase_anchor")
+        anchor_sig = (round(float(anchor_now[0]), 6), round(float(anchor_now[1]), 6)) if (isinstance(anchor_now, tuple) and len(anchor_now) == 3 and anchor_now[2] == t_start) else None
+        fo_pct_now = float(d.get("_feed_override_pct", 100.0))
+        fo_supported = (d.get("_supports_feed_override", True) is not False)
+        fo_touched = bool(fo_supported and (bool(d.get("_feed_override_touched_in_run", False)) or (abs(fo_pct_now - 100.0) > 1e-6)))
         plan_ctx = (
             t_start,
             bool(d.get("paused", False)),
+            bool(d.get("pausing", False)),
             d.get("t_paused"),
             round(float(d.get("_pause_duration_accum", 0.0)), 6),
+            anchor_sig,
+            round(fo_pct_now, 4),
+            fo_touched,
+            fo_supported,
         )
         if (
             last_stamp is not None
@@ -8972,14 +16153,86 @@ class App:
         if not times:
             return None
         t_end = times[-1]
-        if d.get("paused", False) and d.get("t_paused") is not None:
-            raw_el = float(d["t_paused"])
+        if (d.get("paused", False) or d.get("pausing", False)) and d.get("t_paused") is not None:
+            vp_pause = d.get("_virt_phase_state")
+            if fo_touched and isinstance(vp_pause, tuple) and len(vp_pause) >= 5 and vp_pause[3] == t_start and vp_pause[4] == pts_sig:
+                raw_el = float(vp_pause[0])
+            else:
+                raw_el = float(d["t_paused"])
+            if d.get("running", False):
+                if isinstance(anchor_now, tuple) and len(anchor_now) == 3 and anchor_now[2] == t_start:
+                    dt_rx_p = max(0.0, min(0.045, float(stamp) - float(anchor_now[1])))
+                    phys_now_p = max(0.0, float(anchor_now[0]) + dt_rx_p)
+                else:
+                    p_acc_p = float(d.get("_pause_duration_accum", 0.0))
+                    p_st_p = d.get("_pause_started_at") if d.get("paused", False) else None
+                    if p_st_p is not None and stamp >= p_st_p:
+                        p_acc_p += (stamp - p_st_p)
+                    phys_now_p = max(0.0, float(stamp - t_start - p_acc_p))
+                if not fo_touched:
+                    self._mcu_phase_smooth = (max(0.0, raw_el), float(stamp), t_start)
+                else:
+                    clamped_vp = 0.0 if raw_el <= 0.0 else (t_end if raw_el >= t_end else raw_el)
+                    self._virt_phase_state = (clamped_vp, phys_now_p, float(stamp), t_start, pts_sig)
         else:
-            p_accum = float(d.get("_pause_duration_accum", 0.0))
-            p_start = d.get("_pause_started_at") if d.get("paused", False) else None
-            if p_start is not None and stamp >= p_start:
-                p_accum += (stamp - p_start)
-            raw_el = stamp - t_start - p_accum
+            used_mcu_pll = False
+            if d.get("running", False) and isinstance(anchor_now, tuple) and len(anchor_now) == 3 and anchor_now[2] == t_start:
+                anc_rel_t, anc_rx_stamp, _ = anchor_now
+                dt_rx = float(stamp) - float(anc_rx_stamp)
+                if -0.002 <= dt_rx <= 0.250:
+                    dt_extrap = 0.0 if dt_rx <= 0.0 else (0.045 if dt_rx >= 0.045 else dt_rx)
+                    target_el = float(anc_rel_t) + dt_extrap
+                    prev_sm = d.get("_mcu_phase_smooth")
+                    if isinstance(prev_sm, tuple) and len(prev_sm) == 3 and prev_sm[2] == t_start:
+                        dt_step = float(stamp) - float(prev_sm[1])
+                        if 0.0 <= dt_step <= 0.120:
+                            pred_el = float(prev_sm[0]) + dt_step
+                            phase_err = target_el - pred_el
+                            if abs(phase_err) <= 0.060:
+                                corr = max(-0.45 * dt_step, min(0.45 * dt_step, 0.35 * phase_err))
+                                phys_el = max(float(prev_sm[0]), pred_el + corr)
+                            else:
+                                phys_el = max(float(prev_sm[0]), target_el)
+                        elif dt_step < 0.0:
+                            phys_el = float(prev_sm[0])
+                        else:
+                            phys_el = max(float(prev_sm[0]), target_el)
+                    else:
+                        phys_el = max(0.0, target_el)
+                    self._mcu_phase_smooth = (phys_el, float(stamp), t_start)
+                    used_mcu_pll = True
+            if not used_mcu_pll:
+                p_accum = float(d.get("_pause_duration_accum", 0.0))
+                p_start = d.get("_pause_started_at") if d.get("paused", False) else None
+                if p_start is not None and stamp >= p_start:
+                    p_accum += (stamp - p_start)
+                phys_el = stamp - t_start - p_accum
+                if d.get("running", False) and not d.get("paused", False):
+                    prev_sm_fb = d.get("_mcu_phase_smooth")
+                    if isinstance(prev_sm_fb, tuple) and len(prev_sm_fb) == 3 and prev_sm_fb[2] == t_start and float(stamp) >= float(prev_sm_fb[1]):
+                        phys_el = max(float(prev_sm_fb[0]), float(phys_el))
+                    self._mcu_phase_smooth = (max(0.0, float(phys_el)), float(stamp), t_start)
+            if fo_touched:
+                scale_fo = max(0.05, min(1.5, fo_pct_now * 0.01))
+                prev_vp = d.get("_virt_phase_state")
+                if (
+                    isinstance(prev_vp, tuple)
+                    and len(prev_vp) >= 5
+                    and prev_vp[3] == t_start
+                    and prev_vp[4] == pts_sig
+                    and phys_el >= float(prev_vp[1]) - 1e-6
+                ):
+                    d_phys = max(0.0, float(phys_el) - float(prev_vp[1]))
+                    virt_el = float(prev_vp[0]) + d_phys * scale_fo
+                else:
+                    virt_el = max(0.0, float(phys_el)) * scale_fo
+                raw_el = 0.0 if virt_el <= 0.0 else (t_end if virt_el >= t_end else virt_el)
+                self._virt_phase_state = (raw_el, max(0.0, float(phys_el)), float(stamp), t_start, pts_sig)
+            else:
+                raw_el = phys_el
+                if d.get("running", False):
+                    clamped_phys = 0.0 if raw_el <= 0.0 else (t_end if raw_el >= t_end else raw_el)
+                    self._virt_phase_state = (clamped_phys, max(0.0, float(phys_el)), float(stamp), t_start, pts_sig)
         elapsed = 0.0 if raw_el <= 0.0 else (t_end if raw_el >= t_end else raw_el)
         right = bisect.bisect_right(times, elapsed)
         if right >= n:
@@ -9050,9 +16303,9 @@ class App:
 
         win = tk.Toplevel(self.root)
         win.title("Robot 3D · 3 Mô hình: Tính toán / Xung STM32 / Encoder")
-        win.geometry("1100x700+20+20")
+        win.geometry("1240x720+20+20")
 
-        top_ctrl = ttk.Frame(win, padding=4)
+        top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 2))
         top_ctrl.pack(fill="x")
         if d_live.get("robot_show_calc") is None:
             self.robot_show_calc = tk.BooleanVar(master=self.root, value=True)
@@ -9070,6 +16323,10 @@ class App:
             self.robot_show_triad = tk.BooleanVar(master=self.root, value=True)
         else:
             self.robot_show_triad.set(True)
+        if d_live.get("robot_show_speed_heatmap") is None:
+            self.robot_show_speed_heatmap = tk.BooleanVar(master=self.root, value=False)
+        else:
+            self.robot_show_speed_heatmap.set(False)
         scene_dirty = [True]
         _robot_trace_handles = []
         for _attr_name, _var_obj in (
@@ -9077,6 +16334,7 @@ class App:
             ("_show_stm_val", self.robot_show_stm),
             ("_show_enc_val", self.robot_show_enc),
             ("_show_triad_val", self.robot_show_triad),
+            ("_show_speed_heatmap_val", self.robot_show_speed_heatmap),
         ):
             def _make_trace_cb(a_name=_attr_name, v_obj=_var_obj):
                 def _cb(*_):
@@ -9089,17 +16347,20 @@ class App:
         self._show_stm_val = True
         self._show_enc_val = not bool(d_live.get("ignore_encoder_hil", False))
         self._show_triad_val = True
+        self._show_speed_heatmap_val = False
         self._show_calc_traced = self.robot_show_calc
         self._show_stm_traced = self.robot_show_stm
         self._show_enc_traced = self.robot_show_enc
         self._show_triad_traced = self.robot_show_triad
-        ttk.Checkbutton(top_ctrl, text="[■ Xanh dương] Robot Tính toán", variable=self.robot_show_calc).pack(side="left", padx=6)
-        ttk.Checkbutton(top_ctrl, text="[■ Xanh lá] Robot Xung STM32", variable=self.robot_show_stm).pack(side="left", padx=6)
-        ttk.Checkbutton(top_ctrl, text="[■ Cam] Robot Encoder", variable=self.robot_show_enc).pack(side="left", padx=6)
-        ttk.Checkbutton(top_ctrl, text="Tam diện TCP", variable=self.robot_show_triad).pack(side="left", padx=6)
+        self._show_speed_heatmap_traced = self.robot_show_speed_heatmap
+        ttk.Checkbutton(top_ctrl, text="[■ Xanh dương] Robot Tính toán", style="PlotToolbar.TCheckbutton", variable=self.robot_show_calc).pack(side="left", padx=4)
+        ttk.Checkbutton(top_ctrl, text="[■ Xanh lá] Robot Xung STM32", style="PlotToolbar.TCheckbutton", variable=self.robot_show_stm).pack(side="left", padx=4)
+        ttk.Checkbutton(top_ctrl, text="[■ Cam] Robot Encoder", style="PlotToolbar.TCheckbutton", variable=self.robot_show_enc).pack(side="left", padx=4)
+        ttk.Checkbutton(top_ctrl, text="Tam diện TCP", style="PlotToolbar.TCheckbutton", variable=self.robot_show_triad).pack(side="left", padx=4)
+        self.chk_robot_speed_heatmap = ttk.Checkbutton(top_ctrl, text="Bản đồ nhiệt ||V_tcp||", style="PlotToolbar.TCheckbutton", variable=self.robot_show_speed_heatmap)
+        self.chk_robot_speed_heatmap.pack(side="left", padx=4)
 
         main_frame = ttk.Frame(win)
-        main_frame.pack(fill="both", expand=True)
 
         fig = Figure(figsize=(8, 6), dpi=100)
         ax = fig.add_subplot(111, projection="3d")
@@ -9123,6 +16384,17 @@ class App:
         robot_stm, = ax.plot([], [], [], "o-", lw=3, color="#16a34a", label="Robot STM32")
         robot_enc, = ax.plot([], [], [], "o-", lw=3, color="#ea580c", label="Robot Encoder")
 
+        from mpl_toolkits.mplot3d.art3d import Line3DCollection
+        from modules.plot_data import compute_tcp_speed_profile, _get_speed_heatmap_lut
+        speed_heatmap_collection = Line3DCollection([], linewidths=2.6, alpha=0.95)
+        try:
+            ax.add_collection3d(speed_heatmap_collection, autolim=False)
+        except TypeError:
+            speed_heatmap_collection.set_segments(np.zeros((1, 2, 3), dtype=np.float64))
+            ax.add_collection3d(speed_heatmap_collection)
+            speed_heatmap_collection.set_segments([])
+        speed_heatmap_collection.set_visible(False)
+        self.robot_speed_heatmap_collection = speed_heatmap_collection
         trail_calc, = ax.plot([], [], [], ":", lw=1.5, color="#3b82f6", label="TCP Tính toán")
         trail_stm, = ax.plot([], [], [], ".-", lw=1.5, markersize=3, color="#22c55e", label="TCP STM32")
         trail_enc, = ax.plot([], [], [], ".-", lw=1.5, markersize=3, color="#f97316", label="TCP Encoder")
@@ -9150,8 +16422,12 @@ class App:
         canvas.get_tk_widget().pack(side="left", fill="both", expand=True)
 
         self._attach_unified_plot_controls(win, fig, canvas, lambda: (ax,), is_3d=True)
-        toolbar = NavigationToolbar2Tk(canvas, win)
+        status = ttk.Label(win, text="Encoder chưa hiệu chuẩn · chờ mẫu encoder hợp lệ")
+        status.pack(side="bottom", anchor="w", padx=14, pady=(0, 2))
+        toolbar = NavigationToolbar2Tk(canvas, win, pack_toolbar=False)
         toolbar.update()
+        toolbar.pack(side="bottom", fill="x")
+        main_frame.pack(fill="both", expand=True)
         def _on_scroll_live_3d(event):
             step = getattr(event, "step", 0) or (1 if getattr(event, "button", "") == "up" else -1)
             scale = 0.88 if step > 0 else (1.0 / 0.88)
@@ -9163,8 +16439,6 @@ class App:
             canvas.draw_idle()
         _robot_scroll_cid = canvas.mpl_connect("scroll_event", _on_scroll_live_3d)
 
-        status = ttk.Label(win, text="Encoder chưa hiệu chuẩn · chờ mẫu encoder hợp lệ")
-        status.pack(side="bottom", anchor="w", padx=6)
         self.robot_window = win
         if d_live.get("window_3d") is None:
             self.window_3d = win
@@ -9174,10 +16448,66 @@ class App:
         self.robot_fig = fig
         self.robot_ax = ax
         self._cached_3d_plan = (None, None)
+        self._cached_3d_plan_t = None
+        self._cached_live_hm_sig = None
         self._last_cmd_trail_len = -1
         self._last_enc_trail_len = -1
         self._last_cmd_trail_tail = None
         self._last_enc_trail_tail = None
+        win.speed_heatmap_vmax = None
+        win.speed_heatmap_robot = "calc"
+        win.speed_heatmap_collection = speed_heatmap_collection
+        def _resolve_live_hm_source(r_type=None):
+            key = str(r_type if r_type is not None else getattr(win, "speed_heatmap_robot", "calc")).lower()
+            tag = "calc" if key in ("calc", "ly_thuyet", "theory", "tinh_toan", "1") else (
+                "stm" if key in ("stm", "xung_stm32", "stm32", "pulse", "2") else "enc"
+            )
+            if tag == "calc":
+                _, c_pts = self.__dict__.get("_cached_3d_plan", (None, None))
+                c_t = self.__dict__.get("_cached_3d_plan_t")
+                if c_pts is None:
+                    p_pl = self.__dict__.get("points")
+                    if p_pl is not None and len(p_pl) >= 2:
+                        arr_pl = p_pl if (isinstance(p_pl, np.ndarray) and p_pl.ndim == 2 and p_pl.shape[1] >= 7) else np.asarray(p_pl, dtype=np.float64)
+                        c_t = arr_pl[:, 0]
+                        fk_b = _rt_sym("fk_tcp_batch")
+                        c_pts = np.asarray(fk_b(np.radians(arr_pl[:, 1:7])), dtype=np.float64)
+                return tag, c_pts, c_t
+            tr_obj = (self.__dict__.get("commanded_trail") or self.commanded_trail) if tag == "stm" else (self.__dict__.get("encoder_trail") or self.encoder_trail)
+            if tr_obj is None or len(tr_obj) == 0:
+                return tag, None, None
+            pts_tr = tr_obj.get_continuous_array() if isinstance(tr_obj, _PreallocTrailRing) else np.asarray(tr_obj, dtype=np.float64)
+            return tag, pts_tr, None
+        def set_show_speed_heatmap_live(enable=True, vmax_mm_s=None, robot_type="calc"):
+            key = str(robot_type).lower() if robot_type is not None else "calc"
+            win.speed_heatmap_robot = "calc" if key in ("calc", "ly_thuyet", "theory", "tinh_toan", "1") else (
+                "stm" if key in ("stm", "xung_stm32", "stm32", "pulse", "2") else "enc"
+            )
+            win.speed_heatmap_vmax = float(vmax_mm_s) if (vmax_mm_s is not None and float(vmax_mm_s) > 0.0) else None
+            self._cached_live_hm_sig = None
+            self.robot_show_speed_heatmap.set(bool(enable))
+            refresh(_initial=True)
+        def get_tcp_speed_heatmap_values_live(robot_type=None, dt_s=0.02):
+            _, pts_hm, t_hm = _resolve_live_hm_source(robot_type)
+            if pts_hm is None or len(pts_hm) < 2:
+                n_hm = 0 if pts_hm is None else int(len(pts_hm))
+                return {"points_count": n_hm, "min_speed_mm_s": 0.0, "max_speed_mm_s": 0.0, "mean_speed_mm_s": 0.0, "speed_array": []}
+            sp_arr = compute_tcp_speed_profile(pts_hm, timestamps=t_hm, dt_s=dt_s)
+            if len(sp_arr) == 0:
+                return {"points_count": int(len(pts_hm)), "min_speed_mm_s": 0.0, "max_speed_mm_s": 0.0, "mean_speed_mm_s": 0.0, "speed_array": []}
+            return {
+                "points_count": int(len(pts_hm)),
+                "min_speed_mm_s": float(np.min(sp_arr)),
+                "max_speed_mm_s": float(np.max(sp_arr)),
+                "mean_speed_mm_s": float(np.mean(sp_arr)),
+                "speed_array": sp_arr.tolist(),
+            }
+        win.set_show_speed_heatmap = set_show_speed_heatmap_live
+        win.set_show_tcp_speed_heatmap = set_show_speed_heatmap_live
+        win.get_show_speed_heatmap = lambda: bool(self.robot_show_speed_heatmap.get())
+        win.get_show_tcp_speed_heatmap = win.get_show_speed_heatmap
+        win.get_tcp_speed_heatmap_values = get_tcp_speed_heatmap_values_live
+        win.get_speed_heatmap_values = get_tcp_speed_heatmap_values_live
 
         last_render_error = None
         last_3d_cols_q1000 = [None, None, None]
@@ -9324,10 +16654,13 @@ class App:
                     self._last_cmd_trail_len = cmd_len
                     self._last_cmd_trail_tail = last_cmd_tail
                     if cmd_len:
-                        pts = np.asarray(cmd_trail, dtype=float)
+                        pts = cmd_trail.get_continuous_array() if isinstance(cmd_trail, _PreallocTrailRing) else np.asarray(cmd_trail, dtype=np.float64)
                         if len(pts) > 300:
-                            idx_s = np.unique(np.r_[np.linspace(0, len(pts) - 1, 300, dtype=int), len(pts) - 1])
-                            pts = pts[idx_s]
+                            dec_sig = len(pts)
+                            if d.get("_cmd_trail_dec_len") != dec_sig:
+                                self._cmd_trail_dec_len = dec_sig
+                                self._cmd_trail_dec_idx = np.unique(np.r_[np.linspace(0, dec_sig - 1, 300, dtype=int), dec_sig - 1])
+                            pts = pts[self._cmd_trail_dec_idx]
                         trail_stm.set_data_3d(pts[:, 0], pts[:, 1], pts[:, 2])
                     else:
                         trail_stm.set_data_3d([], [], [])
@@ -9340,10 +16673,13 @@ class App:
                     self._last_enc_trail_len = enc_len
                     self._last_enc_trail_tail = last_enc_tail
                     if enc_len:
-                        pts = np.asarray(enc_trail, dtype=float)
+                        pts = enc_trail.get_continuous_array() if isinstance(enc_trail, _PreallocTrailRing) else np.asarray(enc_trail, dtype=np.float64)
                         if len(pts) > 300:
-                            idx_s = np.unique(np.r_[np.linspace(0, len(pts) - 1, 300, dtype=int), len(pts) - 1])
-                            pts = pts[idx_s]
+                            dec_sig_e = len(pts)
+                            if d.get("_enc_trail_dec_len") != dec_sig_e:
+                                self._enc_trail_dec_len = dec_sig_e
+                                self._enc_trail_dec_idx = np.unique(np.r_[np.linspace(0, dec_sig_e - 1, 300, dtype=int), dec_sig_e - 1])
+                            pts = pts[self._enc_trail_dec_idx]
                         trail_enc.set_data_3d(pts[:, 0], pts[:, 1], pts[:, 2])
                     else:
                         trail_enc.set_data_3d([], [], [])
@@ -9354,21 +16690,58 @@ class App:
                     pts_plan_sig = (self._get_plan_revision(pts_plan), self._points_content_signature(pts_plan))
                     cached_id, cached_pts = d.get("_cached_3d_plan", (None, None))
                     if cached_id != pts_plan_sig:
-                        q_plan = np.asarray(pts_plan, dtype=float)[:, 1:7]
+                        arr_plan_full = pts_plan if (isinstance(pts_plan, np.ndarray) and pts_plan.ndim == 2 and pts_plan.shape[1] >= 7) else np.asarray(pts_plan, dtype=np.float64)
+                        q_plan = arr_plan_full[:, 1:7]
+                        t_plan_all = arr_plan_full[:, 0]
                         if len(q_plan) > 300:
                             idx_s = np.unique(np.r_[np.linspace(0, len(q_plan) - 1, 300, dtype=int), len(q_plan) - 1])
                             q_sample = q_plan[idx_s]
+                            t_sample = t_plan_all[idx_s]
                         else:
                             q_sample = q_plan
-                        if fk_fn is None:
-                            fk_fn = _rt_sym("fk_all")
-                        cached_pts = np.asarray([fk_fn(q_rad)[-1, :3, 3] for q_rad in np.radians(q_sample)])
+                            t_sample = t_plan_all
+                        fk_batch_fn = _rt_sym("fk_tcp_batch")
+                        if callable(fk_batch_fn):
+                            cached_pts = np.asarray(fk_batch_fn(np.radians(q_sample)), dtype=np.float64)
+                        else:
+                            if fk_fn is None:
+                                fk_fn = _rt_sym("fk_all")
+                            cached_pts = np.asarray([fk_fn(q_rad)[-1, :3, 3] for q_rad in np.radians(q_sample)], dtype=np.float64)
                         self._cached_3d_plan = (pts_plan_sig, cached_pts)
+                        self._cached_3d_plan_t = t_sample
+                        self._cached_live_hm_sig = None
                         trail_calc.set_data_3d(cached_pts[:, 0], cached_pts[:, 1], cached_pts[:, 2])
                         frame_dirty = True
                 elif d.get("_cached_3d_plan", (None, None))[0] is not None:
                     self._cached_3d_plan = (None, None)
+                    self._cached_3d_plan_t = None
+                    self._cached_live_hm_sig = None
                     trail_calc.set_data_3d([], [], [])
+                    frame_dirty = True
+
+                show_speed_hm = d.get("_show_speed_heatmap_val") if d.get("robot_show_speed_heatmap") is d.get("_show_speed_heatmap_traced") else self.robot_show_speed_heatmap.get()
+                if show_speed_hm:
+                    hm_tag, hm_pts, hm_t = _resolve_live_hm_source()
+                    hm_len = 0 if hm_pts is None else len(hm_pts)
+                    hm_tail = tuple(hm_pts[-1].tolist()) if hm_len >= 2 else None
+                    hm_sig = (hm_tag, hm_len, hm_tail, getattr(win, "speed_heatmap_vmax", None))
+                    if hm_sig != d.get("_cached_live_hm_sig"):
+                        self._cached_live_hm_sig = hm_sig
+                        if hm_pts is not None and hm_len >= 2:
+                            sp_live = compute_tcp_speed_profile(hm_pts, timestamps=hm_t, dt_s=0.02)
+                            segs_3d = np.stack([hm_pts[:-1], hm_pts[1:]], axis=1)
+                            vmax_hm = float(win.speed_heatmap_vmax) if getattr(win, "speed_heatmap_vmax", None) else max(1.0, float(np.percentile(sp_live, 98)) if len(sp_live) else 1.0)
+                            c_idx = np.clip((np.clip(sp_live / max(1e-6, vmax_hm), 0.0, 1.0) * 255.0).astype(np.int32), 0, 255)
+                            speed_heatmap_collection.set_segments(segs_3d)
+                            speed_heatmap_collection.set_color(_get_speed_heatmap_lut()[c_idx])
+                        else:
+                            speed_heatmap_collection.set_segments([])
+                        frame_dirty = True
+                    if not speed_heatmap_collection.get_visible():
+                        speed_heatmap_collection.set_visible(True)
+                        frame_dirty = True
+                elif speed_heatmap_collection.get_visible():
+                    speed_heatmap_collection.set_visible(False)
                     frame_dirty = True
 
                 if frame_dirty:
@@ -9735,8 +17108,8 @@ class App:
             mode_val = self._CARTESIAN_TO_JOINT_MODE_MAP[mode_val]
         win = tk.Toplevel(self.root)
         win.title(f"Đồ thị độc lập · {mode_val} · {joint_choice_init}")
-        win.geometry("1080x700+50+50")
-        controls = ttk.Frame(win, padding=(4, 2))
+        win.geometry("1220x800+40+16")
+        controls = ttk.Frame(win, padding=(14, 8, 14, 4))
         controls.pack(fill="x")
         controls_r1 = ttk.Frame(controls)
         controls_r1.pack(fill="x", pady=(0, 2))
@@ -9798,16 +17171,19 @@ class App:
             ),
         ).pack(side="left", padx=2)
         ttk.Button(controls_r2, text="+ Mở thêm đồ thị ở bảng mới", command=lambda: self._open_extra_graph_window(mode_var.get(), joint_var.get())).pack(side="left", padx=2)
-        fig = Figure(figsize=(9.5, 6.2), dpi=100)
+        fig = Figure(figsize=(11.0, 6.0), dpi=100)
         canvas = FigureCanvasTkAgg(fig, master=win)
         extra_axes = []
         extra_lines = []
+        extra_pre_zvd_lines = []
         extra_legend_map = {}
+        extra_legend_proxies = {}
         extra_hidden_keys = set()
         extra_state = {
             "plan_cache": None,
             "last_synced_rev": -1,
             "last_plan_sig": None,
+            "last_pre_zvd_sig": None,
             "view_locked": False,
             "single_joint_idx": None,
             "in_refresh": False,
@@ -9836,9 +17212,10 @@ class App:
             on_view_changed=_lock_extra_view,
             on_reset=_unlock_extra_view,
         )
-        canvas.get_tk_widget().pack(fill="both", expand=True)
-        toolbar = NavigationToolbar2Tk(canvas, win)
+        toolbar = NavigationToolbar2Tk(canvas, win, pack_toolbar=False)
         toolbar.update()
+        toolbar.pack(side="bottom", fill="x")
+        canvas.get_tk_widget().pack(fill="both", expand=True)
 
         def _on_extra_scroll(event):
             ax = getattr(event, "inaxes", None)
@@ -9935,6 +17312,9 @@ class App:
                 extra_state["view_locked"] = True
             view_locked_now = bool(extra_state.get("view_locked", False))
             uniq_extra_axes = tuple(dict.fromkeys(extra_axes))
+            pre_zvd_arr = d_app.get("_last_pre_zvd_points")
+            zvd_on = bool(d_app.get("use_zvd_var") is not None and d_app["use_zvd_var"].get())
+            pre_zvd_sig = (zvd_on, id(pre_zvd_arr), len(pre_zvd_arr) if pre_zvd_arr is not None else 0)
             xlim_key = (
                 tuple((round(float(ax.get_xlim()[0]), 6), round(float(ax.get_xlim()[1]), 6)) for ax in uniq_extra_axes)
                 if view_locked_now
@@ -9944,6 +17324,7 @@ class App:
                 not force
                 and extra_state["last_synced_rev"] == rev
                 and extra_state.get("last_plan_sig") == pts_sig
+                and extra_state.get("last_pre_zvd_sig") == pre_zvd_sig
                 and extra_state.get("last_run_end") == run_end
                 and extra_state.get("last_running") == is_running
                 and extra_state.get("last_frozen") == frozen
@@ -9957,6 +17338,7 @@ class App:
             try:
                 extra_state["last_synced_rev"] = rev
                 extra_state["last_plan_sig"] = pts_sig
+                extra_state["last_pre_zvd_sig"] = pre_zvd_sig
                 extra_state["last_run_end"] = run_end
                 extra_state["last_running"] = is_running
                 extra_state["last_frozen"] = frozen
@@ -10131,6 +17513,45 @@ class App:
                     y_enc = enc_q[:, i] if (enc_q is not None and len(enc_q) == len(enc_t)) else ()
                     rows[2].set_data(enc_t if len(y_enc) else (), y_enc)
 
+                if extra_pre_zvd_lines:
+                    show_pz = bool(zvd_on and pre_zvd_arr is not None and m in ("Góc", "Vận tốc góc", "Gia tốc góc") and len(pt_full) >= 2)
+                    pz_series = None
+                    pt_pz_base = ()
+                    if show_pz:
+                        try:
+                            n_pz = min(len(pre_zvd_arr), len(pt_full))
+                            if n_pz >= 2:
+                                pt_pz_base = pt_full[:n_pz]
+                                pz_series = self._compute_mode_series(pt_pz_base, pre_zvd_arr[:n_pz], m, model_verified=True)
+                        except Exception:
+                            pz_series = None
+                    for i_pz, pz_ln in enumerate(extra_pre_zvd_lines):
+                        if pz_ln is None:
+                            continue
+                        ax_i = extra_axes[i_pz] if i_pz < len(extra_axes) else (extra_axes[0] if extra_axes else None)
+                        v_key_i = (
+                            (round(float(ax_i.get_xlim()[0]), 9), round(float(ax_i.get_xlim()[1]), 9))
+                            if (view_locked_now and ax_i is not None)
+                            else None
+                        )
+                        if pz_series is not None and (single_j is None or i_pz == single_j):
+                            pz_t, pz_v = slice_fn(pt_pz_base, pz_series[:, i_pz], v_key_i) if v_key_i is not None else (pt_pz_base, pz_series[:, i_pz])
+                            if pz_v is not None and len(pz_t) > 2000:
+                                pz_t, pz_v = self._decimate_min_max(pz_t, pz_v)
+                            has_pz_pts = pz_v is not None and len(pz_t) > 0
+                            pz_ln.set_data(pz_t if has_pz_pts else (), pz_v if has_pz_pts else ())
+                            pz_vis = bool(has_pz_pts and getattr(pz_ln, "graph_key", None) not in extra_hidden_keys)
+                            pz_ln.set_visible(pz_vis)
+                            prx = extra_legend_proxies.get(pz_ln)
+                            if prx is not None:
+                                prx.set_alpha(1.0 if pz_vis else 0.25)
+                        else:
+                            pz_ln.set_data((), ())
+                            pz_ln.set_visible(False)
+                            prx = extra_legend_proxies.get(pz_ln)
+                            if prx is not None:
+                                prx.set_alpha(0.25)
+
                 if not tb_busy and not view_locked_now:
                     has_hist_t = len(t_arr) > 0
                     has_pt_full = len(pt_full) > 0
@@ -10139,13 +17560,22 @@ class App:
                         if ((frozen or run_end is not None) and rel_cutoff is not None and t_end_plan is not None and t_end_plan > 0.0)
                         else (float(t_end_plan) if (t_end_plan is not None and t_end_plan > 0.0) else (float(rel_cutoff) if rel_cutoff is not None else None))
                     )
+                    ext_hyst = extra_state.setdefault("ylim_hysteresis", {})
+                    ext_hidden_sig = tuple(sorted(extra_hidden_keys)) if extra_hidden_keys else ()
+                    ext_hyst_sig = (m, pts_sig, single_j, zvd_on, ext_hidden_sig)
+                    live_hyst_ext = bool(is_running and not frozen and run_end is None)
                     for ax in uniq_extra_axes:
-                        ax.relim(visible_only=True)
-                        ax.autoscale(enable=True)
+                        if live_hyst_ext:
+                            self._apply_live_ylim_hysteresis(ax, ext_hyst, ext_hyst_sig)
+                        else:
+                            ext_hyst.pop(ax, None)
+                            ax.relim(visible_only=True)
+                            ax.autoscale(enable=True)
                         if eff_plan_end is not None and eff_plan_end > 0.0 and (run_end is not None or frozen or has_pt_full):
                             if is_running and has_hist_t and not frozen:
-                                xlim_max = min(float(eff_plan_end), max(0.001, float(t_arr[-1]) * 1.02))
-                                ax.set_xlim(0.0, max(0.001, xlim_max))
+                                xlim_max = self._quantize_live_xlim_max(float(t_arr[-1]), float(eff_plan_end))
+                                if ax.get_xlim() != (0.0, xlim_max):
+                                    ax.set_xlim(0.0, xlim_max)
                             else:
                                 ax.set_xlim(0.0, max(0.001, float(eff_plan_end)))
                         elif (frozen or run_end is not None) and eff_plan_end is not None and eff_plan_end >= 0.0:
@@ -10155,8 +17585,22 @@ class App:
                         elif (frozen or run_end is not None) and rel_cutoff is not None and rel_cutoff >= 0.0:
                             ax.set_xlim(0.0, max(0.001, float(rel_cutoff)))
                         elif has_hist_t and is_running:
-                            ax.set_xlim(0.0, max(0.001, float(t_arr[-1]) * 1.02))
-                canvas.draw_idle()
+                            xlim_max_f = self._quantize_live_xlim_max(float(t_arr[-1]), None)
+                            if ax.get_xlim() != (0.0, xlim_max_f):
+                                ax.set_xlim(0.0, xlim_max_f)
+                ext_blit_done = False
+                if is_running and not tb_busy:
+                    try:
+                        ext_fc = extra_state.get("fast_blit_cache")
+                        if ext_fc is None or ext_fc.axes != uniq_extra_axes:
+                            ext_dyn = [ln for row in extra_lines for ln in row] + [ln for ln in (extra_pre_zvd_lines or ()) if ln is not None]
+                            ext_fc = _FastMultiAxisBlitCache(uniq_extra_axes, canvas, ext_dyn)
+                            extra_state["fast_blit_cache"] = ext_fc
+                        ext_blit_done = ext_fc.render_frame()
+                    except Exception:
+                        ext_blit_done = False
+                if not ext_blit_done:
+                    canvas.draw_idle()
             finally:
                 extra_state["in_refresh"] = False
 
@@ -10184,10 +17628,16 @@ class App:
                     pass
             extra_axes.clear()
             extra_lines.clear()
+            extra_pre_zvd_lines.clear()
             extra_legend_map.clear()
+            extra_legend_proxies.clear()
             extra_state["plan_cache"] = None
+            if isinstance(extra_state.get("ylim_hysteresis"), dict):
+                extra_state["ylim_hysteresis"].clear()
+            extra_state["fast_blit_cache"] = None
             extra_state["last_synced_rev"] = -1
             extra_state["last_plan_sig"] = None
+            extra_state["last_pre_zvd_sig"] = None
             extra_state["view_locked"] = False
             fig.clear()
             spatial = m in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY")
@@ -10217,8 +17667,16 @@ class App:
                 is_active_single = (not spatial and single_joint_idx is not None and i == single_joint_idx)
                 is_hidden_single = (not spatial and single_joint_idx is not None and i != single_joint_idx)
                 if not is_hidden_single:
-                    ax.set_title(f"{name} · {m} ({unit})" if is_active_single else (f"{m} ({unit})" if comb else f"{name} ({unit})"))
-                    ax.set_xlabel("Thời gian (s)")
+                    ax.set_title(
+                        f"{name} · {m} ({unit})" if is_active_single else (f"{m} ({unit})" if comb else f"{name} ({unit})"),
+                        fontsize=9.5, pad=4, fontweight="semibold",
+                    )
+                    is_bottom_ext = bool(is_active_single or comb or (spatial and i == cnt - 1) or ((not spatial) and i >= 4))
+                    if is_bottom_ext:
+                        ax.set_xlabel("Thời gian (s)", fontsize=8.5, labelpad=3)
+                    else:
+                        ax.set_xlabel("")
+                    ax.tick_params(axis="both", labelsize=8)
                     ax.grid(alpha=0.3)
                 rows = []
                 ig_enc_now = bool(self.__dict__.get("ignore_encoder_hil", False))
@@ -10232,6 +17690,15 @@ class App:
                         ln.set_visible(False)
                     rows.append(ln)
                 extra_lines.append(rows)
+            for i_pz, ax_pz in enumerate(axes_l):
+                if spatial or (single_joint_idx is not None and i_pz != single_joint_idx):
+                    extra_pre_zvd_lines.append(None)
+                    continue
+                pz_lbl = "_nolegend_" if comb else "Trước ZVD (chưa lọc)"
+                pz_ln, = ax_pz.plot([], [], label=pz_lbl, color="#94a3b8", linestyle="--", linewidth=1.1, alpha=0.8, picker=5)
+                pz_ln.graph_key = (m, "pre_zvd", i_pz)
+                pz_ln.set_visible(False)
+                extra_pre_zvd_lines.append(pz_ln)
             def _on_extra_xlim_changed(_changed_ax):
                 if extra_state.get("in_refresh", False):
                     return
@@ -10243,20 +17710,37 @@ class App:
             leg_vis = bool(getattr(win, "_unified_legend_var", tk.BooleanVar(master=win, value=True)).get())
             for ax in dict.fromkeys(axes_l):
                 ax.callbacks.connect("xlim_changed", _on_extra_xlim_changed)
-                leg = ax.legend(fontsize=7, ncol=2 if comb else 1)
+                leg = ax.legend(fontsize=6.5, framealpha=0.82, ncol=2 if comb else 1)
                 if leg is not None:
                     leg.set_visible(leg_vis)
                     originals = [ln for ln in ax.get_lines() if not str(ln.get_label()).startswith("_")]
                     for proxy, original in zip(leg.get_lines(), originals):
                         proxy.set_picker(5)
                         extra_legend_map[proxy] = original
+                        extra_legend_proxies[original] = proxy
                         proxy.set_alpha(1.0 if original.get_visible() else 0.25)
-            fig.tight_layout()
+            try:
+                fig.tight_layout(pad=0.9, h_pad=1.35, w_pad=1.1, rect=(0.01, 0.025, 0.995, 0.99))
+            except Exception:
+                fig.tight_layout()
             _refresh_extra_data(force=True)
+
+        _last_ext_cv_sz = [0, 0]
+        def _on_extra_canvas_configure(ev):
+            if abs(ev.width - _last_ext_cv_sz[0]) >= 12 or abs(ev.height - _last_ext_cv_sz[1]) >= 12:
+                _last_ext_cv_sz[0], _last_ext_cv_sz[1] = ev.width, ev.height
+                extra_state["fast_blit_cache"] = None
+                try:
+                    fig.tight_layout(pad=0.9, h_pad=1.35, w_pad=1.1, rect=(0.01, 0.025, 0.995, 0.99))
+                    canvas.draw_idle()
+                except Exception:
+                    pass
+        canvas.get_tk_widget().bind("<Configure>", _on_extra_canvas_configure, add="+")
 
         win._refresh_extra_cb = _refresh_extra_data
         win._rebuild_extra_cb = _rebuild_extra
         win._extra_lines_ref = extra_lines
+        win._extra_pre_zvd_lines_ref = extra_pre_zvd_lines
         win._extra_legend_map_ref = extra_legend_map
         win._extra_hidden_keys_ref = extra_hidden_keys
         win.mode_var = mode_var
@@ -10311,11 +17795,11 @@ class App:
             return
         win = tk.Toplevel(self.root)
         win.title('Quỹ đạo tính toán / STM32 / encoder')
-        win.geometry('1100x720+20+20')
-        controls = ttk.Frame(win)
+        win.geometry('1240x820+20+12')
+        controls = ttk.Frame(win, padding=(14, 8, 14, 4))
         controls.pack(fill='x')
         controls_r1 = ttk.Frame(controls)
-        controls_r1.pack(fill='x', pady=(0, 2))
+        controls_r1.pack(fill='x', pady=(0, 3))
         controls_r2 = ttk.Frame(controls)
         controls_r2.pack(fill='x')
         _graph_trace_handles = []
@@ -10431,10 +17915,15 @@ class App:
             self.graph_status = tk.StringVar(master=self.root)
         else:
             self.graph_status.set('')
-        ttk.Label(win, textvariable=self.graph_status, wraplength=1050).pack(fill='x')
+        status_host = ttk.Frame(win, padding=(14, 2, 14, 4))
+        status_host.pack(fill='x')
+        lbl_graph_status = ttk.Label(status_host, textvariable=self.graph_status, anchor='w', foreground='#334155', font=('Segoe UI', 9, 'bold'))
+        lbl_graph_status.pack(fill='x')
+        self.lbl_graph_status = lbl_graph_status
+        ToolTip(lbl_graph_status, lambda: str(self.__dict__.get('_graph_status_full_detail') or self.graph_status.get() or ''))
         selector.bind('<<ComboboxSelected>>', lambda event: self._rebuild_graph())
         joint_selector.bind('<<ComboboxSelected>>', lambda event: _select_main_joint(self.graph_selected_joint.get()))
-        fig = Figure(figsize=(10, 7), dpi=100)
+        fig = Figure(figsize=(11.2, 6.2), dpi=100)
         canvas = FigureCanvasTkAgg(fig, master=win)
         self._attach_unified_plot_controls(
             win, fig, canvas,
@@ -10442,8 +17931,22 @@ class App:
             is_3d=False,
             on_view_changed=lambda: self.graph_follow.set(False) if self.__dict__.get('graph_follow') is not None else None,
         )
+        self.graph_toolbar = NavigationToolbar2Tk(canvas, win, pack_toolbar=False)
+        self.graph_toolbar.update()
+        self.graph_toolbar.pack(side='bottom', fill='x')
         canvas.get_tk_widget().pack(fill='both', expand=True)
-        self.graph_toolbar = NavigationToolbar2Tk(canvas, win)
+        _last_main_cv_sz = [0, 0]
+        def _on_main_graph_cv_configure(ev):
+            if abs(ev.width - _last_main_cv_sz[0]) >= 12 or abs(ev.height - _last_main_cv_sz[1]) >= 12:
+                _last_main_cv_sz[0], _last_main_cv_sz[1] = ev.width, ev.height
+                self._fast_blit_cache_2d = None
+                self._fast_multi_blit_cache_2d = None
+                try:
+                    fig.tight_layout(pad=0.9, h_pad=1.35, w_pad=1.1, rect=(0.01, 0.025, 0.995, 0.99))
+                    canvas.draw_idle()
+                except Exception:
+                    pass
+        canvas.get_tk_widget().bind('<Configure>', _on_main_graph_cv_configure, add='+')
         self.graph_window = win
         self.graph_fig = fig
         self.graph_canvas = canvas
@@ -10541,6 +18044,8 @@ class App:
             self.graph_fig = None
             self.graph_canvas = None
             self._fast_blit_cache_2d = None
+            self._fast_multi_blit_cache_2d = None
+            self._graph_ylim_hysteresis = None
             self.graph_axes = []
             self.graph_lines = []
             self.graph_legend_map = {}
@@ -10949,6 +18454,15 @@ class App:
                             v_3d.update_pose(q_calc=q_c, q_stm=q_s, q_enc=q_e, trails=trails_3d)
                     else:
                         v_3d.update_pose(q_calc=q_c, q_stm=q_s, q_enc=q_e)
+                    _mi_3d = d.get('_motion_mode_info')
+                    if _mi_3d is not None:
+                        for _t3d in (w_3d, v_3d):
+                            _fn3d = getattr(_t3d, 'set_motion_mode_info', None) if _t3d is not None else None
+                            if callable(_fn3d):
+                                try:
+                                    _fn3d(_mi_3d)
+                                except Exception:
+                                    pass
                     if saved_3d is not None and ax3 is not None:
                         se, sa, sx, sy, sz = saved_3d
                         if (ax3.elev, ax3.azim) != (se, sa):
@@ -10990,7 +18504,20 @@ class App:
                             view._cached_axes_seq = axes_seq
                         saved_lims = detect_lims_fn(view, axes_seq, tb_busy) if axes_seq else None
                         enc_det_arg = None if d.get('ignore_encoder_hil', False) else enc_arr
-                        view.set_data(t_arr, q_calc=plan_arr, q_stm=rep_arr, q_enc=enc_det_arg, t_end=eff_end)
+                        _mi_jg = d.get('_motion_mode_info')
+                        _q_raw_jg = d.get('_last_pre_zvd_points')
+                        try:
+                            view.set_data(t_arr, q_calc=plan_arr, q_stm=rep_arr, q_enc=enc_det_arg, t_end=eff_end, motion_mode=_mi_jg, q_raw=_q_raw_jg)
+                        except TypeError:
+                            view.set_data(t_arr, q_calc=plan_arr, q_stm=rep_arr, q_enc=enc_det_arg, t_end=eff_end)
+                        if _mi_jg is not None:
+                            for _tjg in (win, view):
+                                _fnjg = getattr(_tjg, 'set_motion_mode_info', None) if _tjg is not None else None
+                                if callable(_fnjg):
+                                    try:
+                                        _fnjg(_mi_jg)
+                                    except Exception:
+                                        pass
                         if saved_lims is not None:
                             for item_lim in saved_lims:
                                 if item_lim is not None:
@@ -11041,16 +18568,34 @@ class App:
                             except Exception:
                                 rpy_calc_det = rpy_stm_det = rpy_enc_det = None
                             enc_det_cg = None if d.get('ignore_encoder_hil', False) else enc_arr
+                            _mi_cg = d.get('_motion_mode_info')
                             try:
                                 view.set_data(
                                     t_arr, xyz_calc,
                                     xyz_calc=xyz_calc, stm_xyz=xyz_stm, enc_xyz=xyz_enc,
                                     rpy_calc=rpy_calc_det, rpy_stm=rpy_stm_det, rpy_enc=rpy_enc_det,
                                     joint_angles=plan_arr, stm_q=rep_arr, enc_q=enc_det_cg,
-                                    t_end=eff_end,
+                                    t_end=eff_end, motion_mode=_mi_cg,
                                 )
                             except TypeError:
-                                view.set_data(t_arr, any_xyz, t_end=eff_end)
+                                try:
+                                    view.set_data(
+                                        t_arr, xyz_calc,
+                                        xyz_calc=xyz_calc, stm_xyz=xyz_stm, enc_xyz=xyz_enc,
+                                        rpy_calc=rpy_calc_det, rpy_stm=rpy_stm_det, rpy_enc=rpy_enc_det,
+                                        joint_angles=plan_arr, stm_q=rep_arr, enc_q=enc_det_cg,
+                                        t_end=eff_end,
+                                    )
+                                except TypeError:
+                                    view.set_data(t_arr, any_xyz, t_end=eff_end)
+                            if _mi_cg is not None:
+                                for _tcg in (win, view):
+                                    _fncg = getattr(_tcg, 'set_motion_mode_info', None) if _tcg is not None else None
+                                    if callable(_fncg):
+                                        try:
+                                            _fncg(_mi_cg)
+                                        except Exception:
+                                            pass
                             if saved_lims is not None:
                                 for item_lim in saved_lims:
                                     if item_lim is not None:
@@ -11169,12 +18714,22 @@ class App:
                 ld = link.__dict__
                 queued = ld.get('stream_queued', 0)
                 pending = ld.get('_pending_count', len(ld.get('stream_pending', ())))
+                pending_segs_r = int(ld.get('_pending_seg_count', pending) or 0)
                 cap = int(ld.get('queue_cap', QUEUE_CAP))
+                cmd_k = ld.get('stream_cmd_kind', MOVE)
+                est_q_r = float(ld.get('_est_pvt_queued', 0.0) or 0.0)
             else:
                 queued = 0
                 pending = 0
+                pending_segs_r = 0
                 cap = QUEUE_CAP
-            avail_slots = min(Link.MAX_INFLIGHT_MOVE - pending, max(0, cap - 1 - queued - pending))
+                cmd_k = MOVE
+                est_q_r = 0.0
+            is_pvt_r = (cmd_k in _PVT_STREAM_KINDS and cap >= 32)
+            cap_hw = min(int(getattr(Link, 'PVT_HIGH_WATERMARK', 48)), max(16, cap - 16)) if is_pvt_r else min(Link.MAX_INFLIGHT_MOVE, max(1, cap - 1))
+            max_un_r = int(getattr(Link, 'PVT_MAX_UNACKED', 24)) if is_pvt_r else Link.MAX_INFLIGHT_MOVE
+            used_r = max(int(queued) + pending_segs_r, int(math.ceil(est_q_r))) if is_pvt_r else (int(queued) + pending)
+            avail_slots = min(max_un_r - pending, max(0, cap_hw - used_r))
             frame_budget = 0.05 if avail_slots >= 4 else 0.033
         else:
             frame_budget = 0.0166
@@ -11205,6 +18760,8 @@ class App:
             except Exception:
                 pass
         self._fast_blit_cache_2d = None
+        self._fast_multi_blit_cache_2d = None
+        self._graph_ylim_hysteresis = None
         self._graph_telemetry_cache_key = None
         self._graph_auto_lims = None
         self._last_rendered_state = None
@@ -11263,8 +18820,16 @@ class App:
             is_active_single = (single_joint_idx is not None and i == single_joint_idx)
             is_hidden_single = (single_joint_idx is not None and i != single_joint_idx)
             if not is_hidden_single:
-                ax.set_title(f'{name} · {mode} ({unit})' if is_active_single else (f'{mode} ({unit})' if combined else f'{name} ({unit})'))
-                ax.set_xlabel('Thời gian (s)')
+                ax.set_title(
+                    f'{name} · {mode} ({unit})' if is_active_single else (f'{mode} ({unit})' if combined else f'{name} ({unit})'),
+                    fontsize=9.5, pad=4, fontweight='semibold',
+                )
+                is_bottom_main = bool(is_active_single or (combined and single_joint_idx is None) or (spatial and i == count - 1) or ((not spatial) and i >= 4))
+                if is_bottom_main:
+                    ax.set_xlabel('Thời gian (s)', fontsize=8.5, labelpad=3)
+                else:
+                    ax.set_xlabel('')
+                ax.tick_params(axis='both', labelsize=8)
                 ax.grid(alpha=0.3)
             rows = []
             rows_append = rows.append
@@ -11277,21 +18842,37 @@ class App:
                 line.set_visible(False if is_hidden_single else (g_key not in hidden_set))
                 rows_append(line)
             lines_append(rows)
+        pre_zvd_lines = []
+        for i_pz, ax_pz in enumerate(axes_list):
+            if spatial or (single_joint_idx is not None and i_pz != single_joint_idx):
+                pre_zvd_lines.append(None)
+                continue
+            pz_ln, = ax_pz.plot([], [], label='_nolegend_' if (combined and single_joint_idx is None) else 'Trước ZVD (chưa lọc)', color='#94a3b8', linestyle='--', linewidth=1.1, alpha=0.8, picker=5)
+            pz_ln.graph_key = (mode, 'pre_zvd', i_pz)
+            pz_ln.set_visible(False)
+            pre_zvd_lines.append(pz_ln)
+        self.graph_pre_zvd_lines = pre_zvd_lines
         unique_axes = tuple(dict.fromkeys(axes_list))
         self._graph_unique_axes = unique_axes
+        legend_proxies = {}
+        self._graph_legend_proxies = legend_proxies
         gwin_cur = d.get('graph_window')
         leg_vis = bool(getattr(gwin_cur, '_unified_legend_var', None).get()) if (gwin_cur is not None and hasattr(gwin_cur, '_unified_legend_var')) else True
         for ax in unique_axes:
             ax.callbacks.connect('xlim_changed', lambda changed: self._request_graph_refresh() if (not d.get('_in_graph_scroll_sync', False) and not (d.get('_graph_follow_val') if d.get('graph_follow') is d.get('_graph_follow_traced') else self.graph_follow.get())) else None)
-            legend = ax.legend(fontsize=7, ncol=2 if (combined and single_joint_idx is None) else 1)
+            legend = ax.legend(fontsize=6.5, framealpha=0.82, ncol=2 if (combined and single_joint_idx is None) else 1)
             if legend is not None:
                 legend.set_visible(leg_vis)
             originals = [ln for ln in ax.get_lines() if not str(ln.get_label()).startswith('_')]
             for proxy, original in zip(legend.get_lines(), originals):
                 proxy.set_picker(5)
                 legend_map[proxy] = original
+                legend_proxies[original] = proxy
                 proxy.set_alpha(1.0 if original.get_visible() else 0.25)
-        fig.tight_layout()
+        try:
+            fig.tight_layout(pad=0.9, h_pad=1.35, w_pad=1.1, rect=(0.01, 0.025, 0.995, 0.99))
+        except Exception:
+            fig.tight_layout()
         self._refresh_graph()
 
     def _toggle_graph_line(self, event):
@@ -11321,6 +18902,9 @@ class App:
         fb_cache = d.get('_fast_blit_cache_2d')
         if fb_cache is not None and hasattr(fb_cache, 'mark_dirty'):
             fb_cache.mark_dirty()
+        mfb_cache = d.get('_fast_multi_blit_cache_2d')
+        if mfb_cache is not None and hasattr(mfb_cache, 'mark_dirty'):
+            mfb_cache.mark_dirty()
         gc_obj = d.get('graph_canvas') or self.graph_canvas
         gc_obj.draw_idle()
 
@@ -11434,6 +19018,72 @@ class App:
         self._shared_ring_slice_rev = rev
         return slice_data
 
+    @staticmethod
+    def _quantize_live_xlim_max(cur_t, plan_end=None):
+        ct = max(0.001, float(cur_t))
+        if plan_end is not None and plan_end > 0.0:
+            pe = float(plan_end)
+            if pe <= 6.0 or ct >= 0.85 * pe:
+                return max(0.001, pe)
+            step = max(0.5, 0.25 * pe)
+            return max(0.001, min(pe, math.ceil((ct * 1.04) / step) * step))
+        step_free = 2.0 if ct >= 1.0 else 0.5
+        return max(0.5, math.ceil((ct * 1.05) / step_free) * step_free)
+
+    @staticmethod
+    def _apply_live_ylim_hysteresis(ax, hyst_map, state_sig, plan_bounds=None):
+        d_min = math.inf
+        d_max = -math.inf
+        if plan_bounds is not None:
+            pb_lo, pb_hi = plan_bounds
+            if math.isfinite(pb_lo) and pb_lo < d_min:
+                d_min = pb_lo
+            if math.isfinite(pb_hi) and pb_hi > d_max:
+                d_max = pb_hi
+        for ln in ax.get_lines():
+            if not ln.get_visible():
+                continue
+            yd = ln.get_ydata(orig=False)
+            if yd is None or len(yd) == 0:
+                continue
+            arr = yd if isinstance(yd, np.ndarray) and yd.dtype == np.float64 else np.asarray(yd, dtype=np.float64)
+            if arr.size == 0:
+                continue
+            try:
+                lo_v = float(np.nanmin(arr))
+                hi_v = float(np.nanmax(arr))
+            except ValueError:
+                continue
+            if math.isfinite(lo_v) and lo_v < d_min:
+                d_min = lo_v
+            if math.isfinite(hi_v) and hi_v > d_max:
+                d_max = hi_v
+        if not (math.isfinite(d_min) and math.isfinite(d_max)):
+            return False
+        prev = hyst_map.get(ax)
+        if prev is not None and prev[0] == state_sig:
+            cur_lo, cur_hi = prev[1], prev[2]
+            span = cur_hi - cur_lo
+            if span > 1e-9 and d_min >= (cur_lo + 0.04 * span) and d_max <= (cur_hi - 0.04 * span) and (d_max - d_min) >= 0.12 * span:
+                if ax.get_ylim() != (cur_lo, cur_hi):
+                    ax.autoscale(enable=False)
+                    ax.set_ylim(cur_lo, cur_hi)
+                    return True
+                return False
+            data_span = max(d_max - d_min, 1.0)
+            pad = max(0.15 * data_span, 0.5)
+            new_lo = min(cur_lo, d_min - pad) if (d_max - d_min) >= 0.12 * span else (d_min - pad)
+            new_hi = max(cur_hi, d_max + pad) if (d_max - d_min) >= 0.12 * span else (d_max + pad)
+        else:
+            data_span = max(d_max - d_min, 1.0)
+            pad = max(0.15 * data_span, 0.5)
+            new_lo = d_min - pad
+            new_hi = d_max + pad
+        ax.autoscale(enable=False)
+        ax.set_ylim(new_lo, new_hi)
+        hyst_map[ax] = (state_sig, new_lo, new_hi)
+        return True
+
     def _refresh_graph(self):
         d = self.__dict__
         refresh_id = d.get('graph_refresh_id')
@@ -11488,7 +19138,10 @@ class App:
             if (not follow or toolbar_busy)
             else None
         )
-        cache_state = (current_rev, hist_count, mode, follow, run_end, pts_sig, single_j, _planned_duration_s, _stream_plot_frozen, model_verified, view_key)
+        pre_zvd_obj = d.get('_last_pre_zvd_points')
+        zvd_flag_now = bool(d.get('use_zvd_var') is not None and d['use_zvd_var'].get())
+        pz_sig_now = (zvd_flag_now, id(pre_zvd_obj), len(pre_zvd_obj) if pre_zvd_obj is not None else 0)
+        cache_state = (current_rev, hist_count, mode, follow, run_end, pts_sig, single_j, _planned_duration_s, _stream_plot_frozen, model_verified, view_key, pz_sig_now)
         if d.get('_last_rendered_state') == cache_state and hist_obj:
             return
         self._last_rendered_state = cache_state
@@ -11503,11 +19156,12 @@ class App:
             and hist_obj.size > 0
             and hist_obj.size == hist_count
         )
-        has_pause_accum = float(d.get('_pause_mcu_accum', 0.0) or 0.0) > 0.0
+        has_pause_accum = (float(d.get('_pause_mcu_accum', 0.0) or 0.0) > 0.0) or bool(d.get('_feed_override_touched_in_run', False))
         rel_cutoff = None if (has_pause_accum and not _stream_plot_frozen) else (float(t_end_plan) if (t_end_plan is not None and t_end_plan > 0.0) else None)
         is_rel_run_end = bool(d.get('_graph_run_end_is_relative', False))
+        plan_cont_fo = None
         if use_fast_ring:
-            raw_t, enc_cont, rep_cont, _ = hist_obj.get_continuous_arrays()
+            raw_t, enc_cont, rep_cont, plan_cont = hist_obj.get_continuous_arrays()
             origin = float(raw_t[0]) if len(raw_t) else 0.0
             history_t = raw_t - origin
             if run_end is not None:
@@ -11532,10 +19186,13 @@ class App:
                     history_t = history_t[mask]
                     enc_cont = enc_cont[mask]
                     rep_cont = rep_cont[mask]
+                    plan_cont = plan_cont[mask]
                 else:
                     history_t = history_t[:0]
                     enc_cont = enc_cont[:0]
                     rep_cont = rep_cont[:0]
+                    plan_cont = plan_cont[:0]
+            plan_cont_fo = plan_cont
             hist_len = len(history_t)
             hist_last_t = float(history_t[-1]) if hist_len else 0.0
             hist_cache_key = (hist_len, hist_last_t, mode, model_verified, run_end, t_end_plan)
@@ -11616,12 +19273,24 @@ class App:
                 plan_q = None
             gpc = (cache_key, plan_q)
             self.graph_plan_cache = gpc
-        planned = gpc[1]
+        planned_full = gpc[1]
+        planned = planned_full
         full_plan_t_end = float(pt[-1]) if len(pt) > 0 else (float(t_end_plan) if t_end_plan is not None else None)
+        pt_full_ref = pt
         is_running = bool(d.get('running', False))
         frozen_now = bool(d.get('_stream_plot_frozen', False))
         has_hist_t = len(history_t) > 0
-        if planned is not None and len(pt) > 0:
+        used_fo_plan_series = False
+        if (
+            bool(d.get('_feed_override_touched_in_run', False))
+            and plan_cont_fo is not None
+            and len(history_t) >= 2
+            and bool(np.any(np.isfinite(plan_cont_fo)))
+        ):
+            pt = history_t
+            planned = self._compute_mode_series(history_t, plan_cont_fo, mode, model_verified=True, max_gap_s=0.015)
+            used_fo_plan_series = True
+        elif planned is not None and len(pt) > 0:
             if is_running and not frozen_now and has_hist_t:
                 limit = min(float(history_t[-1]), full_plan_t_end) if full_plan_t_end is not None else float(history_t[-1])
                 idx = bisect.bisect_right(pt, limit + 1e-9)
@@ -11638,6 +19307,11 @@ class App:
             pos_dt = dt_hist[dt_hist > 1e-9]
             eff_gap_s = max(0.015, 2.5 * float(np.median(pos_dt))) if len(pos_dt) >= 2 else 0.015
             bg_fn = _rt_sym('break_gaps')
+            if used_fo_plan_series and planned is not None:
+                try:
+                    pt, planned = bg_fn(history_t, planned, max_gap_s=eff_gap_s, adaptive=True)
+                except TypeError:
+                    pt, planned = bg_fn(history_t, planned, max_gap_s=eff_gap_s)
             if reported is not None:
                 try:
                     rep_t, reported = bg_fn(history_t, reported, max_gap_s=eff_gap_s, adaptive=True)
@@ -11666,10 +19340,32 @@ class App:
         has_port = bool(ld.get('port'))
         dropped_cnt = ld.get('status_dropped', 0)
         hist_len_now = len(history_t)
-        status_key = (has_port, hist_len_now, round(float(history_t[-1]), 1) if has_hist_t else 0.0, dropped_cnt, avail_plan, avail_rep, avail_enc, mode, model_verified)
+        mode_badge_txt = self._format_motion_mode_summary()
+        status_key = (has_port, hist_len_now, round(float(history_t[-1]), 1) if has_hist_t else 0.0, dropped_cnt, avail_plan, avail_rep, avail_enc, mode, model_verified, mode_badge_txt)
         if d.get('_last_graph_status_key') != status_key:
             self._last_graph_status_key = status_key
-            self._set_var_if_dirty("graph_status", ' · '.join(('MÔ PHỎNG / OFFLINE' if not has_port else 'ROBOT THẬT · ĐIỀU KHIỂN TRỰC TIẾP', f'{hist_len_now} mẫu MCU · {float(history_t[-1]):.2f} s từ mẫu đầu · {dropped_cnt} mẫu GUI quá tải' if has_hist_t else 'Chưa nhận mẫu MCU', 'Kế hoạch: có dữ liệu' if avail_plan else 'Kế hoạch: chưa có dữ liệu hợp lệ', 'STM32: Thực tế độ đầu ra hộp số (từ STEP lệnh / tỉ số STEP/độ)' if avail_rep else 'STM32: chưa có dữ liệu góc hợp lệ/mốc hoặc tỉ số chưa xác minh', 'Encoder: có mẫu hợp lệ' if avail_enc else 'Encoder: thiếu mẫu hoặc chưa xác minh tín hiệu/tỉ số/mốc', 'XYZ/RPY: DH/zero/tỉ số chưa xác minh' if ('XYZ' in mode or 'RPY' in mode) and (not model_verified) else 'Timestamp phản hồi: MCU; không nối qua khoảng mất mẫu')))
+            hw_tag = 'MÔ PHỎNG OFFLINE' if not has_port else 'ROBOT THẬT'
+            mcu_tag = f'Mẫu MCU: {hist_len_now} ({float(history_t[-1]):.2f} s)' if has_hist_t else 'Mẫu MCU: 0'
+            src_parts = []
+            if avail_plan:
+                src_parts.append('Kế hoạch')
+            if avail_rep:
+                src_parts.append('Xung STM32')
+            if avail_enc:
+                src_parts.append('Encoder')
+            src_tag = 'Nguồn: ' + (' · '.join(src_parts) if src_parts else 'Chờ dữ liệu')
+            drop_tag = f'  |  Quá tải GUI: {dropped_cnt}' if dropped_cnt else ''
+            short_gs = f'{hw_tag} · {mode_badge_txt}  |  {mcu_tag}  |  {src_tag}{drop_tag}'
+            self._graph_status_full_detail = ' · '.join((
+                'MÔ PHỎNG / OFFLINE' if not has_port else 'ROBOT THẬT · ĐIỀU KHIỂN TRỰC TIẾP',
+                mode_badge_txt,
+                f'{hist_len_now} mẫu MCU · {float(history_t[-1]):.2f} s từ mẫu đầu · {dropped_cnt} mẫu GUI quá tải' if has_hist_t else 'Chưa nhận mẫu MCU',
+                'Kế hoạch: có dữ liệu' if avail_plan else 'Kế hoạch: chưa có dữ liệu hợp lệ',
+                'STM32: Thực tế độ đầu ra hộp số (từ STEP lệnh / tỉ số STEP/độ)' if avail_rep else 'STM32: chưa có dữ liệu góc hợp lệ/mốc hoặc tỉ số chưa xác minh',
+                'Encoder: có mẫu hợp lệ' if avail_enc else 'Encoder: thiếu mẫu hoặc chưa xác minh tín hiệu/tỉ số/mốc',
+                'XYZ/RPY: DH/zero/tỉ số chưa xác minh' if ('XYZ' in mode or 'RPY' in mode) and (not model_verified) else 'Timestamp phản hồi: MCU; không nối qua khoảng mất mẫu',
+            ))
+            self._set_var_if_dirty("graph_status", short_gs)
         dec_mm_fn = self._decimate_min_max
         view_batches_cache = {}
 
@@ -11723,6 +19419,46 @@ class App:
             else:
                 rows[1].set_data([], [])
                 rows[2].set_data([], [])
+        pz_lines = d.get('graph_pre_zvd_lines')
+        if pz_lines:
+            pre_zvd_arr = d.get('_last_pre_zvd_points')
+            zvd_on = bool(d.get('use_zvd_var') is not None and d['use_zvd_var'].get())
+            show_pz = bool(zvd_on and pre_zvd_arr is not None and mode in ('Góc', 'Vận tốc góc', 'Gia tốc góc') and len(pt) >= 2)
+            pz_series = None
+            if show_pz:
+                try:
+                    n_full_pz = min(len(pre_zvd_arr), len(pt_full_ref))
+                    pz_cache_key = (id(pre_zvd_arr), n_full_pz, mode, pts_sig)
+                    pz_cached = d.get('_graph_pz_series_cache')
+                    if pz_cached is None or pz_cached[0] != pz_cache_key:
+                        pz_full_s = self._compute_mode_series(pt_full_ref[:n_full_pz], pre_zvd_arr[:n_full_pz], mode, model_verified=True) if n_full_pz >= 2 else None
+                        pz_cached = (pz_cache_key, pz_full_s)
+                        self._graph_pz_series_cache = pz_cached
+                    pz_full_s = pz_cached[1]
+                    n_pz = min(len(pre_zvd_arr), len(pt))
+                    if pz_full_s is not None and n_pz >= 2:
+                        pz_series = pz_full_s[:n_pz]
+                        pt_pz = pt[:n_pz]
+                except Exception:
+                    pz_series = None
+            pz_proxies = d.get('_graph_legend_proxies') or {}
+            pz_hidden = d.get('graph_hidden') or ()
+            for i_pz, pz_ln in enumerate(pz_lines):
+                if pz_ln is None:
+                    continue
+                if pz_series is not None and (single_j is None or i_pz == single_j):
+                    pz_ln.set_data(pt_pz, pz_series[:, i_pz])
+                    vis_pz = getattr(pz_ln, 'graph_key', None) not in pz_hidden
+                    pz_ln.set_visible(vis_pz)
+                    prx = pz_proxies.get(pz_ln)
+                    if prx is not None:
+                        prx.set_alpha(1.0 if vis_pz else 0.25)
+                else:
+                    pz_ln.set_data([], [])
+                    pz_ln.set_visible(False)
+                    prx = pz_proxies.get(pz_ln)
+                    if prx is not None:
+                        prx.set_alpha(0.25)
         has_pt = len(pt) > 0
         any_avail_data = avail_plan or avail_rep or avail_enc
         if follow and (not toolbar_busy):
@@ -11732,13 +19468,47 @@ class App:
                 if ((frozen_now or run_end is not None) and rel_cutoff is not None and full_plan_t_end is not None and full_plan_t_end > 0.0)
                 else (float(full_plan_t_end) if (full_plan_t_end is not None and full_plan_t_end > 0.0) else (float(rel_cutoff) if rel_cutoff is not None else None))
             )
+            hyst_map = d.get('_graph_ylim_hysteresis')
+            if hyst_map is None:
+                hyst_map = {}
+                self._graph_ylim_hysteresis = hyst_map
+            main_hidden = d.get('graph_hidden')
+            main_hidden_sig = tuple(sorted(main_hidden)) if main_hidden else ()
+            hyst_sig = (mode, pts_sig, single_j, zvd_flag_now, main_hidden_sig)
+            live_hyst_mode = bool(is_running and not frozen_now and run_end is None and any_avail_data)
+            plan_ax_bounds = d.get('_graph_plan_ax_bounds')
+            if live_hyst_mode and (plan_ax_bounds is None or plan_ax_bounds[0] != (pts_sig, mode, single_j)):
+                b_dict = {}
+                if planned_full is not None and len(planned_full) > 0:
+                    pf_arr = np.asarray(planned_full, dtype=np.float64)
+                    if pf_arr.ndim == 2:
+                        for j_b in range(min(pf_arr.shape[1], len(g_axes))):
+                            if single_j is not None and j_b != single_j:
+                                continue
+                            ax_b = g_axes[j_b]
+                            col_b = pf_arr[:, j_b]
+                            try:
+                                lo_b, hi_b = float(np.nanmin(col_b)), float(np.nanmax(col_b))
+                            except ValueError:
+                                continue
+                            if math.isfinite(lo_b) and math.isfinite(hi_b):
+                                prev_b = b_dict.get(ax_b)
+                                b_dict[ax_b] = (lo_b, hi_b) if prev_b is None else (min(prev_b[0], lo_b), max(prev_b[1], hi_b))
+                plan_ax_bounds = ((pts_sig, mode, single_j), b_dict)
+                self._graph_plan_ax_bounds = plan_ax_bounds
+            ax_b_map = plan_ax_bounds[1] if (live_hyst_mode and plan_ax_bounds is not None) else {}
             for ax in unique_axes:
-                ax.relim(visible_only=True)
-                ax.autoscale(enable=True)
+                if live_hyst_mode:
+                    self._apply_live_ylim_hysteresis(ax, hyst_map, hyst_sig, plan_bounds=ax_b_map.get(ax))
+                else:
+                    hyst_map.pop(ax, None)
+                    ax.relim(visible_only=True)
+                    ax.autoscale(enable=True)
                 if eff_plan_t_end is not None and eff_plan_t_end > 0.0 and (run_end is not None or frozen_now or has_pt):
                     if is_running and has_hist_t and not frozen_now:
-                        xlim_max = min(float(eff_plan_t_end), max(0.001, float(history_t[-1]) * 1.02))
-                        ax.set_xlim(0.0, max(0.001, xlim_max))
+                        xlim_max = self._quantize_live_xlim_max(float(history_t[-1]), float(eff_plan_t_end))
+                        if ax.get_xlim() != (0.0, xlim_max):
+                            ax.set_xlim(0.0, xlim_max)
                     else:
                         ax.set_xlim(0.0, max(0.001, float(eff_plan_t_end)))
                 elif (frozen_now or run_end is not None) and eff_plan_t_end is not None and eff_plan_t_end >= 0.0:
@@ -11750,8 +19520,9 @@ class App:
                 elif run_end is not None and has_hist_t:
                     ax.set_xlim(0, max(0.001, float(history_t[-1])))
                 elif has_hist_t and is_running:
-                    xlim_max = max(0.001, float(history_t[-1]))
-                    ax.set_xlim(0, xlim_max * 1.02)
+                    xlim_max = self._quantize_live_xlim_max(float(history_t[-1]), None)
+                    if ax.get_xlim() != (0.0, xlim_max):
+                        ax.set_xlim(0, xlim_max)
                 if not any_avail_data and not (frozen_now or run_end is not None) and not any((available(line.get_ydata()) for line in ax.get_lines())):
                     ax.set_xlim(0, max(1.0, float(eff_plan_t_end) if eff_plan_t_end is not None else 0.0, float(history_t[-1]) if has_hist_t else 0.0))
                 auto_map[ax] = (ax.get_xlim(), ax.get_ylim())
@@ -11761,16 +19532,42 @@ class App:
         try:
             if not follow and len(unique_axes) == 1 and g_axes:
                 fast_cache = d.get('_fast_blit_cache_2d')
-                if fast_cache is None:
+                if fast_cache is None or getattr(fast_cache, 'ax', None) is not g_axes[0]:
                     from modules.views import FastBlitAxisCache
-                    flat_lines = [line for row in g_lines for line in row]
+                    flat_lines = [line for row in g_lines for line in row] + [ln for ln in (pz_lines or ()) if ln is not None]
                     fast_cache = FastBlitAxisCache(g_axes[0], g_canvas, flat_lines)
                     self._fast_blit_cache_2d = fast_cache
                 fast_blit_done = fast_cache.render_frame()
+            elif is_running and not toolbar_busy and unique_axes:
+                multi_fc = d.get('_fast_multi_blit_cache_2d')
+                if multi_fc is None or multi_fc.axes != unique_axes:
+                    flat_lines = [line for row in g_lines for line in row] + [ln for ln in (pz_lines or ()) if ln is not None]
+                    multi_fc = _FastMultiAxisBlitCache(unique_axes, g_canvas, flat_lines)
+                    self._fast_multi_blit_cache_2d = multi_fc
+                fast_blit_done = multi_fc.render_frame()
         except Exception:
             fast_blit_done = False
         if not fast_blit_done:
             g_canvas.draw_idle()
+
+    def _scroll_log_to_bottom_idle(self):
+        self._log_scroll_idle_id = None
+        d = self.__dict__
+        as_var = d.get('auto_scroll_var')
+        auto_on = (
+            d.get('_auto_scroll_val', True)
+            if as_var is d.get('_auto_scroll_traced') and as_var is not None
+            else (as_var is None or bool(as_var.get()))
+        )
+        if not auto_on:
+            return
+        log = d.get('log')
+        if log is not None:
+            try:
+                log.see('end')
+                log.yview_moveto(1.0)
+            except Exception:
+                pass
 
     def _note_batch(self, entries):
         if not entries:
@@ -11795,8 +19592,8 @@ class App:
         err_indices = d.get('_error_log_indices')
         err_append = err_indices.append if err_indices is not None else None
         classify_fn = classify_log_tag_fast
-        flat_text_tag_args = []
-        flat_append = flat_text_tag_args.append
+        staged_rows = []
+        staged_append = staged_rows.append
         line_added = 0
         for item in entries:
             if isinstance(item, (tuple, list)):
@@ -11811,10 +19608,11 @@ class App:
             last_note_time = now
             if log is None:
                 continue
-            text_str = text if isinstance(text, str) else str(text)
+            text_str = (text if isinstance(text, str) else str(text)).rstrip('\r\n')
             tag = classify_fn(text_str)
             src_tag = source if source else "HỆ THỐNG"
-            line = f'{time_prefix}[{src_tag}] {text_str}\n'
+            clean_line = f'{time_prefix}[{src_tag}] {text_str}'
+            line = clean_line + '\n'
             if hist_append is not None:
                 hist_append((line, tag))
                 if err_append is not None:
@@ -11835,25 +19633,30 @@ class App:
                         )
                     if is_err_or_warn:
                         err_append((len(log_history) - 1, line, tag))
-            flat_append(line)
-            flat_append(tag if tag else ())
+            staged_append((clean_line, tag if tag else ()))
             line_added += 1 if '\n' not in text_str else (text_str.count('\n') + 1)
         self.last_note = last_note
         self.last_note_time = last_note_time
-        if not flat_text_tag_args or log is None:
+        if not staged_rows or log is None:
             return
-        try:
-            at_bottom = float(log.yview()[1]) >= 0.999
-        except Exception:
-            at_bottom = True
         log.config(state='normal')
         try:
+            try:
+                has_existing = (str(log.index('end-1c')) != '1.0')
+            except Exception:
+                has_existing = bool(d.get('_log_line_count', 0) > 0)
+            flat_text_tag_args = []
+            flat_append = flat_text_tag_args.append
+            for idx_r, (clean_line, tag_val) in enumerate(staged_rows):
+                prefix_nl = '\n' if (has_existing or idx_r > 0) else ''
+                flat_append(prefix_nl + clean_line)
+                flat_append(tag_val)
             log.insert('end', *flat_text_tag_args)
             new_line_count = d.get('_log_line_count', 0) + line_added
             self._log_line_count = new_line_count
             if new_line_count > 800:
                 try:
-                    actual_lines = max(0, int(str(log.index('end-1c')).split('.')[0]) - 1)
+                    actual_lines = max(0, int(str(log.index('end-1c')).split('.')[0]))
                 except Exception:
                     actual_lines = new_line_count
                 if actual_lines > 800:
@@ -11866,17 +19669,21 @@ class App:
             auto_scroll_enabled = (
                 d.get('_auto_scroll_val', True)
                 if as_var is d.get('_auto_scroll_traced') and as_var is not None
-                else (as_var is None or as_var.get())
+                else (as_var is None or bool(as_var.get()))
             )
-            if at_bottom and auto_scroll_enabled:
-                last_scroll = d.get('_last_log_scroll_time', 0.0)
-                if now - last_scroll >= 0.025:
-                    self._last_log_scroll_time = now
+            if auto_scroll_enabled:
+                self._last_log_scroll_time = now
+                try:
+                    log.see('end')
+                    log.yview_moveto(1.0)
+                except Exception:
+                    pass
+                root_obj = d.get('root')
+                if root_obj is not None and d.get('_log_scroll_idle_id') is None:
                     try:
-                        if log.winfo_viewable():
-                            log.see('end')
+                        self._log_scroll_idle_id = root_obj.after_idle(self._scroll_log_to_bottom_idle)
                     except Exception:
-                        pass
+                        self._log_scroll_idle_id = None
         finally:
             log.config(state='disabled')
 
@@ -11941,12 +19748,17 @@ class App:
         if not q_list:
             return {}
         q_mat = np.asarray(q_list, dtype=np.float64)
-        fk_batch = _rt_sym("fk_all_joints_batch")
-        if callable(fk_batch):
-            xyz_mat = fk_batch(np.radians(q_mat))[:, -1, :3]
+        q_rad = np.radians(q_mat)
+        fk_tcp = _rt_sym("fk_tcp_batch")
+        if callable(fk_tcp):
+            xyz_mat = fk_tcp(q_rad)
         else:
-            fk_fn = _rt_sym("fk_all")
-            xyz_mat = np.array([fk_fn(np.radians(q))[-1, :3, 3] for q in q_mat], dtype=np.float64)
+            fk_batch = _rt_sym("fk_all_joints_batch")
+            if callable(fk_batch):
+                xyz_mat = fk_batch(q_rad)[:, -1, :3]
+            else:
+                fk_fn = _rt_sym("fk_all")
+                xyz_mat = np.array([fk_fn(q)[-1, :3, 3] for q in q_rad], dtype=np.float64)
         rpy_mat = _rt_sym("extract_tcp_rpy_deg_from_joints")(q_mat, unwrap=False)
         out = {}
         for k, row_i in enumerate(rows_idx):
@@ -12323,6 +20135,8 @@ class App:
             pass
 
     _on_close = _close
+    shutdown = _close
+'''
 
 
 def _run_cli():

@@ -1,254 +1,460 @@
 {
   "metadata": {
-    "model": "ctay_rb_new 5 (canh_tay_robot_6dof.SLDASM)",
+    "model": "ctay_rb_new (canh_tay_robot_6dof.SLDASM)",
     "meshes_folder": "meshes_asm_new5",
-    "updated_date": "2026-11-28",
+    "updated_date": "2026-12-07 12:58:03",
     "aluminum_grade": "Nhôm 6061-T6",
     "aluminum_density_kg_m3": 2700.0,
     "total_parts_count": 29,
     "aluminum_parts_count": 15,
     "purchased_parts_count": 14,
-    "total_aluminum_mass_kg": 5.3912,
-    "total_purchased_mass_kg": 12.7720,
-    "total_robot_mass_kg": 18.1631,
+    "total_aluminum_mass_kg": 5.2213,
+    "total_purchased_mass_kg": 12.772,
+    "total_robot_mass_kg": 17.9933,
     "fixed_base_mass_kg": 1.2641,
-    "moving_links_1_to_6_mass_kg": 16.8990,
-    "notes": [
-      "Khoi luong 15 chi tiet Nhom 6061-T6 duoc tinh truc tiep tu the tich luoi .STL trong meshes_asm_new5 nhan 2700 kg/m3.",
-      "dc_khau_2_60AM30ED-1.STL dang tam tinh 1.6000 kg theo ma cu 57HSE100; cap nhat lai neu co can nang catalog thuc te.",
-      "khau_6_tool_ga_but-1.STL tinh theo Nhom 6061-T6 (0.0189 kg); neu in 3D nhua PLA (1240 kg/m3) thi nang 0.0087 kg."
-    ]
+    "moving_links_1_to_6_mass_kg": 16.7292,
+    "base_origin_cad_mm": [
+      101.0,
+      0.0,
+      189.274
+    ],
+    "tcp_brush_tip_cad_mm": [
+      460.0694,
+      86.7711,
+      189.2769
+    ],
+    "tcp_rel_j6_m": [
+      1e-06,
+      -0.132,
+      -0.0
+    ],
+    "d6_wrist_to_j6_flange_mm": 126.6147,
+    "d6_j6_flange_to_brush_tip_mm": 132.0001,
+    "d6_total_wrist_to_brush_tip_mm": 258.6148
   },
+  "dh_table": [
+    {
+      "joint": "J1",
+      "joint_index": 1,
+      "a_mm": 55.0006,
+      "d_mm": 131.0002,
+      "alpha_deg": 90.0,
+      "theta_cad_offset_deg": 0.0
+    },
+    {
+      "joint": "J2",
+      "joint_index": 2,
+      "a_mm": 329.9999,
+      "d_mm": 0.0,
+      "alpha_deg": 0.0,
+      "theta_cad_offset_deg": 97.5001
+    },
+    {
+      "joint": "J3",
+      "joint_index": 3,
+      "a_mm": 0.0,
+      "d_mm": 0.0,
+      "alpha_deg": 90.0,
+      "theta_cad_offset_deg": -25.5006
+    },
+    {
+      "joint": "J4",
+      "joint_index": 4,
+      "a_mm": 0.0,
+      "d_mm": 365.001,
+      "alpha_deg": -90.0,
+      "theta_cad_offset_deg": -0.0001
+    },
+    {
+      "joint": "J5",
+      "joint_index": 5,
+      "a_mm": 0.0,
+      "d_mm": 0.0,
+      "alpha_deg": 90.0,
+      "theta_cad_offset_deg": -71.999
+    },
+    {
+      "joint": "J6",
+      "joint_index": 6,
+      "a_mm": 0.0,
+      "d_mm": 258.6148,
+      "alpha_deg": 0.0,
+      "theta_cad_offset_deg": 0.0
+    }
+  ],
   "links": [
     {
       "link_index": 0,
       "link_name": "Base (Link 0 - De co dinh)",
       "total_mass_kg": 1.2641,
+      "com_world_m": [
+        0.101,
+        0.005912,
+        0.189274
+      ],
+      "com_rel_pivot_m": [
+        0.0,
+        0.005912,
+        -0.0
+      ],
+      "inertia_diag_kgm2": [
+        0.004329,
+        0.008628,
+        0.004329
+      ],
+      "inertia_3x3_kgm2": [
+        [
+          0.0043291,
+          -0.0,
+          0.0
+        ],
+        [
+          -0.0,
+          0.00862803,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0043291
+        ]
+      ],
       "parts": [
         {
           "stl_file": "robot_asm - de_robot-1.STL",
           "material": "Nhôm 6061-T6",
           "is_aluminum": true,
-          "thickness_mm": 12.0,
-          "volume_cm3": 468.194,
-          "density_kg_m3": 2700.0,
+          "volume_cm3": 468.197,
           "mass_kg": 1.2641,
-          "note": "Ban moi day 12 mm (ban cu SSOT day 20 mm = 2.1282 kg)"
+          "density_kg_m3": 2700.0
         }
       ]
     },
     {
       "link_index": 1,
       "link_name": "Link 1 (Khop J1 - De quay)",
-      "total_mass_kg": 7.6198,
+      "total_mass_kg": 7.5042,
+      "com_world_m": [
+        0.124014,
+        0.110764,
+        0.170993
+      ],
+      "com_rel_pivot_m": [
+        0.023014,
+        0.098764,
+        -0.018281
+      ],
+      "inertia_diag_kgm2": [
+        0.054931,
+        0.057149,
+        0.029748
+      ],
+      "inertia_3x3_kgm2": [
+        [
+          0.05493148,
+          -0.00388447,
+          0.00514189
+        ],
+        [
+          -0.00388447,
+          0.0571495,
+          0.00409038
+        ],
+        [
+          0.00514189,
+          0.00409038,
+          0.02974849
+        ]
+      ],
       "parts": [
         {
-          "stl_file": "robot_asm - khau_1_tam_duoi-1.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 12.0,
-          "volume_cm3": 300.119,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.8103
+          "stl_file": "robot_asm - dc_khau_1_YK257EC80E1-4.STL",
+          "material": "Thép từ & dây đồng (Yako YK257EC80E1, 1000 PPR)",
+          "is_aluminum": false,
+          "volume_cm3": 192.061,
+          "mass_kg": 1.15
         },
         {
-          "stl_file": "robot_asm - khau_1_bich_hop_so_2-1.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 15.0,
-          "volume_cm3": 155.773,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.4206
-        },
-        {
-          "stl_file": "robot_asm - khau_1_mat_bich_dc_57-1.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 10.0,
-          "volume_cm3": 20.526,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.0554,
-          "note": "Ban moi day 10 mm (ban cu 12 mm)"
-        },
-        {
-          "stl_file": "robot_asm - khau_1_mat_bich_dc_60-2.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 6.0,
-          "volume_cm3": 14.190,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.0383,
-          "note": "Ban moi day 6 mm (ban cu 12 mm)"
-        },
-        {
-          "stl_file": "robot_asm - khau_1_mat_bich_dc_60_2-1.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 10.0,
-          "volume_cm3": 53.795,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.1452
+          "stl_file": "robot_asm - dc_khau_2_60AM30ED-1.STL",
+          "material": "Thép từ & dây đồng (60AM30ED, 1000 PPR)",
+          "is_aluminum": false,
+          "volume_cm3": 132.768,
+          "mass_kg": 1.6
         },
         {
           "stl_file": "robot_asm - hop_so_khau_1_GT85C-1.STL",
           "material": "Hợp kim thép & vỏ nhôm (Li-Ming GT85C, 1:18)",
           "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 1.1000
+          "volume_cm3": 266.821,
+          "mass_kg": 1.1
         },
         {
           "stl_file": "robot_asm - hop_so_khau_2_SD64-1.STL",
           "material": "Thép hợp kim tôi thấm cacbon (ServoBox SD64, 1:70)",
           "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 1.9000
+          "volume_cm3": 284.847,
+          "mass_kg": 1.9
         },
         {
-          "stl_file": "robot_asm - dc_khau_1_YK257EC80E1-4.STL",
-          "material": "Thép từ & dây đồng (Yako YK257EC80E1)",
-          "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 1.1500
+          "stl_file": "robot_asm - khau_1_bich_hop_so_2-1.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 128.24,
+          "mass_kg": 0.3462,
+          "density_kg_m3": 2700.0
         },
         {
-          "stl_file": "robot_asm - dc_khau_2_60AM30ED-1.STL",
-          "material": "Thép từ & dây đồng (60AM30ED)",
-          "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 1.6000,
-          "note": "Tam tinh 1.60 kg theo ma cu 57HSE100"
+          "stl_file": "robot_asm - khau_1_mat_bich_dc_57-1.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 16.136,
+          "mass_kg": 0.0436,
+          "density_kg_m3": 2700.0
+        },
+        {
+          "stl_file": "robot_asm - khau_1_mat_bich_dc_60-2.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 14.189,
+          "mass_kg": 0.0383,
+          "density_kg_m3": 2700.0
+        },
+        {
+          "stl_file": "robot_asm - khau_1_mat_bich_dc_60_2-1.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 42.865,
+          "mass_kg": 0.1157,
+          "density_kg_m3": 2700.0
+        },
+        {
+          "stl_file": "robot_asm - khau_1_tam_duoi-1.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 300.127,
+          "mass_kg": 0.8103,
+          "density_kg_m3": 2700.0
         },
         {
           "stl_file": "robot_asm - phanh_tu_khau_3-2.STL",
           "material": "Thép từ & cuộn hút 24VDC (Phanh điện từ thường đóng)",
           "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 0.4000
+          "volume_cm3": 120.034,
+          "mass_kg": 0.4
         }
       ]
     },
     {
       "link_index": 2,
       "link_name": "Link 2 (Khop J2 - Vai)",
-      "total_mass_kg": 1.0470,
+      "total_mass_kg": 1.047,
+      "com_world_m": [
+        0.146622,
+        0.278616,
+        0.284774
+      ],
+      "com_rel_pivot_m": [
+        -0.009379,
+        0.147616,
+        0.095499
+      ],
+      "inertia_diag_kgm2": [
+        0.016866,
+        0.001328,
+        0.018169
+      ],
+      "inertia_3x3_kgm2": [
+        [
+          0.01686644,
+          0.00239476,
+          -0.0
+        ],
+        [
+          0.00239476,
+          0.00132777,
+          0.0
+        ],
+        [
+          -0.0,
+          0.0,
+          0.01816908
+        ]
+      ],
       "parts": [
         {
           "stl_file": "robot_asm - khau_2_canh_tay_duoi-1.STL",
           "material": "Nhôm 6061-T6",
           "is_aluminum": true,
-          "thickness_mm": 12.0,
-          "volume_cm3": 387.784,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 1.0470
+          "volume_cm3": 387.785,
+          "mass_kg": 1.047,
+          "density_kg_m3": 2700.0
         }
       ]
     },
     {
       "link_index": 3,
       "link_name": "Link 3 (Khop J3 - Khuyu)",
-      "total_mass_kg": 4.7758,
+      "total_mass_kg": 4.7463,
+      "com_world_m": [
+        0.175052,
+        0.437997,
+        0.190569
+      ],
+      "com_rel_pivot_m": [
+        0.062125,
+        -0.02018,
+        0.001295
+      ],
+      "inertia_diag_kgm2": [
+        0.013893,
+        0.035352,
+        0.029735
+      ],
+      "inertia_3x3_kgm2": [
+        [
+          0.01389334,
+          0.00777423,
+          -0.00055073
+        ],
+        [
+          0.00777423,
+          0.03535218,
+          0.00018075
+        ],
+        [
+          -0.00055073,
+          0.00018075,
+          0.02973517
+        ]
+      ],
       "parts": [
         {
-          "stl_file": "robot_asm - khau_3_canh_tay_tren-1.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 12.0,
-          "volume_cm3": 162.393,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.4385
+          "stl_file": "robot_asm - dc_khau_3_4_5_57J1880EC-1.STL",
+          "material": "Thép từ & dây đồng (Leadshine 57J1880EC-1000, 1000 PPR)",
+          "is_aluminum": false,
+          "volume_cm3": 262.175,
+          "mass_kg": 1.1
         },
         {
-          "stl_file": "robot_asm - khau_3_bich_hop_so_4-1.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 12.0,
-          "volume_cm3": 78.558,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.2121,
-          "note": "Tam day 12 mm (chieu rong vat goc 13.88 mm)"
-        },
-        {
-          "stl_file": "robot_asm - khau_3_mat_bich_dc_60-1.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 10.0,
-          "volume_cm3": 53.795,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.1452
+          "stl_file": "robot_asm - dc_khau_3_4_5_57J1880EC-2.STL",
+          "material": "Thép từ & dây đồng (Leadshine 57J1880EC-1000, 1000 PPR)",
+          "is_aluminum": false,
+          "volume_cm3": 262.175,
+          "mass_kg": 1.1
         },
         {
           "stl_file": "robot_asm - hop_so_khau_3_CSF17-1.STL",
           "material": "Thép đàn hồi đặc chủng (Harmonic Drive CSF-17-100-2UH, 1:100)",
           "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 0.6800
+          "volume_cm3": 106.829,
+          "mass_kg": 0.68
         },
         {
           "stl_file": "robot_asm - hop_so_khau_4-1.STL",
           "material": "Thép hợp kim (Harmonic Planetary HPG-14A-11, 1:33)",
           "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 0.7000
+          "volume_cm3": 184.244,
+          "mass_kg": 0.7
         },
         {
-          "stl_file": "robot_asm - dc_khau_3_4_5_57J1880EC-1.STL",
-          "material": "Thép từ & dây đồng (Leadshine 57J1880EC-1000)",
-          "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 1.1000
+          "stl_file": "robot_asm - khau_3_bich_hop_so_4-1.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 78.557,
+          "mass_kg": 0.2121,
+          "density_kg_m3": 2700.0
         },
         {
-          "stl_file": "robot_asm - dc_khau_3_4_5_57J1880EC-2.STL",
-          "material": "Thép từ & dây đồng (Leadshine 57J1880EC-1000)",
-          "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 1.1000
+          "stl_file": "robot_asm - khau_3_canh_tay_tren-1.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 162.409,
+          "mass_kg": 0.4385,
+          "density_kg_m3": 2700.0
+        },
+        {
+          "stl_file": "robot_asm - khau_3_mat_bich_dc_60-1.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 42.865,
+          "mass_kg": 0.1157,
+          "density_kg_m3": 2700.0
         },
         {
           "stl_file": "robot_asm - phanh_tu_khau_3-1.STL",
           "material": "Thép từ & cuộn hút 24VDC (Phanh điện từ thường đóng)",
           "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 0.4000
+          "volume_cm3": 120.034,
+          "mass_kg": 0.4
         }
       ]
     },
     {
       "link_index": 4,
       "link_name": "Link 4 (Khop J4 - Xoay cang tay)",
-      "total_mass_kg": 2.3388,
+      "total_mass_kg": 2.3141,
+      "com_world_m": [
+        0.447731,
+        0.349755,
+        0.145745
+      ],
+      "com_rel_pivot_m": [
+        0.13437,
+        -0.043294,
+        -0.043529
+      ],
+      "inertia_diag_kgm2": [
+        0.006209,
+        0.008579,
+        0.004328
+      ],
+      "inertia_3x3_kgm2": [
+        [
+          0.00620933,
+          0.00085861,
+          0.00064916
+        ],
+        [
+          0.00085861,
+          0.00857923,
+          -0.00014656
+        ],
+        [
+          0.00064916,
+          -0.00014656,
+          0.00432822
+        ]
+      ],
       "parts": [
         {
-          "stl_file": "robot_asm - khau_4_bich_noi_hop_so_4-1.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 12.0,
-          "volume_cm3": 44.852,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.1211
-        },
-        {
-          "stl_file": "robot_asm - khau_4_canh_tay_co_tay-2.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 12.0,
-          "volume_cm3": 117.656,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.3177
+          "stl_file": "robot_asm - dc_khau_3_4_5_57J1880EC-3.STL",
+          "material": "Thép từ & dây đồng (Leadshine 57J1880EC-1000, 1000 PPR)",
+          "is_aluminum": false,
+          "volume_cm3": 262.175,
+          "mass_kg": 1.1
         },
         {
           "stl_file": "robot_asm - hop_so_khau_5-1.STL",
           "material": "Thép hợp kim (Harmonic Planetary HPG-14A-21, 1:21)",
           "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 0.8000
+          "volume_cm3": 209.53,
+          "mass_kg": 0.8
         },
         {
-          "stl_file": "robot_asm - dc_khau_3_4_5_57J1880EC-3.STL",
-          "material": "Thép từ & dây đồng (Leadshine 57J1880EC-1000)",
-          "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 1.1000
+          "stl_file": "robot_asm - khau_4_bich_noi_hop_so_4-1.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 44.855,
+          "mass_kg": 0.1211,
+          "density_kg_m3": 2700.0
+        },
+        {
+          "stl_file": "robot_asm - khau_4_canh_tay_co_tay-2.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 108.515,
+          "mass_kg": 0.293,
+          "density_kg_m3": 2700.0
         }
       ]
     },
@@ -256,31 +462,61 @@
       "link_index": 5,
       "link_name": "Link 5 (Khop J5 - Co tay)",
       "total_mass_kg": 1.0767,
+      "com_world_m": [
+        0.460017,
+        0.260688,
+        0.199427
+      ],
+      "com_rel_pivot_m": [
+        -4.7e-05,
+        -0.084698,
+        0.010156
+      ],
+      "inertia_diag_kgm2": [
+        0.002025,
+        0.000991,
+        0.001729
+      ],
+      "inertia_3x3_kgm2": [
+        [
+          0.00202492,
+          -6.27e-06,
+          1.77e-06
+        ],
+        [
+          -6.27e-06,
+          0.00099144,
+          -0.00029629
+        ],
+        [
+          1.77e-06,
+          -0.00029629,
+          0.00172882
+        ]
+      ],
       "parts": [
+        {
+          "stl_file": "robot_asm - dc_khau_6_YK257EC56E1-1.STL",
+          "material": "Thép từ & dây đồng (Yako YK257EC56E1, 1:1, 1000 PPR)",
+          "is_aluminum": false,
+          "volume_cm3": 128.554,
+          "mass_kg": 0.72
+        },
         {
           "stl_file": "robot_asm - khau_5_bich_noi_hop_so_5-2.STL",
           "material": "Nhôm 6061-T6",
           "is_aluminum": true,
-          "thickness_mm": 12.0,
-          "volume_cm3": 86.443,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.2334
+          "volume_cm3": 86.442,
+          "mass_kg": 0.2334,
+          "density_kg_m3": 2700.0
         },
         {
           "stl_file": "robot_asm - khau_5_gia_do_dc_khau_6-2.STL",
           "material": "Nhôm 6061-T6",
           "is_aluminum": true,
-          "thickness_mm": 12.0,
-          "volume_cm3": 45.665,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.1233
-        },
-        {
-          "stl_file": "robot_asm - dc_khau_6_YK257EC56E1-1.STL",
-          "material": "Thép từ & dây đồng (Yako YK257EC56E1, 1:1)",
-          "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 0.7200
+          "volume_cm3": 45.664,
+          "mass_kg": 0.1233,
+          "density_kg_m3": 2700.0
         }
       ]
     },
@@ -288,33 +524,219 @@
       "link_index": 6,
       "link_name": "Link 6 (Khop J6 - Dau kep & But long)",
       "total_mass_kg": 0.0409,
+      "com_world_m": [
+        0.460061,
+        0.176756,
+        0.190008
+      ],
+      "com_rel_pivot_m": [
+        -7e-06,
+        -0.042015,
+        0.000731
+      ],
+      "inertia_diag_kgm2": [
+        3.5e-05,
+        2e-06,
+        3.5e-05
+      ],
+      "inertia_3x3_kgm2": [
+        [
+          3.516e-05,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.96e-06,
+          -4.2e-07
+        ],
+        [
+          0.0,
+          -4.2e-07,
+          3.483e-05
+        ]
+      ],
       "parts": [
-        {
-          "stl_file": "robot_asm - khau_6_tool_ga_but-1.STL",
-          "material": "Nhôm 6061-T6",
-          "is_aluminum": true,
-          "thickness_mm": 20.0,
-          "volume_cm3": 6.983,
-          "density_kg_m3": 2700.0,
-          "mass_kg": 0.0189,
-          "note": "Khoi kep day 20 mm; neu in nhua PLA (1240 kg/m3) = 0.0087 kg"
-        },
         {
           "stl_file": "robot_asm - but_long_thu_phap-2.STL",
           "material": "Gỗ/tre + đầu lông mềm thư pháp",
           "is_aluminum": false,
-          "thickness_mm": null,
-          "mass_kg": 0.0220
+          "volume_cm3": 13.923,
+          "mass_kg": 0.022
+        },
+        {
+          "stl_file": "robot_asm - khau_6_tool_ga_but-1.STL",
+          "material": "Nhôm 6061-T6",
+          "is_aluminum": true,
+          "volume_cm3": 6.984,
+          "mass_kg": 0.0189,
+          "density_kg_m3": 2700.0
         }
       ]
     }
   ],
   "joints_dynamics": [
-    {"joint": "J1", "gear_ratio": 18.0,  "pivot_rel_mm": [0.0, 20.0, 0.0],       "axis_cad": [0.0, 1.0, 0.0],         "armature_kgm2": 0.018050, "damping_nms_rad": 1.850, "frictionloss_nm": 0.480, "tau_limit_nm": 22.5},
-    {"joint": "J2", "gear_ratio": 70.0,  "pivot_rel_mm": [55.0, 131.0, 0.0],     "axis_cad": [0.0, 0.0, 1.0],         "armature_kgm2": 0.346920, "damping_nms_rad": 4.200, "frictionloss_nm": 1.850, "tau_limit_nm": 128.0},
-    {"joint": "J3", "gear_ratio": 100.0, "pivot_rel_mm": [87.934, 459.352, 0.0], "axis_cad": [0.0, 0.0, 1.0],         "armature_kgm2": 0.597000, "damping_nms_rad": 3.100, "frictionloss_nm": 1.420, "tau_limit_nm": 110.0},
-    {"joint": "J4", "gear_ratio": 33.0,  "pivot_rel_mm": [272.410, 399.413, 0.0],"axis_cad": [0.951057, -0.309017, 0.0],"armature_kgm2": 0.056628, "damping_nms_rad": 0.680, "frictionloss_nm": 0.360, "tau_limit_nm": 41.5},
-    {"joint": "J5", "gear_ratio": 21.0,  "pivot_rel_mm": [435.069, 346.561, 0.0],"axis_cad": [0.0, 0.0, 1.0],         "armature_kgm2": 0.022932, "damping_nms_rad": 0.320, "frictionloss_nm": 0.240, "tau_limit_nm": 26.5},
-    {"joint": "J6", "gear_ratio": 1.0,   "pivot_rel_mm": [435.069, 200.947, 0.0],"axis_cad": [0.0, -1.0, 0.0],        "armature_kgm2": 0.000028, "damping_nms_rad": 0.015, "frictionloss_nm": 0.012, "tau_limit_nm": 0.85}
+    {
+      "joint": "J1",
+      "gear_ratio": 18.0,
+      "pivot_world_mm": [
+        101.0,
+        12.0,
+        189.274
+      ],
+      "pivot_rel_mm": [
+        0.0,
+        12.0,
+        0.0
+      ],
+      "axis_cad": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "limit_deg": [
+        -170.0,
+        170.0
+      ],
+      "armature_kgm2": 0.01805,
+      "damping_nms_rad": 1.85,
+      "frictionloss_nm": 0.48,
+      "tau_limit_nm": 22.5
+    },
+    {
+      "joint": "J2",
+      "gear_ratio": 70.0,
+      "pivot_world_mm": [
+        156.0006,
+        131.0002,
+        189.2757
+      ],
+      "pivot_rel_mm": [
+        55.0006,
+        131.0002,
+        0.0017
+      ],
+      "axis_cad": [
+        -4e-06,
+        -8e-06,
+        1.0
+      ],
+      "limit_deg": [
+        -90.0,
+        90.0
+      ],
+      "armature_kgm2": 0.34692,
+      "damping_nms_rad": 4.2,
+      "frictionloss_nm": 1.85,
+      "tau_limit_nm": 128.0
+    },
+    {
+      "joint": "J3",
+      "gear_ratio": 100.0,
+      "pivot_world_mm": [
+        112.9264,
+        458.1768,
+        189.274
+      ],
+      "pivot_rel_mm": [
+        11.9264,
+        458.1768,
+        0.0
+      ],
+      "axis_cad": [
+        0.0,
+        -0.0,
+        1.0
+      ],
+      "limit_deg": [
+        -90.0,
+        90.0
+      ],
+      "armature_kgm2": 0.597,
+      "damping_nms_rad": 3.1,
+      "frictionloss_nm": 1.42,
+      "tau_limit_nm": 110.0
+    },
+    {
+      "joint": "J4",
+      "gear_ratio": 33.0,
+      "pivot_world_mm": [
+        313.3609,
+        393.0494,
+        189.2736
+      ],
+      "pivot_rel_mm": [
+        212.3609,
+        393.0494,
+        -0.0004
+      ],
+      "axis_cad": [
+        0.951054,
+        -0.309025,
+        0.0
+      ],
+      "limit_deg": [
+        -180.0,
+        180.0
+      ],
+      "armature_kgm2": 0.056628,
+      "damping_nms_rad": 0.68,
+      "frictionloss_nm": 0.36,
+      "tau_limit_nm": 41.5
+    },
+    {
+      "joint": "J5",
+      "gear_ratio": 21.0,
+      "pivot_world_mm": [
+        460.0632,
+        345.3859,
+        189.2706
+      ],
+      "pivot_rel_mm": [
+        359.0632,
+        345.3859,
+        -0.0034
+      ],
+      "axis_cad": [
+        7e-06,
+        0.0,
+        1.0
+      ],
+      "limit_deg": [
+        -120.0,
+        120.0
+      ],
+      "armature_kgm2": 0.022932,
+      "damping_nms_rad": 0.32,
+      "frictionloss_nm": 0.24,
+      "tau_limit_nm": 26.5
+    },
+    {
+      "joint": "J6",
+      "gear_ratio": 1.0,
+      "pivot_world_mm": [
+        460.0681,
+        218.7712,
+        189.2769
+      ],
+      "pivot_rel_mm": [
+        359.0681,
+        218.7712,
+        0.0029
+      ],
+      "axis_cad": [
+        1e-05,
+        -1.0,
+        -1e-06
+      ],
+      "limit_deg": [
+        -360.0,
+        360.0
+      ],
+      "armature_kgm2": 2.8e-05,
+      "damping_nms_rad": 0.015,
+      "frictionloss_nm": 0.012,
+      "tau_limit_nm": 0.85
+    }
   ]
 }

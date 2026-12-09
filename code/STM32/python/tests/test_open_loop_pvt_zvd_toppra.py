@@ -732,7 +732,9 @@ def test_realtime_headless_controls_ppr_nema23_zvd_toppra_lag_baud(headless_app)
     # Defaults & widget existence
     assert app.motor_ppr_var.get() == "400"
     assert tuple(app.motor_ppr_selector.cget("values")) == ("400", "4000")
-    assert app.use_pvt_var.get() is False
+    assert app.use_pvt_var.get() is True
+    assert app.use_host_q46_var.get() is True
+    assert app.use_adaptive_pvt_var.get() is True
     assert app.use_zvd_var.get() is False
     assert app.use_toppra_var.get() is False
     assert app.brush_lag_var.get() == "0.0"

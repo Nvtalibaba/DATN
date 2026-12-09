@@ -50,7 +50,7 @@ def _expected_rpy_matrix(rpy_deg_row) -> np.ndarray:
 
 @pytest.fixture(scope="module")
 def headless_app():
-    root = tk.Tk()
+    root = realtime.create_root()
     root.withdraw()
     app = realtime.App(root)
     try:

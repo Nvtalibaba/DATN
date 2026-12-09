@@ -860,7 +860,7 @@ def test_section9_firmware_itcm_idle_64bit_rst64_and_no_stuck_step_high():
         ("const uint64_t rst64 = ((uint64_t)rst << 32u) | (uint64_t)rst;" in fn_blk and "dst64[k64] = rst64;" in fn_blk and "__attribute__((aligned(8))) uint32_t local_wave[STEP_DMA_PORTS][PVT_DMA_HALF];" in fn_blk)
         or (
             "mdma_copy_wave_2d_to_sram1(idle_reset_wave, first);" in fn_blk
-            and "idle_reset_wave[p][k] = rst;" in fn_blk
+            and ("idle_reset_wave[p][k] = rst;" in fn_blk or "itcm_fill_u32_64(idle_reset_wave[0], rst0, PVT_DMA_HALF);" in fn_blk)
             and re.search(r"local_wave\[STEP_DMA_PORTS\]\[PVT_DMA_HALF\]\s+ROBOT_SEC_DTCM\s+__attribute__\(\(aligned\(32\)", src) is not None
         )
     )

@@ -22,6 +22,8 @@ SET_BAUD = CMD_SET_BAUD = ROBOT_SET_BAUD = 0x27
 FEED_OVERRIDE = CMD_FEED_OVERRIDE = ROBOT_FEED_OVERRIDE = 0x28
 PVT_BATCH = CMD_PVT_BATCH = ROBOT_PVT_BATCH = 0x29
 PVT_Q46 = CMD_PVT_Q46 = ROBOT_PVT_Q46 = 0x2A
+STREAM_SEQ = CMD_STREAM_SEQ = ROBOT_STREAM_SEQ = STREAM_SEQ_LOCK = CMD_STREAM_SEQ_LOCK = ROBOT_STREAM_SEQ_LOCK = 0x2B
+NACK_QUEUE_FULL, NACK_UNKNOWN_COMMAND, NACK_OUT_OF_ORDER = 4, 6, 10
 PVT_BATCH_RECORD_SIZE, PVT_BATCH_MAX_SEGS, PVT_Q46_PAYLOAD_SIZE = 40, 3, 124
 PVT_VEL_SCALE, PVT_SLOT_US = 0.16, 2.5
 SUPPORTED_BAUDS = (460800, 921600, 2000000)
@@ -54,6 +56,14 @@ def feed_override_payload(permille: int) -> bytes:
     return _CRC_STRUCT.pack(50 if v < 50 else (1500 if v > 1500 else v))
 def pack_feed_override(permille: int, seq: int = 0) -> bytes:
     return frame(FEED_OVERRIDE, int(seq) & 0xFF, feed_override_payload(permille))
+def stream_seq_payload(enable: int = 1, start_seq: int = 0) -> bytes:
+    return bytes((1 if enable else 0, int(start_seq) & 0xFF))
+def pack_stream_seq(enable: int = 1, start_seq: int = 0, seq: int = 0) -> bytes:
+    return frame(STREAM_SEQ, int(seq) & 0xFF, stream_seq_payload(enable, start_seq))
+def stream_seq_lock_payload(start_seq: int = 0, enable: int = 1) -> bytes:
+    return bytes((int(start_seq) & 0xFF,)) if enable else b"\x00\x00"
+def pack_stream_seq_lock(start_seq: int = 0, seq: int = 0, *, enable: int = 1) -> bytes:
+    return frame(STREAM_SEQ_LOCK, int(seq) & 0xFF, stream_seq_lock_payload(start_seq, enable))
 _EXT_SRC = '''
 class Decoder:
     def __init__(self, max_buffer_bytes=262144, initial_capacity=0, compaction_threshold=4096):
@@ -90,7 +100,7 @@ class Decoder:
                     if n - off < 8: break
                 kind = data[off + 2]
                 sz = data[off + 4] | (data[off + 5] << 8)
-                v_lens = _VALID_FRAME_LENS[kind] if kind < 20 else ((52,) if kind == 0x26 else ((4,) if kind == 0x27 else ((2,) if kind == 0x28 else ((40, 80, 120) if kind == 0x29 else ((124,) if kind == 0x2A else None)))))
+                v_lens = _VALID_FRAME_LENS[kind] if kind < 20 else ((52,) if kind == 0x26 else ((4,) if kind == 0x27 else ((2,) if kind == 0x28 else ((40, 80, 120) if kind == 0x29 else ((124,) if kind == 0x2A else ((0, 1, 2) if kind == 0x2B else None))))))
                 if sz > 128 or v_lens is None or sz not in v_lens:
                     self.bad_length += 1; self.resync_count += 1; nxt = dfind(SOF, off + 1)
                     if nxt >= 0: self.bad, off = self.bad + nxt - off, nxt
@@ -196,10 +206,22 @@ def pack_move_frames_batch(segs, dt_us=None, *, start_seq=0, compact_16b=False, 
             cs = (int(s) & 0xFF) if s is not None else cs; buf[i, 3], cs = cs, (cs + 1) & 0xFF
     else: buf[:, 3] = ((np.arange(m, dtype=np.uint32) + (int(start_seq) & 0xFF)) & 0xFF).astype(np.uint8)
     buf[:, 4], buf[:, 5], buf[:, 6 : 6 + plen] = plen & 0xFF, (plen >> 8) & 0xFF, pu8
-    mv, bl = memoryview(buf).cast("B"), 4 + plen
-    for i in range(m):
-        b = i * fl; c = _ch(mv[b + 2 : b + 2 + bl], 0xFFFF); mv[b + 6 + plen], mv[b + 7 + plen] = c & 0xFF, (c >> 8) & 0xFF
-    mv.release(); raw = buf.tobytes()
+    if m >= 8 and out_buffer is None:
+        lut16_sw, _ = _get_q46_vec_tables(np)
+        nw = fl >> 1
+        u16 = buf.view("<u2").reshape(m, nw)
+        crc_sw = np.full(m, 0xFFFF, dtype=np.uint16)
+        xor = np.bitwise_xor
+        for col in range(1, nw - 1):
+            xor(crc_sw, u16[:, col], out=crc_sw)
+            crc_sw = lut16_sw[crc_sw]
+        u16[:, nw - 1] = (crc_sw >> 8) | (crc_sw << 8)
+    else:
+        mv, bl = memoryview(buf).cast("B"), 4 + plen
+        for i in range(m):
+            b = i * fl; c = _ch(mv[b + 2 : b + 2 + bl], 0xFFFF); mv[b + 6 + plen], mv[b + 7 + plen] = c & 0xFF, (c >> 8) & 0xFF
+        mv.release()
+    raw = buf.tobytes()
     return raw if as_bytes else [raw[i * fl : (i + 1) * fl] for i in range(m)]
 def parse_app_version(p):
     if len(p) != 2 or not (v := _st("<H").unpack_from(p, 0)[0]): raise ValueError("ver")
@@ -320,9 +342,20 @@ def pack_pvt_frames_batch(pvt_segs, *, start_seq=0, cmd_id=0x26, as_bytes=False,
         for i, s in enumerate(sq): cs = (int(s) & 0xFF) if s is not None else cs; buf[i, 3], cs = cs, (cs + 1) & 0xFF
     else: buf[:, 3] = ((np.arange(m, dtype=np.uint32) + (int(start_seq) & 0xFF)) & 0xFF).astype(np.uint8)
     buf[:, 4], buf[:, 5], buf[:, 6:58] = 52, 0, pu8
-    mv = memoryview(buf).cast("B")
-    for i in range(m): b = i * fl; c = _ch(mv[b + 2 : b + 58], 0xFFFF); mv[b + 58], mv[b + 59] = c & 0xFF, (c >> 8) & 0xFF
-    mv.release(); raw = buf.tobytes()
+    if m >= 8 and out_buffer is None:
+        lut16_sw, _ = _get_q46_vec_tables(np)
+        u16 = buf.view("<u2").reshape(m, 30)
+        crc_sw = np.full(m, 0xFFFF, dtype=np.uint16)
+        xor = np.bitwise_xor
+        for col in range(1, 29):
+            xor(crc_sw, u16[:, col], out=crc_sw)
+            crc_sw = lut16_sw[crc_sw]
+        u16[:, 29] = (crc_sw >> 8) | (crc_sw << 8)
+    else:
+        mv = memoryview(buf).cast("B")
+        for i in range(m): b = i * fl; c = _ch(mv[b + 2 : b + 58], 0xFFFF); mv[b + 58], mv[b + 59] = c & 0xFF, (c >> 8) & 0xFF
+        mv.release()
+    raw = buf.tobytes()
     return raw if as_bytes else [raw[i * fl : (i + 1) * fl] for i in range(m)]
 def pvt_batch_payload(segs, *, out=None):
     if segs is None: raise ValueError("pvt_batch empty")
@@ -828,7 +861,7 @@ def __getattr__(k):
     if k in _FMTS:
         s = _st(_FMTS[k]); globals()[k] = s; return s
     if k in ("NACK_REASON_CODES", "NACK_REASON_MESSAGES"):
-        if _NC is None: _NC = dict(enumerate("INVALID_FRAME_OR_PARAM STATE_NOT_PERMITTED_OR_PB14_LOCKED INVALID_INTERVAL_US QUEUE_FULL STEP_RATE_EXCEEDED UNKNOWN_COMMAND ACCEL_LIMIT_EXCEEDED DMA_ENGINE_FAULT UNCOMMISSIONED".split(), 1))
+        if _NC is None: _NC = dict(enumerate("INVALID_FRAME_OR_PARAM STATE_NOT_PERMITTED_OR_PB14_LOCKED INVALID_INTERVAL_US QUEUE_FULL STEP_RATE_EXCEEDED UNKNOWN_COMMAND ACCEL_LIMIT_EXCEEDED DMA_ENGINE_FAULT UNCOMMISSIONED OUT_OF_ORDER".split(), 1))
         globals()[k] = _NC; return _NC
     if k == "_DIAG_KEYS":
         if _DK is None: _DK = tuple("uart_rx_total uart_rx_framing uart_rx_noise uart_rx_overrun decoder_bad last_rx_ms usart1_brr usart1_cr1 usart1_cr3 gpioa_afr1 rx_ring_tail_16 dma_route_result dma_engine_result pfr1_magic uptime_ms supervisor_irqs supervisor_cycles supervisor_max_cycles fill_max_cycles system_core_clock supervisor_hz pfr2_magic run_id run_first_accept_ms run_last_drain_ms run_accepted run_drains".split()); globals()[k] = _DK

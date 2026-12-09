@@ -4688,6 +4688,32 @@ def coalesce_collinear_pvt_segments(
  rl_l = rate_lim.tolist()
  stair_allow = vel_tol >= 12.0 - 1e-09
 
+ cdt_all = np.empty(m + 1, dtype=np.int64)
+ cdt_all[0] = 0
+ np.cumsum(dt_arr, out=cdt_all[1:])
+ cdp_all = np.zeros((m + 1, 6), dtype=np.int64)
+ np.cumsum(dp_arr, axis=0, out=cdp_all[1:])
+ neg_all = np.zeros((m + 1, 6), dtype=np.int64)
+ pos_all = np.zeros((m + 1, 6), dtype=np.int64)
+ nzv_all = np.zeros((m + 1, 6), dtype=np.int64)
+ np.cumsum((dp_arr < 0) | (v0_raw < 0) | (v1_raw < 0), axis=0, out=neg_all[1:])
+ np.cumsum((dp_arr > 0) | (v0_raw > 0) | (v1_raw > 0), axis=0, out=pos_all[1:])
+ np.cumsum((dp_arr != 0) | (v0_raw != 0) | (v1_raw != 0), axis=0, out=nzv_all[1:])
+
+ brk_all_l = break_after_arr.tolist() + [True]
+ dw_all_l = is_dwell.tolist()
+ dt_all_l = dt_arr.tolist()
+ dp_all_l = dp_arr.tolist()
+ cdt_all_l = cdt_all.tolist()
+ cdp_all_l = cdp_all.tolist()
+ neg_all_l = neg_all.tolist()
+ pos_all_l = pos_all.tolist()
+ nzv_all_l = nzv_all.tolist()
+ v0c_all_l = v0_chk.tolist()
+ v1c_all_l = v1_chk.tolist()
+ v0r_all_l = v0_raw.tolist()
+ v1r_all_l = v1_raw.tolist()
+
  spans = []
  prev_idx = 0
  for s_r, e_r in zip(dp_runs_s.tolist(), dp_runs_e.tolist()):
@@ -4695,53 +4721,23 @@ def coalesce_collinear_pvt_segments(
    spans.append((prev_idx, prev_idx))
    prev_idx += 1
   sub_m = e_r - s_r + 1
-  sl_slice = slice(s_r, e_r + 1)
-  dt_sub = dt_arr[sl_slice]
-  dp_sub = dp_arr[sl_slice]
-  v0r_sub = v0_raw[sl_slice]
-  v1r_sub = v1_raw[sl_slice]
-  v0c_sub = v0_chk[sl_slice]
-  v1c_sub = v1_chk[sl_slice]
-  cdt_s = np.empty(sub_m + 1, dtype=np.int64)
-  cdt_s[0] = 0
-  np.cumsum(dt_sub, out=cdt_s[1:])
-  cdp_s = np.zeros((sub_m + 1, 6), dtype=np.int64)
-  np.cumsum(dp_sub, axis=0, out=cdp_s[1:])
-  neg_s = np.zeros((sub_m + 1, 6), dtype=np.int64)
-  pos_s = np.zeros((sub_m + 1, 6), dtype=np.int64)
-  nzv_s = np.zeros((sub_m + 1, 6), dtype=np.int64)
-  np.cumsum((dp_sub < 0) | (v0r_sub < 0) | (v1r_sub < 0), axis=0, out=neg_s[1:])
-  np.cumsum((dp_sub > 0) | (v0r_sub > 0) | (v1r_sub > 0), axis=0, out=pos_s[1:])
-  np.cumsum((dp_sub != 0) | (v0r_sub != 0) | (v1r_sub != 0), axis=0, out=nzv_s[1:])
-  brk_s = break_after_arr[s_r:e_r].tolist() + [True]
-  dw_s = is_dwell[sl_slice].tolist()
-  dt_l = dt_sub.tolist()
-  dp_l = dp_sub.tolist()
-  cdt_l = cdt_s.tolist()
-  cdp_l = cdp_s.tolist()
-  neg_l = neg_s.tolist()
-  pos_l = pos_s.tolist()
-  nzv_l = nzv_s.tolist()
-  v0c_l = v0c_sub.tolist()
-  v1c_l = v1c_sub.tolist()
-  v0r_l = v0r_sub.tolist()
-  v1r_l = v1r_sub.tolist()
 
   dp_cost = [0] * (sub_m + 1)
   dp_next = [sub_m] * sub_m
   for start in range(sub_m - 1, -1, -1):
+   g_start = s_r + start
    best_c = 1 + dp_cost[start + 1]
    best_j = start
-   if start + 1 >= sub_m or brk_s[start] or dt_l[start] + dt_l[start + 1] > cap_slots:
+   if start + 1 >= sub_m or brk_all_l[g_start] or dt_all_l[g_start] + dt_all_l[g_start + 1] > cap_slots:
     dp_cost[start] = best_c
     dp_next[start] = best_j
     continue
-   if dw_s[start]:
+   if dw_all_l[g_start]:
     end_dw = start
-    dt_sum = dt_l[start]
+    dt_sum = dt_all_l[g_start]
     cands_dw = []
-    while end_dw + 1 < sub_m and not brk_s[end_dw]:
-     nxt_dt = dt_sum + dt_l[end_dw + 1]
+    while end_dw + 1 < sub_m and not brk_all_l[s_r + end_dw]:
+     nxt_dt = dt_sum + dt_all_l[s_r + end_dw + 1]
      if nxt_dt > cap_slots:
       break
      dt_sum = nxt_dt
@@ -4755,36 +4751,40 @@ def coalesce_collinear_pvt_segments(
     dp_cost[start] = best_c
     dp_next[start] = best_j
     continue
-   cdt0 = cdt_l[start]
-   cdp0 = cdp_l[start]
-   neg0 = neg_l[start]
-   pos0 = pos_l[start]
-   nzv0 = nzv_l[start]
-   v0c_s = v0c_l[start]
-   v0r_s = v0r_l[start]
+   cdt0 = cdt_all_l[g_start]
+   cdp0 = cdp_all_l[g_start]
+   neg0 = neg_all_l[g_start]
+   pos0 = pos_all_l[g_start]
+   nzv0 = nzv_all_l[g_start]
+   v0c_s = v0c_all_l[g_start]
+   v0r_s = v0r_all_l[g_start]
    soft_misses = 0
    max_end = min(sub_m, start + 24)
    cands_ok = []
+   dt_min_slots = dt_all_l[g_start]
    for cand_end in range(start + 1, max_end):
-    if brk_s[cand_end - 1]:
+    g_cand = s_r + cand_end
+    if brk_all_l[g_cand - 1]:
      break
-    ce1 = cand_end + 1
-    dt_sum = cdt_l[ce1] - cdt0
+    g_ce1 = g_cand + 1
+    dt_sum = cdt_all_l[g_ce1] - cdt0
     if dt_sum > cap_slots:
      break
+    dt_cand_slots = dt_all_l[g_cand]
+    if dt_cand_slots < dt_min_slots:
+     dt_min_slots = dt_cand_slots
     H = dt_sum * slot_s
     inv_H = 1.0 / H
     inv_S = 1.0 / dt_sum
-    cdp1 = cdp_l[ce1]
-    neg1 = neg_l[ce1]
-    pos1 = pos_l[ce1]
-    nzv1 = nzv_l[ce1]
-    v1c_e = v1c_l[cand_end]
-    v1r_e = v1r_l[cand_end]
+    cdp1 = cdp_all_l[g_ce1]
+    neg1 = neg_all_l[g_ce1]
+    pos1 = pos_all_l[g_ce1]
+    nzv1 = nzv_all_l[g_ce1]
+    v1c_e = v1c_all_l[g_cand]
+    v1r_e = v1r_all_l[g_cand]
     hard_fail = False
     soft_fail = False
-    h_min = min(dt_l[start:ce1]) * slot_s
-    vt_stair = max(vel_tol, 0.5 / h_min) if stair_allow else vel_tol
+    vt_stair = max(vel_tol, 0.5 / (dt_min_slots * slot_s)) if stair_allow else vel_tol
     for a in range(6):
      Pa = cdp1[a] - cdp0[a]
      if Pa > 32767 or Pa < -32768:
@@ -4821,16 +4821,24 @@ def coalesce_collinear_pvt_segments(
        if abs(v_ext) > rla or (Pa > 0 and v_ext < -1e-06) or (Pa < 0 and v_ext > 1e-06):
         hard_fail = True
         break
-     evt = vt_stair if (stair_allow and all(abs(dp_l[idx][a] - va * (dt_l[idx] * slot_s)) <= 1.0 + 1e-06 for idx in range(start, ce1))) else vel_tol
+     evt = vel_tol
+     if stair_allow:
+      stair_ok = True
+      for idx in range(g_start, g_ce1):
+       if abs(dp_all_l[idx][a] - va * (dt_all_l[idx] * slot_s)) > 1.0 + 1e-06:
+        stair_ok = False
+        break
+      if stair_ok:
+       evt = vt_stair
      p0a = cdp0[a]
-     for k_i in range(start + 1, ce1):
-      u = (cdt_l[k_i] - cdt0) * inv_S
+     for k_i in range(g_start + 1, g_ce1):
+      u = (cdt_all_l[k_i] - cdt0) * inv_S
       p_hat = H * u * (v0a + u * (c2a + u * c3a))
-      if abs(p_hat - (cdp_l[k_i][a] - p0a)) >= pos_tol:
+      if abs(p_hat - (cdp_all_l[k_i][a] - p0a)) >= pos_tol:
        soft_fail = True
        break
       v_hat = v0a + u * (2.0 * c2a + 3.0 * c3a * u)
-      if abs(v_hat - v1c_l[k_i - 1][a]) >= evt or abs(v_hat - v0c_l[k_i][a]) >= evt:
+      if abs(v_hat - v1c_all_l[k_i - 1][a]) >= evt or abs(v_hat - v0c_all_l[k_i][a]) >= evt:
        soft_fail = True
        break
      if soft_fail:
@@ -4861,11 +4869,6 @@ def coalesce_collinear_pvt_segments(
   spans.append((prev_idx, prev_idx))
   prev_idx += 1
 
- cdt_all = np.empty(m + 1, dtype=np.int64)
- cdt_all[0] = 0
- np.cumsum(dt_arr, out=cdt_all[1:])
- cdp_all = np.zeros((m + 1, 6), dtype=np.int64)
- np.cumsum(dp_arr, axis=0, out=cdp_all[1:])
  sp_arr = np.asarray(spans, dtype=np.int64)
  st_a = sp_arr[:, 0]
  en_a = sp_arr[:, 1]

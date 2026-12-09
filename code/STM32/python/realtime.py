@@ -123,11 +123,13 @@ QUEUE_CAP = 64
 SUPPORTED_BAUDS = (460800, 921600, 2000000)
 NACK_QUEUE_FULL = 4
 NACK_UNKNOWN_COMMAND = 6
+NACK_OUT_OF_ORDER = 10
 PVT = 0x26
 SET_BAUD = ROBOT_SET_BAUD = 0x27
 FEED_OVERRIDE = CMD_FEED_OVERRIDE = ROBOT_FEED_OVERRIDE = 0x28
 PVT_BATCH = CMD_PVT_BATCH = ROBOT_PVT_BATCH = 0x29
 PVT_Q46 = CMD_PVT_Q46 = ROBOT_PVT_Q46 = 0x2A
+STREAM_SEQ = CMD_STREAM_SEQ = ROBOT_STREAM_SEQ = STREAM_SEQ_LOCK = CMD_STREAM_SEQ_LOCK = ROBOT_STREAM_SEQ_LOCK = 0x2B
 _PVT_STREAM_KINDS = (PVT, PVT_BATCH, PVT_Q46)
 SAFE_MOTOR_RPS_45V = (9.0, 8.5, 9.5, 10.0, 10.0, 6.0)
 SAFE_MOTOR_ACCEL_RPS2_45V = (25.0, 20.0, 22.0, 30.0, 30.0, 25.0)
@@ -1255,6 +1257,13 @@ class Link:
         self.rx_bytes = 0
         self.bad_frames = 0
         self.last_status_received = 0.0
+        self._ping_inflight_seq = None
+        self._ping_sent_at = 0.0
+        self._ping_sent_times = {}
+        self.two_way_verified = False
+        self.last_ping_ack = 0.0
+        self.last_two_way_ack = 0.0
+        self.last_ping_rtt_ms = None
         self.last_diagnostic = None
         self.diagnostic_frames = 0
         self.capture = None
@@ -1265,6 +1274,22 @@ class Link:
         self.stream_cmd_kind = MOVE
         self._supports_pvt_q46 = True
         self.supports_pvt_batch = True
+        self._supports_strict_seq = True
+        self._strict_seq_mode = False
+        self._strict_seq_confirmed = False
+        self._strict_seq_acked_since_lock = False
+        self._strict_seq_rearm_needed = False
+        self._strict_seq_handshake_seq = None
+        self._strict_seq_handshake_target = 0
+        self._strict_seq_handshake_sent_at = 0.0
+        self._strict_seq_handshake_retries = 0
+        self.stream_tx_seq = 0
+        self._ctrl_seq_cursor = 0
+        self._next_stream_seq_at_seg = {}
+        self._seg_acked_bitmap = None
+        self._contiguous_acked_seg_idx = -1
+        self._ooo_recovery_single_step = False
+        self.stream_ooo_retries = 0
         self.stream_nack_unknown_pvt = False
         self.stream_nack_unknown_pvt_batch = False
         self.stream_nack_unknown_pvt_q46 = False
@@ -1664,11 +1689,75 @@ class Link:
         if matched:
             self.last_stream_progress_at = float(stamp)
             if is_ack:
-                self.stream_acked_segments = int(d.get("stream_acked_segments", 0) or 0) + k_acked
-                if seg_idx_acked is not None:
-                    end_ack_i = int(seg_idx_acked) + max(1, int(k_acked)) - 1
+                bmap = d.get("_seg_acked_bitmap")
+                if seg_idx_acked is not None and isinstance(bmap, bytearray) and len(bmap) > 0:
+                    n_bm = len(bmap)
+                    s_i0 = max(0, int(seg_idx_acked))
+                    s_i1 = min(n_bm, s_i0 + max(1, int(k_acked)))
+                    newly_acked = 0
+                    for j_bm in range(s_i0, s_i1):
+                        if bmap[j_bm] == 0:
+                            bmap[j_bm] = 1
+                            newly_acked += 1
+                    end_ack_i = s_i1 - 1
                     if end_ack_i > int(d.get("_highest_acked_seg_idx", -1)):
                         self._highest_acked_seg_idx = end_ack_i
+                    # Under confirmed strict FIFO sequence lock (0x2B), ACK(seg_m) proves STM32 already accepted all pending seg_k < seg_m (only return ACK was lost on RX)
+                    if bool(d.get("_strict_seq_confirmed", False)) and seq_map:
+                        cum_k = 0
+                        cum_dt = 0
+                        for s_prev, idx_prev in list(seq_map.items()):
+                            if int(idx_prev) < s_i0:
+                                k_pr = int(seg_slots[s_prev]) if (isinstance(seg_slots, list) and seg_slots[s_prev] > 0) else int((cnt_map or {}).get(s_prev, 1) or 1)
+                                dt_pr = int(dt_slots[s_prev]) if (isinstance(dt_slots, list) and dt_slots[s_prev] > 0) else 0
+                                if slots[s_prev] > 0.0:
+                                    slots[s_prev] = 0.0
+                                    self._pending_count = max(0, int(self._pending_count) - 1)
+                                    self._pending_seg_count = max(0, int(d.get("_pending_seg_count", 0) or 0) - k_pr)
+                                    self._pending_dt_slots_total = max(0, int(d.get("_pending_dt_slots_total", 0) or 0) - dt_pr)
+                                if isinstance(seg_slots, list):
+                                    seg_slots[s_prev] = 0
+                                if isinstance(dt_slots, list):
+                                    dt_slots[s_prev] = 0
+                                if isinstance(cmd_slots, list):
+                                    cmd_slots[s_prev] = 0
+                                seq_map.pop(s_prev, None)
+                                if cnt_map is not None:
+                                    cnt_map.pop(s_prev, None)
+                                sp.pop(s_prev, None)
+                                p_i0 = max(0, int(idx_prev))
+                                p_i1 = min(n_bm, p_i0 + max(1, k_pr))
+                                for j_pr in range(p_i0, p_i1):
+                                    if bmap[j_pr] == 0:
+                                        bmap[j_pr] = 1
+                                        newly_acked += 1
+                                cum_k += k_pr
+                                cum_dt += dt_pr
+                        if cum_k > 0 and (pkt_kind in _PVT_STREAM_KINDS or int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS):
+                            self._est_mcu_pvt_queued = float(d.get("_est_mcu_pvt_queued", 0.0) or 0.0) + float(cum_k)
+                            if cum_dt > 0:
+                                self._est_mcu_pvt_slots = float(d.get("_est_mcu_pvt_slots", 0.0) or 0.0) + float(cum_dt)
+                    if newly_acked > 0:
+                        self.stream_acked_segments = int(d.get("stream_acked_segments", 0) or 0) + newly_acked
+                    c_idx = int(d.get("_contiguous_acked_seg_idx", -1))
+                    while (c_idx + 1) < n_bm and bmap[c_idx + 1]:
+                        c_idx += 1
+                    self._contiguous_acked_seg_idx = c_idx
+                    self._strict_seq_acked_since_lock = True
+                    if d.get("_ooo_recovery_single_step", False) and s_i0 <= c_idx:
+                        self._ooo_recovery_single_step = False
+                else:
+                    self.stream_acked_segments = int(d.get("stream_acked_segments", 0) or 0) + k_acked
+                    if seg_idx_acked is not None:
+                        end_ack_i = int(seg_idx_acked) + max(1, int(k_acked)) - 1
+                        if end_ack_i > int(d.get("_highest_acked_seg_idx", -1)):
+                            self._highest_acked_seg_idx = end_ack_i
+                        if int(seg_idx_acked) == int(d.get("_contiguous_acked_seg_idx", -1)) + 1:
+                            self._contiguous_acked_seg_idx = end_ack_i
+                    else:
+                        self._contiguous_acked_seg_idx = int(d.get("_contiguous_acked_seg_idx", -1)) + max(1, int(k_acked))
+                    if d.get("_ooo_recovery_single_step", False):
+                        self._ooo_recovery_single_step = False
             if pkt_kind in _PVT_STREAM_KINDS or int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
                 if is_ack:
                     self._est_mcu_pvt_queued = float(d.get("_est_mcu_pvt_queued", 0.0) or 0.0) + float(k_acked)
@@ -1753,6 +1842,124 @@ class Link:
         self.seq = (cur + n) & 255
         return cur
 
+    def _alloc_ctrl_seq_far_locked(self):
+        d = self.__dict__
+        base_s = int(d.get("stream_tx_seq", d.get("seq", 0))) & 255
+        slots = d.get("_pending_slots")
+        hs_seq = d.get("_strict_seq_handshake_seq")
+        cur_off = int(d.get("_ctrl_seq_cursor", 0)) & 63
+        chosen = (base_s + 128 + cur_off) & 255
+        for step_k in range(96):
+            off_k = 96 + ((32 + cur_off + step_k) % 96)
+            cand = (base_s + off_k) & 255
+            if hs_seq is not None and cand == (int(hs_seq) & 255):
+                continue
+            if isinstance(slots, list) and len(slots) == 256 and slots[cand] > 0.0:
+                continue
+            chosen = cand
+            self._ctrl_seq_cursor = (cur_off + step_k + 1) & 63
+            return chosen
+        self._ctrl_seq_cursor = (cur_off + 1) & 63
+        return chosen
+
+    def _alloc_motion_seq_locked(self, seg_start_idx, packet_count, seg_counts=None):
+        d = self.__dict__
+        n_pkts = max(1, int(packet_count or 1))
+        if not bool(d.get("_strict_seq_mode", False)):
+            return self._alloc_free_seq_locked(n_pkts)
+        seq_map_st = d.get("_next_stream_seq_at_seg")
+        if not isinstance(seq_map_st, dict):
+            seq_map_st = {0: 0}
+            self._next_stream_seq_at_seg = seq_map_st
+        if seg_start_idx is not None and int(seg_start_idx) in seq_map_st:
+            start_sq = int(seq_map_st[int(seg_start_idx)]) & 255
+        else:
+            start_sq = int(d.get("stream_tx_seq", 0)) & 255
+            if seg_start_idx is not None:
+                seq_map_st[int(seg_start_idx)] = start_sq
+        cur_seg = int(seg_start_idx) if seg_start_idx is not None else None
+        for j in range(n_pkts):
+            sq_j = (start_sq + j) & 255
+            if cur_seg is not None:
+                k_j = int(seg_counts[j]) if (seg_counts is not None and j < len(seg_counts)) else 1
+                seq_map_st[cur_seg] = sq_j
+                cur_seg += max(1, k_j)
+                seq_map_st[cur_seg] = (sq_j + 1) & 255
+        nxt_tx = (start_sq + n_pkts) & 255
+        self.stream_tx_seq = nxt_tx
+        self.seq = nxt_tx
+        return start_sq
+
+    def _send_stream_seq_lock_locked(self, target_seq, now):
+        global _FRAME_POOL_IDX
+        with self.lock:
+            d = self.__dict__
+            port = d.get("port")
+            if not port or not port.is_open:
+                raise ConnectionError("STM32 disconnected")
+            hs_seq = self._alloc_ctrl_seq_far_locked()
+            tgt_u8 = int(target_seq) & 255
+            pl_b = bytes((tgt_u8,))
+            buf = _FRAME_POOL[_FRAME_POOL_IDX]
+            _FRAME_POOL_IDX = (_FRAME_POOL_IDX + 1) & 7
+            pack_fn = globals().get("pack_frame_into", _UNRESOLVED_SYM)
+            if pack_fn is _UNRESOLVED_SYM:
+                pack_fn = __getattr__("pack_frame_into")
+            tot = pack_fn(buf, 0, STREAM_SEQ_LOCK, hs_seq, pl_b)
+            wire = memoryview(buf)[:tot]
+            prev_hs_seq = d.get("_strict_seq_handshake_seq")
+            self._strict_seq_handshake_seq = hs_seq
+            self._strict_seq_handshake_target = tgt_u8
+            self._strict_seq_handshake_sent_at = float(now)
+            try:
+                if port.write(wire) != tot:
+                    raise ConnectionError("Cổng serial chỉ gửi được một phần gói STREAM_SEQ_LOCK")
+            except Exception:
+                self._strict_seq_handshake_seq = prev_hs_seq
+                raise
+            return hs_seq
+
+    def _rewind_stream_go_back_n_locked(self, target_seg_idx=None, *, single_step=True):
+        d = self.__dict__
+        segs = d.get("stream_segments")
+        total_s = len(segs) if segs is not None else 0
+        contig_next = max(0, int(d.get("_contiguous_acked_seg_idx", -1)) + 1)
+        if total_s > 0:
+            contig_next = min(contig_next, total_s)
+        rw_idx = contig_next if target_seg_idx is None else min(contig_next, max(0, int(target_seg_idx)))
+        bmap = d.get("_seg_acked_bitmap")
+        if not bool(d.get("_strict_seq_confirmed", False)) and isinstance(bmap, bytearray) and rw_idx < len(bmap):
+            removed_acks = 0
+            for j_cl in range(rw_idx, len(bmap)):
+                if bmap[j_cl]:
+                    bmap[j_cl] = 0
+                    removed_acks += 1
+            if removed_acks > 0:
+                self.stream_acked_segments = max(0, int(d.get("stream_acked_segments", 0) or 0) - removed_acks)
+            self._contiguous_acked_seg_idx = rw_idx - 1
+            self._highest_acked_seg_idx = rw_idx - 1
+        abs_ui = d.get("_absorbed_ui_nack_seqs")
+        if abs_ui is None:
+            abs_ui = set()
+            self._absorbed_ui_nack_seqs = abs_ui
+        slots_cur = d.get("_pending_slots")
+        if isinstance(slots_cur, list):
+            for s_i, st_v in enumerate(slots_cur):
+                if st_v > 0.0:
+                    abs_ui.add(s_i & 255)
+        self._clear_pending()
+        self.stream_index = rw_idx
+        if bool(d.get("_strict_seq_mode", False)):
+            seq_map_st = d.get("_next_stream_seq_at_seg")
+            next_sq = int(seq_map_st.get(rw_idx, rw_idx & 255)) & 255 if isinstance(seq_map_st, dict) else (rw_idx & 255)
+            self.stream_tx_seq = next_sq
+            self.seq = next_sq
+            if single_step:
+                self._ooo_recovery_single_step = True
+        if int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
+            self._sync_est_pvt_queued()
+        return rw_idx
+
     def _has_timeout(self, now, timeout=3.0):
         if self._pending_count == 0:
             return False
@@ -1799,11 +2006,19 @@ class Link:
         self.status_dropped = 0
         self._supports_pvt_q46 = True
         self.supports_pvt_batch = True
+        self._supports_strict_seq = True
         self.stream_nack_unknown_pvt_batch = False
         self.stream_nack_unknown_pvt_q46 = False
         self._ignored_legacy_pvt_batch_seqs = set()
         self.last_status_received = 0.0
         self.last_heartbeat = 0.0
+        self._ping_inflight_seq = None
+        self._ping_sent_at = 0.0
+        self._ping_sent_times = {}
+        self.two_way_verified = False
+        self.last_ping_ack = 0.0
+        self.last_two_way_ack = 0.0
+        self.last_ping_rtt_ms = None
         ser_cls = serial.Serial
         if getattr(ser_cls, "__module__", "").startswith("serial"):
             port = ser_cls(
@@ -1868,10 +2083,18 @@ class Link:
         self.status_dropped = 0
         self.last_status_received = 0.0
         self.last_heartbeat = 0.0
+        self._ping_inflight_seq = None
+        self._ping_sent_at = 0.0
+        self._ping_sent_times = {}
+        self.two_way_verified = False
+        self.last_ping_ack = 0.0
+        self.last_two_way_ack = 0.0
+        self.last_ping_rtt_ms = None
         self._last_raw_uptime_u32 = None
         self._unwrapped_uptime_ms = 0
         self._supports_pvt_q46 = True
         self.supports_pvt_batch = True
+        self._supports_strict_seq = True
         self.stream_nack_unknown_pvt_batch = False
         self.stream_nack_unknown_pvt_q46 = False
         self._ignored_legacy_pvt_batch_seqs = set()
@@ -1884,6 +2107,15 @@ class Link:
             self.running = False
             port = d.get("port")
             self.port = None
+            self._ping_inflight_seq = None
+            self._ping_sent_at = 0.0
+            p_times_cl = d.get("_ping_sent_times")
+            if isinstance(p_times_cl, dict):
+                p_times_cl.clear()
+            self.two_way_verified = False
+            self.last_ping_ack = 0.0
+            self.last_two_way_ack = 0.0
+            self.last_ping_rtt_ms = None
         ev_bg = d.get("_bg_pump_event")
         if ev_bg is not None:
             ev_bg.set()
@@ -1928,7 +2160,21 @@ class Link:
             port = d.get("port")
             if not port or not port.is_open:
                 raise ConnectionError("STM32 disconnected")
-            seq = self._alloc_free_seq_locked(1)
+            if d.get("stream_segments") is not None and bool(d.get("_strict_seq_mode", False)):
+                seq = self._alloc_ctrl_seq_far_locked()
+            else:
+                seq = self._alloc_free_seq_locked(1)
+            if kind == PING:
+                t_ping_tx = time.monotonic()
+                self._ping_inflight_seq = seq & 255
+                self._ping_sent_at = t_ping_tx
+                p_times = d.get("_ping_sent_times")
+                if not isinstance(p_times, dict):
+                    p_times = {}
+                    self._ping_sent_times = p_times
+                elif len(p_times) > 64:
+                    p_times.clear()
+                p_times[seq & 255] = t_ping_tx
             buf = _FRAME_POOL[_FRAME_POOL_IDX]
             _FRAME_POOL_IDX = (_FRAME_POOL_IDX + 1) & 7
             if len(payload) <= 128:
@@ -1945,7 +2191,7 @@ class Link:
 
     send_packet = send
 
-    def start_stream(self, segments, prepacked_payloads=None, cmd_kind=MOVE, velocities_prescaled=None, prepacked_batch=None, prepacked_slab=None):
+    def start_stream(self, segments, prepacked_payloads=None, cmd_kind=MOVE, velocities_prescaled=None, prepacked_batch=None, prepacked_slab=None, strict_seq=None):
         try:
             self._start_stream_locked(
                 segments,
@@ -1954,6 +2200,7 @@ class Link:
                 velocities_prescaled=velocities_prescaled,
                 prepacked_batch=prepacked_batch,
                 prepacked_slab=prepacked_slab,
+                strict_seq=strict_seq,
             )
         finally:
             d_ss = self.__dict__
@@ -2448,16 +2695,23 @@ class Link:
             seq_map.pop(s_key, None)
             cnt_map.pop(s_key, None)
             sp.pop(s_key, None)
+        contig_floor = max(0, min(int(d.get("_contiguous_acked_seg_idx", -1)) + 1, len(segs)))
         if cand_indices:
-            resume_idx = max(0, min(cand_indices))
+            resume_idx = min(contig_floor, max(0, min(cand_indices)))
         else:
-            resume_idx = max(0, min(int(d.get("stream_acked_segments", 0) or 0), len(segs)))
+            resume_idx = contig_floor
         self._supports_pvt_q46 = False
         self.stream_nack_unknown_pvt_q46 = True
         self._q46_segments = None
         self._nack_rewind_index = None
         self._nack_resync_target = None
         self._queue_full_backoff_until = 0.0
+        if bool(d.get("_strict_seq_mode", False)):
+            seq_map_st = d.get("_next_stream_seq_at_seg")
+            dg_sq = int(seq_map_st.get(resume_idx, d.get("stream_tx_seq", 0))) & 255 if isinstance(seq_map_st, dict) else (int(d.get("stream_tx_seq", 0)) & 255)
+            self.stream_tx_seq = dg_sq
+            self.seq = dg_sq
+            self._ooo_recovery_single_step = True
         if bool(d.get("supports_pvt_batch", True)):
             self.stream_cmd_kind = PVT_BATCH
             self.stream_index = resume_idx
@@ -2531,14 +2785,21 @@ class Link:
             seq_map.pop(s_key, None)
             cnt_map.pop(s_key, None)
             sp.pop(s_key, None)
+        contig_floor_b = max(0, min(int(d.get("_contiguous_acked_seg_idx", -1)) + 1, len(segs)))
         if cand_indices:
-            resume_idx = max(0, min(cand_indices))
+            resume_idx = min(contig_floor_b, max(0, min(cand_indices)))
         else:
-            resume_idx = max(0, min(int(d.get("stream_acked_segments", 0) or 0), len(segs)))
+            resume_idx = contig_floor_b
         self.supports_pvt_batch = False
         self.stream_nack_unknown_pvt_batch = True
         self.stream_cmd_kind = PVT
         self.stream_index = resume_idx
+        if bool(d.get("_strict_seq_mode", False)):
+            seq_map_st = d.get("_next_stream_seq_at_seg")
+            dg_sq_b = int(seq_map_st.get(resume_idx, d.get("stream_tx_seq", 0))) & 255 if isinstance(seq_map_st, dict) else (int(d.get("stream_tx_seq", 0)) & 255)
+            self.stream_tx_seq = dg_sq_b
+            self.seq = dg_sq_b
+            self._ooo_recovery_single_step = True
         self._pvt_slab_buf = None
         self._pvt_slab_view = None
         self._pvt_slab_spans = None
@@ -2550,7 +2811,7 @@ class Link:
         self._sync_est_pvt_queued()
         return resume_idx
 
-    def _start_stream_locked(self, segments, prepacked_payloads=None, cmd_kind=MOVE, velocities_prescaled=None, prepacked_batch=None, prepacked_slab=None):
+    def _start_stream_locked(self, segments, prepacked_payloads=None, cmd_kind=MOVE, velocities_prescaled=None, prepacked_batch=None, prepacked_slab=None, strict_seq=None):
         with self.stream_guard:
             d = self.__dict__
             if d.get("stream_segments") is not None:
@@ -2582,9 +2843,42 @@ class Link:
             self.stream_index = 0
             self.stream_acked_segments = 0
             self._highest_acked_seg_idx = -1
+            self._contiguous_acked_seg_idx = -1
+            self._seg_acked_bitmap = bytearray(len(segs_tup))
             self._clear_pending()
             self._ignored_legacy_pvt_batch_seqs = set()
             self._absorbed_ui_nack_seqs = set()
+            port_cur = d.get("port")
+            is_real_serial = bool(port_cur is not None and getattr(type(port_cur), "__module__", "").startswith("serial"))
+            want_strict = is_real_serial if strict_seq is None else bool(strict_seq)
+            use_strict = bool(
+                want_strict
+                and d.get("_supports_strict_seq", True)
+                and port_cur is not None
+                and getattr(port_cur, "is_open", False)
+                and len(segs_tup) > 0
+            )
+            self._strict_seq_mode = use_strict
+            self._strict_seq_confirmed = False
+            self._strict_seq_acked_since_lock = False
+            self._strict_seq_rearm_needed = use_strict
+            self._strict_seq_handshake_seq = None
+            self._strict_seq_handshake_target = 0
+            self._strict_seq_handshake_sent_at = 0.0
+            self._strict_seq_handshake_retries = 0
+            self._ooo_recovery_single_step = use_strict
+            self.stream_ooo_retries = 0
+            if use_strict:
+                self.stream_tx_seq = 0
+                self.seq = 0
+                self._next_stream_seq_at_seg = {0: 0}
+                try:
+                    self._send_stream_seq_lock_locked(0, time.monotonic())
+                    self._strict_seq_rearm_needed = False
+                except Exception:
+                    self._strict_seq_rearm_needed = True
+            else:
+                self._next_stream_seq_at_seg = {}
             self.stream_queued = 0
             self._est_mcu_pvt_queued = 0.0
             self._est_mcu_pvt_slots = 0.0
@@ -2736,7 +3030,8 @@ class Link:
                 if not port or not port.is_open:
                     raise ConnectionError("STM32 disconnected")
                 prev_seq = int(d.get("seq", 0)) & 255
-                seq = self._alloc_free_seq_locked(1)
+                prev_tx_seq = int(d.get("stream_tx_seq", 0)) & 255
+                seq = self._alloc_motion_seq_locked(seg_idx, 1, (seg_count,))
                 buf = _FRAME_POOL[_FRAME_POOL_IDX]
                 _FRAME_POOL_IDX = (_FRAME_POOL_IDX + 1) & 7
                 if len(payload) <= 128:
@@ -2756,6 +3051,7 @@ class Link:
                         raise ConnectionError("Cổng serial chỉ gửi được một phần gói lệnh")
                 except Exception:
                     self.seq = prev_seq
+                    self.stream_tx_seq = prev_tx_seq
                     self._untrack_pending_rollback((seq,))
                     raise
                 return seq
@@ -2775,7 +3071,9 @@ class Link:
                 if slab_buf is None or slab_view is None or not spans:
                     raise RuntimeError("Missing PVT slab buffer")
                 prev_seq = int(d.get("seq", 0)) & 255
-                start_seq = self._alloc_free_seq_locked(span_count)
+                prev_tx_seq = int(d.get("stream_tx_seq", 0)) & 255
+                span_k_list = [int(spans[span_start_idx + j][2]) for j in range(span_count)]
+                start_seq = self._alloc_motion_seq_locked(seg_start_idx, span_count, span_k_list)
                 tracked = []
                 cur_seg = int(seg_start_idx)
                 total_segs_sent = 0
@@ -2806,6 +3104,7 @@ class Link:
                         raise ConnectionError("Cổng serial chỉ gửi được một phần lát cắt slab PVT_BATCH")
                 except Exception:
                     self.seq = prev_seq
+                    self.stream_tx_seq = prev_tx_seq
                     self._untrack_pending_rollback(tuple(t[0] for t in tracked))
                     raise
                 self.zero_copy_slab_writes = int(d.get("zero_copy_slab_writes", 0) or 0) + 1
@@ -2823,7 +3122,10 @@ class Link:
                 if not port or not port.is_open:
                     raise ConnectionError("STM32 disconnected")
                 prev_seq = int(d.get("seq", 0)) & 255
-                start_seq = self._alloc_free_seq_locked(n)
+                prev_tx_seq = int(d.get("stream_tx_seq", 0)) & 255
+                seg_start_0 = packet_specs[0][2] if packet_specs else None
+                seg_k_list = [int(sp_i[3]) for sp_i in packet_specs]
+                start_seq = self._alloc_motion_seq_locked(seg_start_0, n, seg_k_list)
                 total_len = 0
                 for _, pl_b, _, _ in packet_specs:
                     total_len += 8 + len(pl_b)
@@ -2856,6 +3158,7 @@ class Link:
                         raise ConnectionError("Cổng serial chỉ gửi được một phần burst PVT_BATCH")
                 except Exception:
                     self.seq = prev_seq
+                    self.stream_tx_seq = prev_tx_seq
                     self._untrack_pending_rollback(tuple(t[0] for t in tracked_seqs))
                     raise
                 return n, total_segs_sent
@@ -2871,7 +3174,8 @@ class Link:
                 if not port or not port.is_open:
                     raise ConnectionError("STM32 disconnected")
                 prev_seq = int(d.get("seq", 0)) & 255
-                start_seq = self._alloc_free_seq_locked(n)
+                prev_tx_seq = int(d.get("stream_tx_seq", 0)) & 255
+                start_seq = self._alloc_motion_seq_locked(start_seg_idx, n)
                 eff_cmd = int(d.get("stream_cmd_kind", MOVE) if cmd_kind is None else cmd_kind)
                 default_stride = 52 if eff_cmd == PVT else 28
                 stride = int(d.get("_stream_payload_stride", default_stride)) if payloads_view is not None else (len(payloads_list[0]) if payloads_list else default_stride)
@@ -2908,6 +3212,7 @@ class Link:
                         raise ConnectionError("Cổng serial chỉ gửi được một phần burst")
                 except Exception:
                     self.seq = prev_seq
+                    self.stream_tx_seq = prev_tx_seq
                     self._untrack_pending_rollback(tracked_seqs)
                     raise
                 return n
@@ -3140,6 +3445,13 @@ class Link:
             self._host_pause_latched = False
             self.last_stream_progress_at = 0.0
             self._highest_acked_seg_idx = -1
+            self._contiguous_acked_seg_idx = -1
+            self._seg_acked_bitmap = None
+            self._strict_seq_mode = False
+            self._strict_seq_confirmed = False
+            self._strict_seq_rearm_needed = False
+            self._strict_seq_handshake_seq = None
+            self._ooo_recovery_single_step = False
             self._clear_pending()
 
     def _service_stream(self, now):
@@ -3161,6 +3473,42 @@ class Link:
             idx = d.get("stream_index", 0)
             pending_cnt = d.get("_pending_count", 0)
             pending_segs = int(d.get("_pending_seg_count", pending_cnt) or 0)
+            if bool(d.get("_strict_seq_mode", False)):
+                hs_pend = d.get("_strict_seq_handshake_seq")
+                if hs_pend is not None:
+                    if not d.get("stream_paused", False) and not d.get("stream_pausing", False) and not d.get("_host_pause_latched", False):
+                        hs_sent = float(d.get("_strict_seq_handshake_sent_at", 0.0) or 0.0)
+                        if now < hs_sent:
+                            hs_sent = float(now)
+                            self._strict_seq_handshake_sent_at = hs_sent
+                        if hs_sent > 0.0 and (now - hs_sent) >= 0.025:
+                            retries_hs = int(d.get("_strict_seq_handshake_retries", 0) or 0) + 1
+                            self._strict_seq_handshake_retries = retries_hs
+                            if retries_hs <= 4:
+                                try:
+                                    self._send_stream_seq_lock_locked(int(d.get("_strict_seq_handshake_target", 0)) & 255, now)
+                                except Exception:
+                                    pass
+                            else:
+                                self._strict_seq_handshake_seq = None
+                                self._strict_seq_mode = False
+                                self._strict_seq_confirmed = False
+                                self._strict_seq_rearm_needed = False
+                                self._ooo_recovery_single_step = False
+                    if d.get("_strict_seq_handshake_seq") is not None:
+                        return
+                elif bool(d.get("_strict_seq_rearm_needed", False)) and pending_cnt == 0 and idx < total_segs and not d.get("stream_paused", False) and not d.get("stream_pausing", False) and not d.get("_host_pause_latched", False):
+                    seq_map_st = d.get("_next_stream_seq_at_seg")
+                    tgt_sq = int(seq_map_st.get(idx, d.get("stream_tx_seq", 0))) & 255 if isinstance(seq_map_st, dict) else (int(d.get("stream_tx_seq", 0)) & 255)
+                    self.stream_tx_seq = tgt_sq
+                    self.seq = tgt_sq
+                    self._ooo_recovery_single_step = True
+                    try:
+                        self._send_stream_seq_lock_locked(tgt_sq, now)
+                        self._strict_seq_rearm_needed = False
+                        return
+                    except Exception:
+                        pass
             nack_rewind = d.get("_nack_rewind_index")
             if nack_rewind is None:
                 nack_rewind = d.get("_nack_resync_target")
@@ -3169,31 +3517,25 @@ class Link:
                 if pending_cnt > 0:
                     wait_until = float(d.get("_nack_rewind_wait_until", 0.0) or 0.0)
                     if wait_until > 0.0 and now >= wait_until:
-                        seq_map_rw = d.get("stream_seq_to_idx")
-                        safe_floor_rw = int(d.get("_highest_acked_seg_idx", -1)) + 1
-                        if isinstance(seq_map_rw, dict) and seq_map_rw:
-                            min_pend_rw = min(seq_map_rw.values())
-                            if min_pend_rw < nack_rewind:
-                                nack_rewind = max(safe_floor_rw, int(min_pend_rw))
-                        self._drop_pending_from_seg_idx(nack_rewind)
-                        if int(d.get("_pending_count", 0) or 0) > 0:
-                            abs_ui_rw = d.get("_absorbed_ui_nack_seqs")
-                            if abs_ui_rw is None:
-                                abs_ui_rw = set()
-                                self._absorbed_ui_nack_seqs = abs_ui_rw
-                            slots_rw = d.get("_pending_slots")
-                            if isinstance(slots_rw, list):
-                                for s_i, st_v in enumerate(slots_rw):
-                                    if st_v > 0.0:
-                                        abs_ui_rw.add(s_i & 255)
-                            self._clear_pending()
+                        nack_rewind = self._rewind_stream_go_back_n_locked(
+                            target_seg_idx=nack_rewind,
+                            single_step=bool(d.get("_strict_seq_mode", False)),
+                        )
                         pending_cnt = 0
                         pending_segs = 0
                     if pending_cnt > 0:
                         return
-                if nack_rewind < idx:
-                    idx = nack_rewind
+                contig_floor_rw = max(0, int(d.get("_contiguous_acked_seg_idx", -1)) + 1)
+                eff_rw = min(contig_floor_rw, max(0, int(nack_rewind)))
+                if eff_rw < idx:
+                    idx = eff_rw
                     self.stream_index = idx
+                if bool(d.get("_strict_seq_mode", False)):
+                    seq_map_rw2 = d.get("_next_stream_seq_at_seg")
+                    sq_rw2 = int(seq_map_rw2.get(idx, idx & 255)) & 255 if isinstance(seq_map_rw2, dict) else (idx & 255)
+                    self.stream_tx_seq = sq_rw2
+                    self.seq = sq_rw2
+                    self._ooo_recovery_single_step = True
                 self._nack_rewind_index = None
                 self._nack_resync_target = None
                 self._nack_rewind_wait_until = 0.0
@@ -3211,33 +3553,19 @@ class Link:
                             oldest_st = st_v
                 if oldest_st > 0.0:
                     age_st = now - oldest_st
-                    if age_st >= 0.065:
-                        seq_map_or = d.get("stream_seq_to_idx")
-                        safe_floor_or = int(d.get("_highest_acked_seg_idx", -1)) + 1
-                        min_unacked_or = (
-                            min(seq_map_or.values())
-                            if (isinstance(seq_map_or, dict) and seq_map_or)
-                            else max(0, idx - max(1, pending_segs))
+                    retry_thr_s = 0.045 if bool(d.get("_strict_seq_confirmed", False)) else 0.065
+                    if age_st >= retry_thr_s:
+                        idx = self._rewind_stream_go_back_n_locked(
+                            single_step=bool(d.get("_strict_seq_mode", False)),
                         )
-                        rewind_or = max(safe_floor_or, int(min_unacked_or))
-                        abs_ui_or = d.get("_absorbed_ui_nack_seqs")
-                        if abs_ui_or is None:
-                            abs_ui_or = set()
-                            self._absorbed_ui_nack_seqs = abs_ui_or
-                        if isinstance(slots_chk, list):
-                            for s_i, st_v in enumerate(slots_chk):
-                                if st_v > 0.0:
-                                    abs_ui_or.add(s_i & 255)
-                        self._clear_pending()
                         pending_cnt = 0
                         pending_segs = 0
-                        if rewind_or < idx:
-                            idx = rewind_or
-                            self.stream_index = idx
-                        if int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
-                            self._sync_est_pvt_queued()
                     elif age_st >= 0.008:
                         stale_inflight_hold = True
+            if idx >= total_segs and pending_cnt == 0 and (int(d.get("_contiguous_acked_seg_idx", -1)) + 1) < total_segs and not d.get("stream_paused", False) and not d.get("stream_pausing", False) and not d.get("_host_pause_latched", False):
+                idx = self._rewind_stream_go_back_n_locked(
+                    single_step=bool(d.get("_strict_seq_mode", False)),
+                )
             queued = d.get("stream_queued", 0)
             cap = int(d.get("queue_cap", QUEUE_CAP))
             cmd_kind = int(d.get("stream_cmd_kind", MOVE))
@@ -3323,6 +3651,17 @@ class Link:
                 max_inflight_segs = high_watermark
                 room = high_watermark - queued - pending_cnt
                 burst_limit = 1 if (queued + pending_cnt >= high_watermark - 2 or queued >= high_watermark - 2) else (2 if room <= 3 else eff_burst_cap)
+            if bool(d.get("_strict_seq_mode", False)) and (
+                int(d.get("_contiguous_acked_seg_idx", -1)) < 0
+                or bool(d.get("_ooo_recovery_single_step", False))
+            ):
+                max_inflight_frames = 1
+                max_inflight_segs = 3 if cmd_kind == PVT_BATCH else 1
+                burst_limit = 3 if cmd_kind == PVT_BATCH else 1
+            elif not bool(d.get("_strict_seq_mode", False)) and not bool(d.get("_supports_strict_seq", True)) and int(d.get("bad_frames", 0) or 0) > 0:
+                max_inflight_frames = 1
+                max_inflight_segs = 3 if cmd_kind == PVT_BATCH else 1
+                burst_limit = 3 if cmd_kind == PVT_BATCH else 1
             avail_slots = min(
                 max_inflight_segs - pending_segs,
                 room,
@@ -3396,9 +3735,13 @@ class Link:
                             sim_inf_segs += sp_k
                     if slab_span_cnt > 0:
                         try:
-                            _, sent_segs = self._send_pvt_slab_range(span_i0, slab_span_cnt, idx, now)
-                            idx += sent_segs
-                            self.stream_index = idx
+                            prev_si_q = idx
+                            self.stream_index = idx + sum(int(slab_spans[span_i0 + j_s][2]) for j_s in range(slab_span_cnt))
+                            _, sent_segs = self._send_pvt_slab_range(span_i0, slab_span_cnt, prev_si_q, now)
+                            if self.stream_index == prev_si_q + sent_segs:
+                                idx = prev_si_q + sent_segs
+                            else:
+                                idx = int(self.stream_index)
                         except Exception as exc:
                             mode_err_lbl = "Q46·Host" if cmd_kind == PVT_Q46 else "PVT×3"
                             self._abort_stream(f"Mất kết nối USB-UART khi đang phát xung {mode_err_lbl}: {exc}")
@@ -3424,9 +3767,13 @@ class Link:
                                 presc_q = bool(d.get("_pvt_velocities_prescaled", False))
                                 for _ in range(to_send_q):
                                     fk_q, pl_q = self._pack_pvt_q46_one_payload(segs[idx], velocities_prescaled=presc_q)
-                                    send_tracked(fk_q, pl_q, now, idx, seg_count=1)
+                                    prev_si_1 = idx
+                                    self.stream_index = idx + 1
+                                    send_tracked(fk_q, pl_q, now, prev_si_1, seg_count=1)
+                                    if self.stream_index != prev_si_1 + 1:
+                                        idx = int(self.stream_index)
+                                        break
                                     idx += 1
-                                self.stream_index = idx
                             except Exception as exc:
                                 self._abort_stream(f"Mất kết nối USB-UART khi đang phát xung Q46·Host: {exc}")
                                 with self.lock:
@@ -3476,15 +3823,23 @@ class Link:
                             sim_used += k_b
                             sim_inf_segs += k_b
                         if packet_specs:
+                            prev_si_b = idx
+                            planned_b_segs = sum(int(sp_b[3]) for sp_b in packet_specs)
                             try:
                                 if len(packet_specs) >= 2 and port_obj and port_obj.is_open:
+                                    self.stream_index = prev_si_b + planned_b_segs
                                     _, sent_segs = self._send_pvt_batch_burst(packet_specs, now)
-                                    idx += sent_segs
+                                    idx = (prev_si_b + sent_segs) if self.stream_index == (prev_si_b + planned_b_segs) else int(self.stream_index)
                                 else:
                                     send_tracked = self._send_stream_single_tracked
                                     for kind_b, pl_b, seg_start_b, k_b in packet_specs:
+                                        cur_si_b = idx
+                                        self.stream_index = cur_si_b + int(k_b)
                                         send_tracked(kind_b, pl_b, now, seg_start_b, seg_count=k_b)
-                                        idx += k_b
+                                        if self.stream_index != cur_si_b + int(k_b):
+                                            idx = int(self.stream_index)
+                                            break
+                                        idx += int(k_b)
                             except Exception as exc:
                                 self._abort_stream(f"Mất kết nối USB-UART khi đang phát xung PVT×3: {exc}")
                                 with self.lock:
@@ -3501,7 +3856,6 @@ class Link:
                                 except Exception:
                                     pass
                                 return
-                            self.stream_index = idx
                 else:
                     to_send = min(avail_slots, max_inflight_frames - pending_cnt, total_segs - idx)
                     cmd_kind = int(d.get("stream_cmd_kind", MOVE))
@@ -3518,48 +3872,68 @@ class Link:
                     burst_ok = False
                     port_obj = d.get("port")
                     if to_send >= 2 and port_obj and port_obj.is_open:
+                        prev_si_mv = idx
                         try:
-                            if payloads_view is not None and len(payloads_view) >= (idx + to_send) * stride:
+                            self.stream_index = prev_si_mv + to_send
+                            if payloads_view is not None and len(payloads_view) >= (prev_si_mv + to_send) * stride:
                                 sent_count = self._send_move_burst(
-                                    None, now, start_seg_idx=idx, payloads_view=payloads_view, count=to_send, cmd_kind=cmd_kind
+                                    None, now, start_seg_idx=prev_si_mv, payloads_view=payloads_view, count=to_send, cmd_kind=cmd_kind
                                 )
                             else:
                                 if cmd_kind == PVT:
                                     pvt_pl = _rt_sym("pvt_payload")
-                                    batch_pls = [pvt_pl(segs[idx + j][0], segs[idx + j][1], segs[idx + j][2], segs[idx + j][3]) for j in range(to_send)]
+                                    batch_pls = [pvt_pl(segs[prev_si_mv + j][0], segs[prev_si_mv + j][1], segs[prev_si_mv + j][2], segs[prev_si_mv + j][3]) for j in range(to_send)]
                                 else:
                                     mv_pl = _rt_sym("move_payload")
-                                    batch_pls = [mv_pl(segs[idx + j][0], segs[idx + j][1]) for j in range(to_send)]
-                                sent_count = self._send_move_burst(batch_pls, now, start_seg_idx=idx, cmd_kind=cmd_kind)
+                                    batch_pls = [mv_pl(segs[prev_si_mv + j][0], segs[prev_si_mv + j][1]) for j in range(to_send)]
+                                sent_count = self._send_move_burst(batch_pls, now, start_seg_idx=prev_si_mv, cmd_kind=cmd_kind)
                             if sent_count == to_send:
                                 if not is_pvt_stream:
                                     queued += to_send
-                                idx += to_send
+                                idx = (prev_si_mv + to_send) if self.stream_index == (prev_si_mv + to_send) else int(self.stream_index)
                                 burst_ok = True
+                            else:
+                                self.stream_index = prev_si_mv
                         except Exception:
+                            self.stream_index = prev_si_mv
                             burst_ok = False
                     if not burst_ok and to_send > 0:
                         send_tracked = self._send_stream_single_tracked
                         try:
                             if payloads_view is not None and len(payloads_view) >= (idx + to_send) * stride:
                                 for _ in range(to_send):
-                                    payload = payloads_view[idx * stride : (idx + 1) * stride]
-                                    send_tracked(cmd_kind, payload, now, idx, seg_count=1)
+                                    cur_si_m = idx
+                                    self.stream_index = cur_si_m + 1
+                                    payload = payloads_view[cur_si_m * stride : (cur_si_m + 1) * stride]
+                                    send_tracked(cmd_kind, payload, now, cur_si_m, seg_count=1)
                                     if not is_pvt_stream:
                                         queued += 1
+                                    if self.stream_index != cur_si_m + 1:
+                                        idx = int(self.stream_index)
+                                        break
                                     idx += 1
                             elif cmd_kind == PVT:
                                 pvt_pl_fn = _rt_sym("pvt_payload")
                                 for _ in range(to_send):
-                                    dt_sl, dp_v, v0_v, v1_v = segs[idx][:4]
-                                    send_tracked(cmd_kind, pvt_pl_fn(dt_sl, dp_v, v0_v, v1_v), now, idx, seg_count=1)
+                                    cur_si_m = idx
+                                    self.stream_index = cur_si_m + 1
+                                    dt_sl, dp_v, v0_v, v1_v = segs[cur_si_m][:4]
+                                    send_tracked(cmd_kind, pvt_pl_fn(dt_sl, dp_v, v0_v, v1_v), now, cur_si_m, seg_count=1)
+                                    if self.stream_index != cur_si_m + 1:
+                                        idx = int(self.stream_index)
+                                        break
                                     idx += 1
                             else:
                                 mv_payload = _rt_sym("move_payload")
                                 for _ in range(to_send):
-                                    interval, target = segs[idx]
-                                    send_tracked(cmd_kind, mv_payload(interval, target), now, idx, seg_count=1)
+                                    cur_si_m = idx
+                                    self.stream_index = cur_si_m + 1
+                                    interval, target = segs[cur_si_m]
+                                    send_tracked(cmd_kind, mv_payload(interval, target), now, cur_si_m, seg_count=1)
                                     queued += 1
+                                    if self.stream_index != cur_si_m + 1:
+                                        idx = int(self.stream_index)
+                                        break
                                     idx += 1
                         except Exception as exc:
                             cmd_lbl = "PVT" if cmd_kind == PVT else "MOVE"
@@ -3580,9 +3954,10 @@ class Link:
                             return
                     if not is_pvt_stream:
                         self.stream_queued = queued
-                    self.stream_index = idx
 
             if (d.get("stream_index", 0) == total_segs and
+                    int(d.get("_contiguous_acked_seg_idx", -1)) + 1 >= total_segs and
+                    int(d.get("stream_acked_segments", 0) or 0) >= total_segs and
                     d.get("_pending_count", 0) == 0 and not d.get("stream_pending") and not d.get("stream_queued", 0) and not d.get("stream_moving", False) and
                     not d.get("stream_paused", False) and not d.get("stream_pausing", False) and
                     d.get("stream_last_status", 0.0) > d.get("stream_last_ack", 0.0)):
@@ -3622,6 +3997,14 @@ class Link:
         self.stream_pausing = False
         self._pause_cmd_latch_until = 0.0
         self._host_pause_latched = False
+        self._seg_acked_bitmap = None
+        self._contiguous_acked_seg_idx = -1
+        self._strict_seq_mode = False
+        self._strict_seq_confirmed = False
+        self._strict_seq_acked_since_lock = False
+        self._strict_seq_rearm_needed = False
+        self._strict_seq_handshake_seq = None
+        self._ooo_recovery_single_step = False
         self._clear_pending()
         try:
             self.send(STOP)
@@ -3722,32 +4105,33 @@ class Link:
                             else:
                                 self.stream_paused = p_now
                                 self.stream_pausing = pg_now
+                            if (
+                                bool(d.get("_strict_seq_mode", False))
+                                and bool(d.get("_strict_seq_acked_since_lock", False))
+                                and int(d.get("_contiguous_acked_seg_idx", -1)) >= 0
+                                and q_val == 0
+                                and not mv_obs
+                                and not p_now
+                                and not pg_now
+                                and d.get("stream_segments") is not None
+                                and (int(d.get("_contiguous_acked_seg_idx", -1)) + 1) < len(d["stream_segments"])
+                            ):
+                                self._strict_seq_acked_since_lock = False
+                                self._strict_seq_rearm_needed = True
+                                self._strict_seq_confirmed = False
                             fw_ver = int(status.get('firmware_version', 0) or 0)
                             if bool(status.get('rx_overflow', False) or (fw_ver == 0 and len(payload) >= 56 and ((payload[55] & 0x3F) == 0x02 or (payload[55] & 0x04)))):
-                                cur_idx = self.stream_index
                                 p_cnt = int(d.get("_pending_count", 0) or 0)
                                 seq_map = d.get("stream_seq_to_idx")
                                 if seq_map or p_cnt > 0:
-                                    if seq_map:
-                                        rewind_idx = min(seq_map.values())
-                                    else:
-                                        rewind_idx = max(0, cur_idx - p_cnt)
-                                    prev_rewind = d.get("_nack_rewind_index")
-                                    if prev_rewind is None:
-                                        prev_rewind = d.get("_nack_resync_target")
-                                    target_rewind = rewind_idx if prev_rewind is None else min(prev_rewind, rewind_idx)
-                                    dropped_cnt = self._drop_pending_from_seg_idx(target_rewind)
-                                    if target_rewind < cur_idx:
-                                        self.stream_index = target_rewind
-                                    if dropped_cnt > 0:
-                                        self.stream_queued = max(0, q_val)
-                                    rem_cnt = int(d.get("_pending_count", 0) or 0)
-                                    if rem_cnt > 0:
-                                        self._nack_resync_target = target_rewind
-                                        self._nack_rewind_index = target_rewind
-                                    else:
-                                        self._nack_rewind_index = None
-                                        self._nack_resync_target = None
+                                    rewind_idx = min(seq_map.values()) if seq_map else max(0, int(self.stream_index) - p_cnt)
+                                    self._rewind_stream_go_back_n_locked(
+                                        target_seg_idx=rewind_idx,
+                                        single_step=bool(d.get("_strict_seq_mode", False)),
+                                    )
+                                    self.stream_queued = max(0, q_val)
+                                    self._nack_rewind_index = None
+                                    self._nack_resync_target = None
                                 self._queue_full_backoff_until = stamp + 0.005
                             self.stream_last_status = stamp
                             tp_st = d.get("_bg_pump_thread")
@@ -3766,8 +4150,40 @@ class Link:
                     self.last_diagnostic = payload
             else:
                 self.last_diagnostic = payload
+        elif kind == APP_VERSION_REPLY:
+            self.two_way_verified = True
+            self.last_two_way_ack = float(stamp)
+            if float(d.get("last_ping_ack", 0.0) or 0.0) <= 0.0:
+                self.last_ping_ack = float(stamp)
         elif kind in (ACK, NACK):
+            self.two_way_verified = True
+            self.last_two_way_ack = float(stamp)
             with self.stream_guard:
+                hs_seq_obs = d.get("_strict_seq_handshake_seq")
+                if hs_seq_obs is not None and (seq & 255) == (int(hs_seq_obs) & 255):
+                    self._strict_seq_handshake_seq = None
+                    self.last_stream_progress_at = float(stamp)
+                    if kind == ACK:
+                        self._strict_seq_confirmed = True
+                        self._strict_seq_acked_since_lock = False
+                        self._strict_seq_rearm_needed = False
+                        self._strict_seq_handshake_retries = 0
+                    else:
+                        n_hs_code = payload[0] if payload else None
+                        if n_hs_code == NACK_UNKNOWN_COMMAND:
+                            self._supports_strict_seq = False
+                            self._strict_seq_mode = False
+                            self._strict_seq_confirmed = False
+                            self._strict_seq_rearm_needed = False
+                            self._ooo_recovery_single_step = False
+                        else:
+                            self._strict_seq_rearm_needed = True
+                    tp_hs = d.get("_bg_pump_thread")
+                    if tp_hs is not None and tp_hs.is_alive() and d.get("running", False) and d.get("stream_segments") is not None and not d.get("stream_paused", False) and not d.get("stream_pausing", False) and not d.get("_host_pause_latched", False):
+                        ev_hs = d.get("_bg_pump_event")
+                        if ev_hs is not None:
+                            ev_hs.set()
+                    return "IGNORED_LEGACY_PVT_BATCH_NACK"
                 ign_seqs = d.get("_ignored_legacy_pvt_batch_seqs")
                 if ign_seqs and (seq & 255) in ign_seqs:
                     ign_seqs.discard(seq & 255)
@@ -3776,9 +4192,23 @@ class Link:
                 abs_ui_seqs = d.get("_absorbed_ui_nack_seqs")
                 if abs_ui_seqs and (seq & 255) in abs_ui_seqs:
                     abs_ui_seqs.discard(seq & 255)
-                    if kind == NACK and (payload[0] if payload else None) == NACK_QUEUE_FULL:
+                    if kind == NACK and (payload[0] if payload else None) in (NACK_QUEUE_FULL, NACK_OUT_OF_ORDER):
                         self.last_stream_progress_at = float(stamp)
-                        return None
+                        return "IGNORED_LEGACY_PVT_BATCH_NACK" if (payload and payload[0] == NACK_OUT_OF_ORDER) else None
+                if kind == NACK and (payload[0] if payload else None) == NACK_OUT_OF_ORDER and self.stream_segments is not None:
+                    self.stream_ooo_retries = int(d.get("stream_ooo_retries", 0) or 0) + 1
+                    self.last_stream_progress_at = float(stamp)
+                    self._nack_rewind_index = None
+                    self._nack_resync_target = None
+                    self._nack_rewind_wait_until = 0.0
+                    self._rewind_stream_go_back_n_locked(single_step=True)
+                    tp_ooo = d.get("_bg_pump_thread")
+                    if tp_ooo is not None and tp_ooo.is_alive() and d.get("running", False) and self.stream_segments is not None and not d.get("stream_paused", False) and not d.get("stream_pausing", False) and not d.get("_host_pause_latched", False):
+                        ev_ooo = d.get("_bg_pump_event")
+                        if ev_ooo is not None:
+                            ev_ooo.set()
+                    return "IGNORED_LEGACY_PVT_BATCH_NACK"
+                matched_ack = False
                 if self._pending_count or d.get("stream_pending"):
                     seq_map = d.get("stream_seq_to_idx")
                     seg_idx = seq_map.get(seq & 255) if seq_map is not None else None
@@ -3791,21 +4221,29 @@ class Link:
                             if nack_code == NACK_QUEUE_FULL and self.stream_segments is not None:
                                 cur_idx = self.stream_index
                                 rewind_idx = seg_idx if seg_idx is not None else max(0, cur_idx - max(1, int(k_acked_obs)))
-                                prev_rewind = d.get("_nack_rewind_index")
-                                if prev_rewind is None:
-                                    prev_rewind = d.get("_nack_resync_target")
-                                target_rewind = rewind_idx if prev_rewind is None else min(prev_rewind, rewind_idx)
-                                if target_rewind < cur_idx:
-                                    self.stream_index = target_rewind
-                                self._nack_resync_target = target_rewind
-                                if self._pending_count > 0:
-                                    self._nack_rewind_index = target_rewind
-                                    if float(d.get("_nack_rewind_wait_until", 0.0) or 0.0) <= 0.0:
-                                        self._nack_rewind_wait_until = float(stamp) + 0.025
-                                else:
+                                if bool(d.get("_strict_seq_mode", False)):
                                     self._nack_rewind_index = None
                                     self._nack_resync_target = None
                                     self._nack_rewind_wait_until = 0.0
+                                    self._rewind_stream_go_back_n_locked(target_seg_idx=rewind_idx, single_step=True)
+                                else:
+                                    contig_floor_qf = max(0, int(d.get("_contiguous_acked_seg_idx", -1)) + 1)
+                                    rewind_idx = min(contig_floor_qf, rewind_idx)
+                                    prev_rewind = d.get("_nack_rewind_index")
+                                    if prev_rewind is None:
+                                        prev_rewind = d.get("_nack_resync_target")
+                                    target_rewind = rewind_idx if prev_rewind is None else min(prev_rewind, rewind_idx)
+                                    if target_rewind < cur_idx:
+                                        self.stream_index = target_rewind
+                                    self._nack_resync_target = target_rewind
+                                    if self._pending_count > 0:
+                                        self._nack_rewind_index = target_rewind
+                                        if float(d.get("_nack_rewind_wait_until", 0.0) or 0.0) <= 0.0:
+                                            self._nack_rewind_wait_until = float(stamp) + 0.025
+                                    else:
+                                        self._nack_rewind_index = None
+                                        self._nack_resync_target = None
+                                        self._nack_rewind_wait_until = 0.0
                                 sq = self.stream_queued - max(1, int(k_acked_obs))
                                 self.stream_queued = sq if sq > 0 else 0
                                 if int(d.get("stream_cmd_kind", MOVE)) in _PVT_STREAM_KINDS:
@@ -3856,6 +4294,25 @@ class Link:
                             ev_ack = d.get("_bg_pump_event")
                             if ev_ack is not None:
                                 ev_ack.set()
+                if kind == ACK and not matched_ack:
+                    p_times_obs = d.get("_ping_sent_times")
+                    s_u8 = seq & 255
+                    t_p0 = p_times_obs.pop(s_u8, None) if isinstance(p_times_obs, dict) else None
+                    if t_p0 is None and d.get("_ping_inflight_seq") == s_u8:
+                        t_sent_last = float(d.get("_ping_sent_at", 0.0) or 0.0)
+                        if t_sent_last > 0.0:
+                            t_p0 = t_sent_last
+                    if d.get("_ping_inflight_seq") == s_u8:
+                        self._ping_inflight_seq = None
+                    if t_p0 is not None:
+                        raw_rtt = max(0.05, (float(stamp) - float(t_p0)) * 1000.0)
+                        prev_rtt = d.get("last_ping_rtt_ms")
+                        self.last_ping_rtt_ms = (
+                            (float(prev_rtt) * 0.65 + raw_rtt * 0.35)
+                            if (prev_rtt is not None and float(prev_rtt) > 0.0)
+                            else raw_rtt
+                        )
+                        self.last_ping_ack = float(stamp)
 
     def _reader(self, port, generation):
         try:
@@ -4079,10 +4536,12 @@ class App(metaclass=_AppMeta):
         self._last_pre_zvd_points = None
         self._base_pre_zvd_points_7col = None
         self.motor_ppr_var = tk.StringVar(master=root, value="400")
-        self.use_pvt_var = tk.BooleanVar(master=root, value=False)
+        self.use_pvt_var = tk.BooleanVar(master=root, value=True)
         self.use_adaptive_pvt_var = tk.BooleanVar(master=root, value=True)
+        self.pvt_coalesce_var = self.use_adaptive_pvt_var
         self._use_adaptive_pvt_bool = True
         self.use_host_q46_var = tk.BooleanVar(master=root, value=True)
+        self.precompute_q46_var = self.use_host_q46_var
         self._use_host_q46_bool = True
         self.mcu_cushion_var = tk.StringVar(master=root, value="Đệm MCU: 0 ms")
         self.use_zvd_var = tk.BooleanVar(master=root, value=False)
@@ -4103,7 +4562,7 @@ class App(metaclass=_AppMeta):
         self.pvt_dt_var = self.pvt_dt_ms_var
         self._pvt_dt_mode_val = "Tự động (Auto)"
         self._pvt_dt_s_val = 0.01
-        self._use_pvt_bool = False
+        self._use_pvt_bool = True
         self._shaper_mode_code = "OFF"
         self._corner_blend_mm_val = 0.0
         self._compliance_ff_scale_val = 0.0
@@ -4408,8 +4867,11 @@ class App(metaclass=_AppMeta):
         self.opened_at = 0.0
         self.connection_warned = False
         self.last_ping_ack = 0.0
+        self.two_way_verified = False
         self.pings = {}
         self.one_way_warned = False
+        self.conn_badge_var = tk.StringVar(master=root, value="○ CHƯA KẾT NỐI")
+        self._last_conn_badge_state = False
         self.summary = tk.StringVar(master=root, value="MÔ PHỎNG / OFFLINE · chưa kết nối · encoder chưa có dữ liệu")
         self.features = {}
         self._dirty_flags = {}
@@ -4670,7 +5132,7 @@ class App(metaclass=_AppMeta):
 
     def _section(self, parent, title, children, level=1):
         outer = tk.Frame(parent, bg="#ffffff", highlightbackground="#cbd5e1", highlightcolor="#cbd5e1", highlightthickness=1, relief="flat", padx=6, pady=2)
-        outer.pack(fill="x", padx=4, pady=2)
+        outer.pack(fill="both" if level == 2 else "x", expand=(level == 2), padx=4, pady=2)
         enabled = tk.BooleanVar(master=self.root, value=True)
         hdr_bar = tk.Frame(outer, bg="#f1f5f9", highlightbackground="#e2e8f0", highlightthickness=1, relief="flat")
         hdr_bar.pack(fill="x", pady=(0, 2))
@@ -4687,8 +5149,10 @@ class App(metaclass=_AppMeta):
             is_open = bool(enabled.get())
             hdr_btn.configure(text=f"{'▾' if is_open else '▸'} {title}")
             if is_open:
+                outer.pack_configure(fill="both" if level == 2 else "x", expand=(level == 2))
                 body.pack(fill="x")
             else:
+                outer.pack_configure(fill="x", expand=False)
                 body.pack_forget()
         ttk.Checkbutton(outer, text=title, style="Section.TCheckbutton", variable=enabled)
         enabled.trace_add("write", lambda *_: toggle())
@@ -4896,6 +5360,13 @@ class App(metaclass=_AppMeta):
             self.btn_scan_com = self.btn_scan
             self.btn_connect_com = self.btn_connect
             self.btn_disconnect_com = self.btn_disconnect
+            self.lbl_conn_badge = tk.Label(
+                row, textvariable=self.conn_badge_var,
+                font=("Segoe UI", 8, "bold"), bg="#e2e8f0", fg="#475569",
+                relief="flat", bd=0, padx=7, pady=2,
+            )
+            self.lbl_conn_badge.pack(side="left", padx=(6, 2))
+            ToolTip(self.lbl_conn_badge, "Trạng thái kết nối trực tiếp PC ↔ STM32H723 (Xanh lá = Đã kết nối, Xám = Chưa kết nối)")
             self.ping_rtt_var = tk.StringVar(master=self.root, value="RTT: — ms")
             self.lbl_ping_rtt = ttk.Label(row, textvariable=self.ping_rtt_var, font=("Segoe UI", 8, "italic"), foreground="#334155")
             self.lbl_ping_rtt.pack(side="left", padx=6)
@@ -4994,8 +5465,7 @@ class App(metaclass=_AppMeta):
             )
             self.lbl_workspace_clearance.pack(side="left", fill="x", expand=True)
             ToolTip(self.lbl_workspace_clearance, lambda: str(self.workspace_clearance_var.get() or ""))
-            self.simulation_label = ttk.Label(wc_sim_row, text="Chưa mô phỏng quỹ đạo hiện tại", wraplength=420, font=("Segoe UI", 8), foreground="#475569")
-            self.simulation_label.pack(side="right", padx=(6, 0))
+            self.simulation_label = ttk.Label(wc_sim_row, text="", wraplength=420, font=("Segoe UI", 8), foreground="#475569")
 
             self.phase_bar_frame = ttk.Frame(status_box, style="Card.TFrame")
             self.phase_bar_frame.pack(fill="x", pady=(1, 0))
@@ -5104,190 +5574,6 @@ class App(metaclass=_AppMeta):
             except Exception:
                 pass
         self._section(operation, "Quỹ đạo trên PC / mô phỏng offline", preparation)
-        def motion(parent):
-            ctrl_row = ttk.Frame(parent, style="Card.TFrame")
-            ctrl_row.pack(fill="x", pady=(1, 2))
-            for c in range(4):
-                ctrl_row.columnconfigure(c, weight=1, uniform="ctrl_btn")
-            self.btn_brake = tk.Button(ctrl_row, text="Phanh (PB14): KHÓA", bg="#4b5563", fg="white",
-                                       activebackground="#374151", activeforeground="white",
-                                       font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=2, pady=2,
-                                       command=self._toggle_brake)
-            self.btn_brake.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
-            self.controls.append(self.btn_brake)
-            ToolTip(self.btn_brake, "Phanh cơ khí PB14: Xanh lá=Mở, Xám=Khóa. Bắt buộc Mở phanh mới cho phép điều khiển")
-
-            self.btn_on_toggle = tk.Button(ctrl_row, text="ON: TẮT", bg="#4b5563", fg="white",
-                                           activebackground="#374151", activeforeground="white",
-                                           font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=6, pady=2,
-                                           command=self._toggle_on_power)
-            self.btn_on_toggle.grid(row=0, column=1, sticky="ew", padx=2, pady=1)
-            self.controls.append(self.btn_on_toggle)
-            ToolTip(self.btn_on_toggle, "Bật/Tắt nguồn phát xung STM32 (ON/ARM) - Yêu cầu phanh mở")
-
-            self.btn_set_home = tk.Button(ctrl_row, text="Set gốc", bg="#4b5563", fg="white",
-                                          activebackground="#1e293b", activeforeground="white",
-                                          font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=6, pady=2)
-            self.btn_set_home.configure(command=lambda action=self._home, button=self.btn_set_home: self._motion_button_click(button, action))
-            self.btn_set_home.grid(row=0, column=2, sticky="ew", padx=2, pady=1)
-            self.btn_set_zero_ctrl = self.btn_set_home
-            self.controls.append(self.btn_set_home)
-            ToolTip(self.btn_set_home, "Ghi nhận tư thế hiện tại làm mốc Home (0, 90, 0, 0, -90, 0)° trên STM32: đồng bộ bộ đếm STEP theo tỉ số STEP/° và chốt mốc 0 count cho Encoder TI12 x4 (4000 counts/vòng)")
-
-            self.btn_return_home = tk.Button(ctrl_row, text="Về home", bg="#4b5563", fg="white",
-                                             activebackground="#1e293b", activeforeground="white",
-                                             font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=6, pady=2)
-            self.btn_return_home.configure(command=lambda action=self._return_home, button=self.btn_return_home: self._motion_button_click(button, action))
-            self.btn_return_home.grid(row=0, column=3, sticky="ew", padx=2, pady=1)
-            self.btn_home_ctrl = self.btn_return_home
-            self.controls.append(self.btn_return_home)
-            ToolTip(self.btn_return_home, "Di chuyển an toàn về vị trí Home ban đầu (0, 90, 0, 0, -90, 0)°")
-
-            self.btn_run_qd = tk.Button(ctrl_row, text="run_qd", bg="#4b5563", fg="white",
-                                        activebackground="#1e293b", activeforeground="white",
-                                        font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=6, pady=2,
-                                        command=self._run_trajectory_command)
-            self.btn_run_qd.grid(row=1, column=0, sticky="ew", padx=2, pady=1)
-            self.btn_run_qd_ctrl = self.btn_run_qd
-            self.controls.append(self.btn_run_qd)
-            ToolTip(self.btn_run_qd, "Phát xung STEP/DIR thật ra chân vật lý theo quỹ đạo đã tính toán")
-
-            self.btn_run_t = tk.Button(ctrl_row, text="run_t", bg="#4b5563", fg="white",
-                                       activebackground="#1e293b", activeforeground="white",
-                                       font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=6, pady=2,
-                                       command=self._run_manual_joints_command)
-            self.btn_run_t.grid(row=1, column=1, sticky="ew", padx=2, pady=1)
-            self.btn_run_t_ctrl = self.btn_run_t
-            self.controls.append(self.btn_run_t)
-            ToolTip(self.btn_run_t, "Chạy tay robot tới 6 góc khớp Theta 1 -> Theta 6 đã nhập")
-
-            pause_resume_cell = ttk.Frame(ctrl_row, style="Card.TFrame")
-            pause_resume_cell.grid(row=1, column=2, sticky="ew", padx=2, pady=1)
-            pause_resume_cell.columnconfigure(0, weight=1, uniform="pr_btn")
-            pause_resume_cell.columnconfigure(1, weight=1, uniform="pr_btn")
-
-            self.btn_pause_ctrl = tk.Button(pause_resume_cell, text="Tạm dừng", bg="#4b5563", fg="white",
-                                            activebackground="#1e293b", activeforeground="white",
-                                            font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=2, pady=2,
-                                            command=self._pause_motion_command)
-            self.btn_pause_ctrl.grid(row=0, column=0, sticky="ew", padx=(0, 1))
-            self.btn_pause = self.btn_pause_ctrl
-            self.controls.append(self.btn_pause_ctrl)
-            ToolTip(self.btn_pause_ctrl, "Tạm dừng giữ vị trí ngay tại chỗ mà không hủy phiên quỹ đạo (giữ nguyên ENA, PB14: MỞ, current_seg_idx & t_paused)")
-
-            self.btn_resume_ctrl = tk.Button(pause_resume_cell, text="Tiếp tục", bg="#4b5563", fg="white",
-                                             activebackground="#1e293b", activeforeground="white",
-                                             font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=2, pady=2,
-                                             command=self._resume_motion_command)
-            self.btn_resume_ctrl.grid(row=0, column=1, sticky="ew", padx=(1, 0))
-            self.btn_resume = self.btn_resume_ctrl
-            self.controls.append(self.btn_resume_ctrl)
-            ToolTip(self.btn_resume_ctrl, "Tiếp tục chạy phần quỹ đạo còn lại từ vị trí vừa Tạm dừng (Phím Space)")
-
-            self.btn_stop_ctrl = tk.Button(ctrl_row, text="STOP", bg="#dc2626", fg="white",
-                                           activebackground="#b91c1c", activeforeground="white",
-                                           font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=6, pady=2,
-                                           command=self._stop_motion_command)
-            self.btn_stop_ctrl.grid(row=1, column=3, sticky="ew", padx=2, pady=1)
-            self.controls.append(self.btn_stop_ctrl)
-            ToolTip(self.btn_stop_ctrl, "Dừng khẩn cấp và hủy toàn bộ phiên chạy quỹ đạo & hàng đợi ngay lập tức (Phím Esc)")
-
-            for _btn_m in (
-                self.btn_brake, self.btn_on_toggle, self.btn_set_home, self.btn_return_home,
-                self.btn_run_qd, self.btn_run_t, self.btn_pause_ctrl, self.btn_resume_ctrl, self.btn_stop_ctrl,
-            ):
-                _btn_m.configure(pady=1)
-            self.motion_buttons = {
-                "run_qd": self.btn_run_qd,
-                "run_t": self.btn_run_t,
-                "Tạm dừng": self.btn_pause_ctrl,
-                "Tiếp tục": self.btn_resume_ctrl,
-                "Về home": self.btn_return_home,
-                "Set gốc": self.btn_set_home,
-            }
-            self.pause_reply = tk.StringVar(master=self.root, value='')
-
-            feed_row = ttk.Frame(parent, style="Card.TFrame")
-            feed_row.pack(fill="x", pady=(1, 2))
-            ttk.Label(feed_row, text="Feed %:", font=("Segoe UI", 8, "bold"), foreground="#0f172a").pack(side="left", padx=(2, 2))
-            self.lbl_feed_override = tk.Label(
-                feed_row, textvariable=self.feed_override_label_var,
-                font=("Segoe UI", 8, "bold"), bg="#eff6ff", fg="#1d4ed8",
-                relief="flat", padx=5, pady=1, width=5,
-            )
-            self.lbl_feed_override.pack(side="left", padx=(0, 3))
-            self.lbl_tracking_rms = tk.Label(
-                feed_row, textvariable=self.tracking_rms_var,
-                font=("Segoe UI", 8, "bold"), bg="#f8fafc", fg="#334155",
-                relief="flat", padx=4, pady=1,
-            )
-            self.lbl_tracking_rms.pack(side="right", padx=(3, 2))
-            ToolTip(self.lbl_tracking_rms, "Sai số bám quỹ đạo thời gian thực RMS / Max Δq (°) trên cửa sổ trượt 200 mẫu gần nhất")
-            self.feed_preset_buttons = []
-            self.feed_preset_button_map = {}
-            for _fp_pct in (120, 100, 50, 25):
-                _is_100 = (_fp_pct == 100)
-                _btn_fp = tk.Button(
-                    feed_row, text=f"{_fp_pct}%",
-                    bg="#1d4ed8" if _is_100 else "#f1f5f9",
-                    fg="white" if _is_100 else "#0f172a",
-                    activebackground="#1d4ed8", activeforeground="white",
-                    font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=3, pady=1,
-                    command=lambda p=_fp_pct: self.set_feed_override(p),
-                )
-                _btn_fp.pack(side="right", padx=1)
-                ToolTip(_btn_fp, f"Đặt nhanh tốc độ Feed Override = {_fp_pct}% ({_fp_pct * 10}‰)")
-                self.feed_preset_buttons.append(_btn_fp)
-                self.feed_preset_button_map[_fp_pct] = _btn_fp
-            self.feed_preset_buttons.reverse()
-            self.feed_override_scale = tk.Scale(
-                feed_row, from_=10, to=150, orient="horizontal", resolution=1,
-                showvalue=False, variable=self.feed_override_var,
-                highlightthickness=0, bd=0, sliderlength=12, length=48,
-                bg="#ffffff", troughcolor="#cbd5e1", activebackground="#1d4ed8",
-            )
-            self.feed_override_scale.pack(side="left", fill="x", expand=True, padx=(0, 3))
-            ToolTip(self.feed_override_scale, "Điều chỉnh nóng tốc độ chạy quỹ đạo Live Feed Override 10%..150% (gửi 0x28 permille xuống STM32, chống dội 40 ms)")
-
-            quick_arm_row = ttk.Frame(parent, style="Card.TFrame")
-            quick_arm_row.pack(fill="x", pady=(1, 2))
-            quick_arm_row.columnconfigure(0, weight=1, uniform="qa_btn")
-            quick_arm_row.columnconfigure(1, weight=1, uniform="qa_btn")
-            self.btn_quick_arm = tk.Button(
-                quick_arm_row, text="⚡ Bật sẵn sàng (Phanh + 6 ENA + ON)",
-                bg="#1e3a5f", fg="white", activebackground="#334155", activeforeground="white",
-                font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=2,
-                command=self.quick_arm_all,
-            )
-            self.btn_quick_arm.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
-            self.controls.append(self.btn_quick_arm)
-            ToolTip(self.btn_quick_arm, "Kích hoạt nhanh 1 chạm theo đúng trình tự an toàn: Mở Phanh (PB14) → Bật đủ 6 ENA (0x3F) → Bật động lực ON (ARM=1)")
-            self.btn_enable_all_drivers = tk.Button(
-                quick_arm_row, text="ENA 1..6: Bật tất cả",
-                bg="#334155", fg="white", activebackground="#1e293b", activeforeground="white",
-                font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=2,
-                command=self._enable_all_drivers,
-            )
-            self.btn_enable_all_drivers.grid(row=0, column=1, sticky="ew", padx=2, pady=1)
-            self.controls.append(self.btn_enable_all_drivers)
-            ToolTip(self.btn_enable_all_drivers, "Bật đồng loạt cả 6 kênh ENABLE Driver Động cơ K1..K6 (mask=0x3F)")
-
-            driver_btn_row = ttk.Frame(parent, style="Card.TFrame")
-            driver_btn_row.pack(fill='x', pady=(1, 1))
-            for column in range(3):
-                driver_btn_row.columnconfigure(column, weight=1, uniform="ena_btn")
-            self.driver_buttons = []
-            for i in range(6):
-                btn = tk.Button(driver_btn_row, text=f"ENA {i+1}: BẬT", bg="#15803d", fg="white",
-                                activebackground="#166534", activeforeground="white",
-                                font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=4, pady=2,
-                                command=lambda idx=i: self._toggle_driver_independent(idx))
-                btn.grid(row=i // 3, column=i % 3, sticky="ew", padx=2, pady=1)
-                ToolTip(btn, f"Bật/Tắt tín hiệu ENABLE cho Driver Động cơ Trục K{i+1}")
-                self.driver_buttons.append(btn)
-                self.controls.append(btn)
-
-        self._section(operation, "Điều khiển robot thật qua STM32", motion)
         def alarms_monitor(parent):
             self._hw_mode_text_var=tk.StringVar(master=self.root, value="")
             bypass_frame = ttk.Frame(parent, style="Card.TFrame")
@@ -5328,6 +5614,197 @@ class App(metaclass=_AppMeta):
                 self.alm_labels.append(label)
         self._section(operation, "Giám sát ALARM & Cảnh báo", alarms_monitor)
 
+        def motion(parent):
+            power_row = ttk.Frame(parent, style="Card.TFrame")
+            power_row.pack(fill="x", pady=(1, 2))
+            power_row.columnconfigure(0, weight=4)
+            power_row.columnconfigure(1, weight=2)
+            power_row.columnconfigure(2, weight=1)
+            power_row.columnconfigure(3, weight=1)
+
+            self.btn_quick_arm = tk.Button(
+                power_row, text="⚡ Bật sẵn sàng (Phanh + 6 ENA + ON)",
+                bg="#1e3a5f", fg="white", activebackground="#334155", activeforeground="white",
+                font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=1,
+                command=self.quick_arm_all,
+            )
+            self.btn_quick_arm.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
+            self.controls.append(self.btn_quick_arm)
+            ToolTip(self.btn_quick_arm, "Kích hoạt nhanh 1 chạm theo đúng trình tự an toàn: Mở Phanh (PB14) → Bật đủ 6 ENA (0x3F) → Bật động lực ON (ARM=1)")
+
+            self.btn_brake = tk.Button(power_row, text="Phanh (PB14): KHÓA", bg="#4b5563", fg="white",
+                                       activebackground="#374151", activeforeground="white",
+                                       font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=3, pady=1,
+                                       command=self._toggle_brake)
+            self.btn_brake.grid(row=0, column=1, sticky="ew", padx=2, pady=1)
+            self.controls.append(self.btn_brake)
+            ToolTip(self.btn_brake, "Phanh cơ khí PB14: Xanh lá=Mở, Xám=Khóa. Bắt buộc Mở phanh mới cho phép điều khiển")
+
+            self.btn_on_toggle = tk.Button(power_row, text="ON: TẮT", bg="#4b5563", fg="white",
+                                           activebackground="#374151", activeforeground="white",
+                                           font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=1,
+                                           command=self._toggle_on_power)
+            self.btn_on_toggle.grid(row=0, column=2, sticky="ew", padx=2, pady=1)
+            self.controls.append(self.btn_on_toggle)
+            ToolTip(self.btn_on_toggle, "Bật/Tắt nguồn phát xung STM32 (ON/ARM) - Yêu cầu phanh mở")
+
+            self.btn_set_home = tk.Button(power_row, text="Set gốc", bg="#4b5563", fg="white",
+                                          activebackground="#1e293b", activeforeground="white",
+                                          font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=1)
+            self.btn_set_home.configure(command=lambda action=self._home, button=self.btn_set_home: self._motion_button_click(button, action))
+            self.btn_set_home.grid(row=0, column=3, sticky="ew", padx=2, pady=1)
+            self.btn_set_zero_ctrl = self.btn_set_home
+            self.controls.append(self.btn_set_home)
+            ToolTip(self.btn_set_home, "Ghi nhận tư thế hiện tại làm mốc Home (0, 90, 0, 0, -90, 0)° trên STM32: đồng bộ bộ đếm STEP theo tỉ số STEP/° và chốt mốc 0 count cho Encoder TI12 x4 (4000 counts/vòng)")
+
+            ena_tier_frame = ttk.Frame(parent, style="Card.TFrame")
+            ena_tier_frame.pack(fill="x", pady=(1, 2))
+            ena_tier_frame.columnconfigure(0, weight=3)
+            for column in range(1, 4):
+                ena_tier_frame.columnconfigure(column, weight=2, uniform="ena_btn")
+            self.btn_enable_all_drivers = tk.Button(
+                ena_tier_frame, text="ENA 1..6: Bật tất cả",
+                bg="#334155", fg="white", activebackground="#1e293b", activeforeground="white",
+                font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=2,
+                command=self._enable_all_drivers,
+            )
+            self.btn_enable_all_drivers.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=2, pady=1)
+            self.controls.append(self.btn_enable_all_drivers)
+            ToolTip(self.btn_enable_all_drivers, "Bật đồng loạt cả 6 kênh ENABLE Driver Động cơ K1..K6 (mask=0x3F)")
+
+            self.driver_buttons = []
+            for i in range(6):
+                btn = tk.Button(ena_tier_frame, text=f"ENA {i+1}: BẬT", bg="#15803d", fg="white",
+                                activebackground="#166534", activeforeground="white",
+                                font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=3, pady=1,
+                                command=lambda idx=i: self._toggle_driver_independent(idx))
+                btn.grid(row=i // 3, column=(i % 3) + 1, sticky="ew", padx=2, pady=1)
+                ToolTip(btn, f"Bật/Tắt tín hiệu ENABLE cho Driver Động cơ Trục K{i+1}")
+                self.driver_buttons.append(btn)
+                self.controls.append(btn)
+
+            tier_sep = tk.Frame(parent, height=1, bg="#e2e8f0")
+            tier_sep.pack(fill="x", padx=2, pady=(2, 2))
+
+            motion_cmd_row = ttk.Frame(parent, style="Card.TFrame")
+            motion_cmd_row.pack(fill="x", pady=(1, 2))
+            motion_cmd_row.columnconfigure(0, weight=3)
+            motion_cmd_row.columnconfigure(1, weight=3)
+            motion_cmd_row.columnconfigure(2, weight=2)
+            motion_cmd_row.columnconfigure(3, weight=2)
+            motion_cmd_row.columnconfigure(4, weight=2)
+            motion_cmd_row.columnconfigure(5, weight=2)
+
+            self.btn_run_qd = tk.Button(motion_cmd_row, text="Chạy QĐ (run_qd)", bg="#4b5563", fg="white",
+                                        activebackground="#1e293b", activeforeground="white",
+                                        font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=1,
+                                        command=self._run_trajectory_command)
+            self.btn_run_qd.grid(row=0, column=0, sticky="ew", padx=2, pady=1)
+            self.btn_run_qd_ctrl = self.btn_run_qd
+            self.controls.append(self.btn_run_qd)
+            ToolTip(self.btn_run_qd, "Phát xung STEP/DIR thật ra chân vật lý theo quỹ đạo đã tính toán")
+
+            self.btn_run_t = tk.Button(motion_cmd_row, text="Chạy tay (run_t)", bg="#4b5563", fg="white",
+                                       activebackground="#1e293b", activeforeground="white",
+                                       font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=1,
+                                       command=self._run_manual_joints_command)
+            self.btn_run_t.grid(row=0, column=1, sticky="ew", padx=2, pady=1)
+            self.btn_run_t_ctrl = self.btn_run_t
+            self.controls.append(self.btn_run_t)
+            ToolTip(self.btn_run_t, "Chạy tay robot tới 6 góc khớp Theta 1 -> Theta 6 đã nhập")
+
+            self.btn_return_home = tk.Button(motion_cmd_row, text="Về home", bg="#4b5563", fg="white",
+                                             activebackground="#1e293b", activeforeground="white",
+                                             font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=4, pady=1)
+            self.btn_return_home.configure(command=lambda action=self._return_home, button=self.btn_return_home: self._motion_button_click(button, action))
+            self.btn_return_home.grid(row=0, column=2, sticky="ew", padx=2, pady=1)
+            self.btn_home_ctrl = self.btn_return_home
+            self.controls.append(self.btn_return_home)
+            ToolTip(self.btn_return_home, "Di chuyển an toàn về vị trí Home ban đầu (0, 90, 0, 0, -90, 0)°")
+
+            self.btn_pause_ctrl = tk.Button(motion_cmd_row, text="Tạm dừng", bg="#4b5563", fg="white",
+                                            activebackground="#1e293b", activeforeground="white",
+                                            font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=3, pady=1,
+                                            command=self._pause_motion_command)
+            self.btn_pause_ctrl.grid(row=0, column=3, sticky="ew", padx=2, pady=1)
+            self.btn_pause = self.btn_pause_ctrl
+            self.controls.append(self.btn_pause_ctrl)
+            ToolTip(self.btn_pause_ctrl, "Tạm dừng giữ vị trí ngay tại chỗ mà không hủy phiên quỹ đạo (giữ nguyên ENA, PB14: MỞ, current_seg_idx & t_paused)")
+
+            self.btn_resume_ctrl = tk.Button(motion_cmd_row, text="Tiếp tục", bg="#4b5563", fg="white",
+                                             activebackground="#1e293b", activeforeground="white",
+                                             font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=3, pady=1,
+                                             command=self._resume_motion_command)
+            self.btn_resume_ctrl.grid(row=0, column=4, sticky="ew", padx=2, pady=1)
+            self.btn_resume = self.btn_resume_ctrl
+            self.controls.append(self.btn_resume_ctrl)
+            ToolTip(self.btn_resume_ctrl, "Tiếp tục chạy phần quỹ đạo còn lại từ vị trí vừa Tạm dừng (Phím Space)")
+
+            self.btn_stop_ctrl = tk.Button(motion_cmd_row, text="STOP", bg="#dc2626", fg="white",
+                                           activebackground="#b91c1c", activeforeground="white",
+                                           font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=5, pady=1,
+                                           command=self._stop_motion_command)
+            self.btn_stop_ctrl.grid(row=0, column=5, sticky="ew", padx=2, pady=1)
+            self.controls.append(self.btn_stop_ctrl)
+            ToolTip(self.btn_stop_ctrl, "Dừng khẩn cấp và hủy toàn bộ phiên chạy quỹ đạo & hàng đợi ngay lập tức (Phím Esc)")
+
+            self.motion_buttons = {
+                "run_qd": self.btn_run_qd,
+                "Chạy QĐ (run_qd)": self.btn_run_qd,
+                "Chạy": self.btn_run_qd,
+                "run_t": self.btn_run_t,
+                "Chạy tay (run_t)": self.btn_run_t,
+                "Tạm dừng": self.btn_pause_ctrl,
+                "Tiếp tục": self.btn_resume_ctrl,
+                "Về home": self.btn_return_home,
+                "Set gốc": self.btn_set_home,
+            }
+            self.pause_reply = tk.StringVar(master=self.root, value='')
+
+            feed_row = ttk.Frame(parent, style="Card.TFrame")
+            feed_row.pack(fill="x", pady=(1, 1))
+            ttk.Label(feed_row, text="Feed %:", font=("Segoe UI", 8, "bold"), foreground="#0f172a").pack(side="left", padx=(2, 2))
+            self.lbl_feed_override = tk.Label(
+                feed_row, textvariable=self.feed_override_label_var,
+                font=("Segoe UI", 8, "bold"), bg="#eff6ff", fg="#1d4ed8",
+                relief="flat", padx=5, pady=1, width=5,
+            )
+            self.lbl_feed_override.pack(side="left", padx=(0, 3))
+            self.lbl_tracking_rms = tk.Label(
+                feed_row, textvariable=self.tracking_rms_var,
+                font=("Segoe UI", 8, "bold"), bg="#f8fafc", fg="#334155",
+                relief="flat", padx=4, pady=1,
+            )
+            self.lbl_tracking_rms.pack(side="right", padx=(3, 2))
+            ToolTip(self.lbl_tracking_rms, "Sai số bám quỹ đạo thời gian thực RMS / Max Δq (°) trên cửa sổ trượt 200 mẫu gần nhất")
+            self.feed_preset_buttons = []
+            self.feed_preset_button_map = {}
+            for _fp_pct in (120, 100, 50, 25):
+                _is_100 = (_fp_pct == 100)
+                _btn_fp = tk.Button(
+                    feed_row, text=f"{_fp_pct}%",
+                    bg="#1d4ed8" if _is_100 else "#f1f5f9",
+                    fg="white" if _is_100 else "#0f172a",
+                    activebackground="#1d4ed8", activeforeground="white",
+                    font=("Segoe UI", 8, "bold"), relief="flat", bd=0, padx=3, pady=1,
+                    command=lambda p=_fp_pct: self.set_feed_override(p),
+                )
+                _btn_fp.pack(side="right", padx=1)
+                ToolTip(_btn_fp, f"Đặt nhanh tốc độ Feed Override = {_fp_pct}% ({_fp_pct * 10}‰)")
+                self.feed_preset_buttons.append(_btn_fp)
+                self.feed_preset_button_map[_fp_pct] = _btn_fp
+            self.feed_preset_buttons.reverse()
+            self.feed_override_scale = tk.Scale(
+                feed_row, from_=10, to=150, orient="horizontal", resolution=1,
+                showvalue=False, variable=self.feed_override_var,
+                highlightthickness=0, bd=0, sliderlength=12, length=48,
+                bg="#ffffff", troughcolor="#cbd5e1", activebackground="#1d4ed8",
+            )
+            self.feed_override_scale.pack(side="left", fill="x", expand=True, padx=(0, 3))
+            ToolTip(self.feed_override_scale, "Điều chỉnh nóng tốc độ chạy quỹ đạo Live Feed Override 10%..150% (gửi 0x28 permille xuống STM32, chống dội 40 ms)")
+
+        self._section(operation, "Điều khiển robot thật qua STM32", motion)
+
         def charts(body):
             top_view_row = ttk.Frame(body, style="Card.TFrame")
             top_view_row.pack(fill="x", pady=(0, 1))
@@ -5348,7 +5825,9 @@ class App(metaclass=_AppMeta):
             self.btn_cx = ttk.Button(_hidden_btns, text="Vị trí XYZ (mm)", command=lambda: self._open_specific_graph('XYZ'))
             self.btn_cv = ttk.Button(_hidden_btns, text="Vận tốc XYZ (mm/s)", command=lambda: self._open_specific_graph('Vận tốc XYZ'))
             self.btn_ca = ttk.Button(_hidden_btns, text="Gia tốc XYZ (mm/s²)", command=lambda: self._open_specific_graph('Gia tốc XYZ'))
-        self._section(operation, "Đồ thị sáu trục", charts)
+        self._section(operation, "Đồ thị & Mô phỏng 3D trực tuyến", charts)
+        if "Đồ thị & Mô phỏng 3D trực tuyến" in self.features:
+            self.features["Đồ thị sáu trục"] = self.features["Đồ thị & Mô phỏng 3D trực tuyến"]
 
         detail = ttk.Frame(feedback_host, style="Card.TFrame")
         detail.pack(fill="x", padx=2, pady=(0, 0))
@@ -5369,8 +5848,9 @@ class App(metaclass=_AppMeta):
             spacing.grid(row=0, column=1, sticky="w", padx=1, pady=1)
             spacing.bind('<KeyRelease>', self._limits_edited)
             spacing.bind('<<Paste>>', self._limits_edited)
-            btn_set_d = ttk.Button(top_d, text="d = 2 mm", style="Compact.TButton", command=self._reset_default_spacing)
+            btn_set_d = ttk.Button(top_d, text="Đặt bước d", style="Compact.TButton", command=self._reset_default_spacing)
             btn_set_d.grid(row=0, column=2, sticky="ew", padx=1, pady=1)
+            self.btn_set_step_d = btn_set_d
             ToolTip(btn_set_d, "Đặt lại bước khoảng cách d về 2 mm mặc định")
             self.timing_entries = {"Bước d1 mm": spacing, "Bước khoảng cách d (mm)": spacing, "d": spacing}
             self.btn_toggle_traj_params = ttk.Button(top_d, text="Ẩn/Hiện V, A", style="Compact.TButton", command=self._toggle_traj_params_visibility)
@@ -5452,7 +5932,7 @@ class App(metaclass=_AppMeta):
             body.columnconfigure(2, weight=1, uniform="m_entry")
             body.columnconfigure(3, weight=1, uniform="m_entry")
             self.btn_toggle_jog_params = ttk.Button(body, text="Ẩn/Hiện V, A chạy tay", style="Compact.TButton", command=self._toggle_jog_params_visibility)
-            self.btn_toggle_jog_params.grid(row=0, column=0, columnspan=4, sticky="ew", padx=2, pady=(0, 2))
+            self.btn_toggle_jog_params.grid(row=0, column=0, columnspan=4, sticky="ew", padx=2, pady=(2, 4))
             ToolTip(self.btn_toggle_jog_params, "Ẩn/Hiện các ô nhập Vmax và Amax khi chạy tay")
             for col, title in enumerate(("Trục", "Góc θ (°)", "V max (°/s)", "A max (°/s²)")):
                 hdr = ttk.Label(body, text=title, font=("Segoe UI", 8, "bold"), foreground="#475569")
@@ -5477,19 +5957,26 @@ class App(metaclass=_AppMeta):
             self.cart_jog_step_deg_var = tk.StringVar(master=self.root, value="2.0")
             self.cart_jog_buttons = {}
             cj_box = ttk.Frame(body, style="Card.TFrame")
-            cj_box.grid(row=8, column=0, columnspan=4, sticky="ew", padx=2, pady=(3, 1))
+            cj_box.grid(row=8, column=0, columnspan=4, sticky="ew", padx=0, pady=(3, 1))
             for _ci in range(6):
                 cj_box.columnconfigure(_ci, weight=1, uniform="cj_btn")
             cj_step_row = ttk.Frame(cj_box, style="Card.TFrame")
             cj_step_row.grid(row=0, column=0, columnspan=6, sticky="ew", pady=(0, 2))
-            ttk.Label(cj_step_row, text="Jog TCP/Bút:", font=("Segoe UI", 9, "bold"), foreground="#334155").pack(side="left", padx=(1, 4))
-            ttk.Label(cj_step_row, text="Δmm").pack(side="left")
-            self.entry_cart_jog_mm = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_mm_var, width=5)
-            self.entry_cart_jog_mm.pack(side="left", padx=(2, 6))
+            self.btn_run_t_local = ttk.Button(
+                cj_step_row, text="▶ Chạy tới góc θ",
+                style="PlotToolbar.TButton", command=self._run_manual_joints_command,
+            )
+            self.btn_run_t_local.pack(side="right", padx=(1, 0))
+            self.controls.append(self.btn_run_t_local)
+            ToolTip(self.btn_run_t_local, "Chạy tay robot tới 6 góc khớp θ (K1..K6) đã nhập ngay tại khung Chạy tay (tương đương Chạy tay run_t)")
+            ttk.Label(cj_step_row, text="Jog TCP/Bút:", font=("Segoe UI", 8, "bold"), foreground="#334155").pack(side="left", padx=(0, 2))
+            ttk.Label(cj_step_row, text="Δmm", font=("Segoe UI", 8)).pack(side="left")
+            self.entry_cart_jog_mm = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_mm_var, width=3, font=("Segoe UI", 8))
+            self.entry_cart_jog_mm.pack(side="left", padx=(1, 2))
             ToolTip(self.entry_cart_jog_mm, "Bước Jog tịnh tiến mũi bút Đề-các ΔX/ΔY/ΔZ (mm)")
-            ttk.Label(cj_step_row, text="Δ°").pack(side="left")
-            self.entry_cart_jog_deg = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_deg_var, width=5)
-            self.entry_cart_jog_deg.pack(side="left", padx=(2, 2))
+            ttk.Label(cj_step_row, text="Δ°", font=("Segoe UI", 8)).pack(side="left")
+            self.entry_cart_jog_deg = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_deg_var, width=3, font=("Segoe UI", 8))
+            self.entry_cart_jog_deg.pack(side="left", padx=(1, 1))
             ToolTip(self.entry_cart_jog_deg, "Bước Jog nghiêng bút Roll/Pitch/Yaw (độ)")
             for _col_j, (_lbl_j, _axis_j, _sgn_j) in enumerate((
                 ("-X", "x", -1.0), ("+X", "x", 1.0),
@@ -5535,21 +6022,21 @@ class App(metaclass=_AppMeta):
         adv_body.columnconfigure(0, weight=1, uniform="adv_col")
         adv_body.columnconfigure(1, weight=1, uniform="adv_col")
         adv_left = ttk.Frame(adv_body, style="Card.TFrame")
-        adv_left.grid(row=0, column=0, sticky="nsew", padx=(2, 8), pady=(4, 2))
+        adv_left.grid(row=0, column=0, sticky="nsew", padx=(2, 4), pady=(4, 2))
         adv_right = ttk.Frame(adv_body, style="Card.TFrame")
-        adv_right.grid(row=0, column=1, sticky="nsew", padx=(8, 2), pady=(4, 2))
+        adv_right.grid(row=0, column=1, sticky="nsew", padx=(4, 2), pady=(4, 2))
 
         ppr_lag_row = ttk.Frame(adv_left, style="Card.TFrame")
         ppr_lag_row.pack(fill="x", pady=1)
-        ttk.Label(ppr_lag_row, text="Vi bước (PPR):", font=("Segoe UI", 9)).pack(side="left", padx=(0, 2))
+        ttk.Label(ppr_lag_row, text="Vi bước (PPR):", font=("Segoe UI", 8)).pack(side="left", padx=(0, 2))
         self.motor_ppr_selector = ttk.Combobox(
-            ppr_lag_row, textvariable=self.motor_ppr_var, values=("400", "4000"), width=5, state="readonly"
+            ppr_lag_row, textvariable=self.motor_ppr_var, values=("400", "4000"), width=4, font=("Segoe UI", 8), state="readonly"
         )
-        self.motor_ppr_selector.pack(side="left", padx=(0, 4))
+        self.motor_ppr_selector.pack(side="left", padx=(0, 3))
         self.motor_ppr_selector.bind("<<ComboboxSelected>>", lambda _e=None: self.set_motor_ppr(self.motor_ppr_var.get()))
         ToolTip(self.motor_ppr_selector, "Chọn vi bước xung lệnh STEP/PUL+ vào Driver HBS57 theo gạt DIP SW1..SW4 (mặc định 400 xung/vòng, hoặc 4000 xung/vòng); độc lập với đĩa quang Encoder 1000 PPR vật lý (STM32 TI12 x4 luôn đếm 4000 counts/vòng)")
-        ttk.Label(ppr_lag_row, text="Bù trễ bút (mm):", font=("Segoe UI", 9)).pack(side="left", padx=(0, 2))
-        self.entry_brush_lag = ttk.Entry(ppr_lag_row, textvariable=self.brush_lag_var, width=5)
+        ttk.Label(ppr_lag_row, text="Bù trễ bút (mm):", font=("Segoe UI", 8)).pack(side="left", padx=(0, 2))
+        self.entry_brush_lag = ttk.Entry(ppr_lag_row, textvariable=self.brush_lag_var, width=4, font=("Segoe UI", 8))
         self.entry_brush_lag.pack(side="left")
         self.entry_brush_lag.bind('<KeyRelease>', self._limits_edited)
         self.entry_brush_lag.bind('<<Paste>>', self._limits_edited)
@@ -5788,6 +6275,8 @@ class App(metaclass=_AppMeta):
         code = int(payload[0]) if isinstance(payload, (bytes, bytearray, memoryview)) and len(payload) > 0 else (
             int(payload) if isinstance(payload, int) else None
         )
+        if code == NACK_OUT_OF_ORDER:
+            return code, "OUT_OF_ORDER (sai thứ tự gói luồng, tự động tua lại Go-Back-N)"
         fn = _rt_sym("decode_nack_reason")
         if callable(fn):
             return code, fn(payload)
@@ -6096,7 +6585,11 @@ class App(metaclass=_AppMeta):
             return
         d = self.__dict__
         if d.get("use_pvt_var") is not None:
-            self.use_pvt_var.set(False)
+            self.use_pvt_var.set(True)
+        if d.get("use_host_q46_var") is not None:
+            self.use_host_q46_var.set(True)
+        if d.get("use_adaptive_pvt_var") is not None:
+            self.use_adaptive_pvt_var.set(True)
         if d.get("pvt_dt_ms_var") is not None:
             self.pvt_dt_ms_var.set("Tự động (Auto)")
         if d.get("shaper_mode_var") is not None:
@@ -6127,7 +6620,7 @@ class App(metaclass=_AppMeta):
             entry.insert(0, "10")
         self._limits_edited()
         self.calc_time_click_state = 0
-        self._note("Đã khôi phục bộ tham số chuẩn: 400 PPR, d = 2.0 mm, V max = 50 vòng/s, A max = 10 vòng/s², tắt PVT/ZVD/TOPP-RA, bù trễ = 0 mm · Bấm 'Kiểm tra quỹ đạo' để tính toán")
+        self._note("Đã khôi phục bộ tham số chuẩn: 400 PPR, d = 2.0 mm, V max = 50 vòng/s, A max = 10 vòng/s², bật PVT Q17.46 (0x2A) + Gom PVT thông minh, tắt ZVD/TOPP-RA, bù trễ = 0 mm · Bấm 'Kiểm tra quỹ đạo' để tính toán")
 
     def _clear_trajectory(self):
         d = self.__dict__
@@ -7544,14 +8037,41 @@ class App(metaclass=_AppMeta):
                     lbl._last_text = None
                 if "_cached_text" in ld:
                     lbl._cached_text = None
-        for v_name in ("summary", "_hw_mode_text_var", "hw_diagnostic_var", "pause_reply", "ping_rtt_var", "warning_text", "d2_info_text", "traj_badge_text", "bypass_warning_text", "feed_override_label_var", "tracking_rms_var", "workspace_clearance_var"):
+        for v_name in ("summary", "_hw_mode_text_var", "hw_diagnostic_var", "pause_reply", "ping_rtt_var", "conn_badge_var", "warning_text", "d2_info_text", "traj_badge_text", "bypass_warning_text", "feed_override_label_var", "tracking_rms_var", "workspace_clearance_var"):
             v_obj = d.get(v_name)
             if v_obj is not None and "_last_val" in v_obj.__dict__:
                 v_obj._last_val = None
+        self._last_conn_badge_state = None
         tl = d.get("traj_label")
         if tl is not None:
             tl._cached_text = None
             tl._last_pump_sig = None
+
+    @staticmethod
+    def _format_ping_rtt_text(rtt_ms):
+        val = max(0.05, float(rtt_ms))
+        return f"RTT: {val:.2f} ms" if val < 1.0 else f"RTT: {val:.1f} ms"
+
+    def _update_connection_badge_ui(self, connected=None):
+        d = self.__dict__
+        if connected is None:
+            link_obj = d.get("link")
+            is_conn = bool(link_obj is not None and link_obj.is_open)
+        else:
+            is_conn = bool(connected)
+        if d.get("_last_conn_badge_state") is is_conn:
+            return
+        self._last_conn_badge_state = is_conn
+        txt = "● ĐÃ KẾT NỐI" if is_conn else "○ CHƯA KẾT NỐI"
+        if "conn_badge_var" in d:
+            self._set_var_if_dirty("conn_badge_var", txt)
+        lbl = d.get("lbl_conn_badge")
+        if lbl is not None:
+            self._set_widget_config_if_dirty(
+                lbl, "lbl_conn_badge",
+                bg="#15803d" if is_conn else "#e2e8f0",
+                fg="white" if is_conn else "#475569",
+            )
 
     def _cancel_all_after_batch(self):
         d = self.__dict__
@@ -7625,7 +8145,7 @@ class App(metaclass=_AppMeta):
                         _sel_w.configure(state=_sel_st)
                 except Exception:
                     pass
-        for _lck_name in ("chk_use_zvd", "btn_teach_apply", "btn_teach_clear", "btn_teach_undo", "btn_teach_load", "entry_cart_jog_mm", "entry_cart_jog_deg"):
+        for _lck_name in ("chk_use_zvd", "btn_teach_apply", "btn_teach_clear", "btn_teach_undo", "btn_teach_load", "entry_cart_jog_mm", "entry_cart_jog_deg", "btn_run_t_local"):
             _lck_w = d.get(_lck_name)
             if _lck_w is not None:
                 try:
@@ -7978,6 +8498,7 @@ class App(metaclass=_AppMeta):
             self.run_started_at = None
             self.last_status = 0
             self.last_ping_ack = 0.0
+            self.two_way_verified = False
             self.last_actual = None
             self.last_target = None
             pings_dict = d.get("pings")
@@ -8045,6 +8566,7 @@ class App(metaclass=_AppMeta):
             self.opened_at = now_open
             self.app_version_deadline = now_open + 2.0
             self.connection_warned = False
+            self._update_connection_badge_ui(True)
             self._set_var_if_dirty("summary", f"Đã mở {port} ({baud} bps) · Chưa xác định phiên bản STM32 · đang hỏi board")
             self._set_var_if_dirty("hw_diagnostic_var", f"H723 @ 550 MHz: đang chờ gói DIAGNOSTIC (0x0A) @ {baud:,} bps")
             sum_var = d.get("summary")
@@ -8072,6 +8594,7 @@ class App(metaclass=_AppMeta):
             if btn_on is not None:
                 self._set_widget_config_if_dirty(btn_on, "btn_on_toggle", text="ON: TẮT", bg="#4b5563", fg="white", state="normal")
             self._reset_ui_shadow_caches()
+            self._update_connection_badge_ui(False)
             self.app_version_error = f"Lỗi kết nối COM: {exc}"
             self._set_warning("link", self.app_version_error)
             self._note_src(f"Lỗi kết nối cổng {port}: {exc}", "COM")
@@ -8175,6 +8698,8 @@ class App(metaclass=_AppMeta):
             pend_dict.clear()
         self.last_status = 0
         self.last_ping_ack = 0.0
+        self.two_way_verified = False
+        self.one_way_warned = False
         self.app_version = None
         self.source_app_version = None
         self.app_version_seq = None
@@ -8206,6 +8731,7 @@ class App(metaclass=_AppMeta):
         self._baud_rollback_silence_until = 0.0
         self._baud_rollback_ping_target = None
         self._reset_hardware_ui_failsafe()
+        self._update_connection_badge_ui(False)
         self._show_alarms(None)
         self._set_var_if_dirty("hw_diagnostic_var", "H723 @ 550 MHz: đã ngắt kết nối COM")
         self._set_var_if_dirty("summary", "MÔ PHỎNG / OFFLINE · đã ngắt COM · Chưa xác định phiên bản STM32 · encoder không hợp lệ")
@@ -8270,9 +8796,15 @@ class App(metaclass=_AppMeta):
             self._reset_hardware_ui_failsafe()
             self.last_status = 0
             self.last_ping_ack = 0.0
+            self.two_way_verified = False
+            self.one_way_warned = False
             self.app_version = None
             self.app_version_seq = None
             self._connected_port_name = None
+            self._update_connection_badge_ui(False)
+            if "ping_rtt_var" in d:
+                self._set_var_if_dirty("ping_rtt_var", "RTT: — ms")
+            self.ping_rtt_ms = None
             err_txt = f"Lỗi truyền COM: {exc}"
             self.app_version_error = err_txt
             self.on_status_deadline = 0.0
@@ -8441,8 +8973,7 @@ class App(metaclass=_AppMeta):
             on_sw.set(False)
             self._on_message(self._firmware_version_message(), "ĐIỀU KHIỂN")
             return
-        last_pa = d.get("last_ping_ack", 0.0)
-        if not last_pa or now - last_pa > .5:
+        if not self._is_ping_link_active():
             on_sw.set(False)
             self._on_message("Chỉ nhận STATUS một chiều; chưa có ACK PING từ STM32. Kiểm tra dây TX của bộ COM tới PA10 và GND.", "ĐIỀU KHIỂN")
             return
@@ -8516,6 +9047,11 @@ class App(metaclass=_AppMeta):
         if isinstance(valid_seqs, set):
             valid_seqs.clear()
         self.connection_warned = False
+        self.two_way_verified = True
+        self.one_way_warned = False
+        if not d.get("last_ping_ack"):
+            self.last_ping_ack = time.monotonic()
+        self._update_connection_badge_ui(True)
         self.version_confirmed = False if False else None
         self.app_version = version
         self.app_version_error = ""
@@ -11041,7 +11577,7 @@ class App(metaclass=_AppMeta):
         self._prepacked_pvt_view = memoryview(payload_bytes)
         batch_map = Link._pack_pvt_batch_map(pvt_segs, velocities_prescaled=False)
         self._prepacked_pvt_batch_map = batch_map
-        self._prepacked_pvt_batch_counts = tuple(v[2] for _, v in sorted(batch_map.items()))
+        self._prepacked_pvt_batch_counts = tuple(v[2] for v in batch_map.values())
         self._refresh_pvt_stream_slab(pvt_segs, precomputed_coalesced=precomputed_coalesced)
         link = self.__dict__.get("link")
         if link is not None:
@@ -12921,8 +13457,15 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             port_type = type(port).__name__
             if "Mock" in port_type or "Fake" in port_type or "Dummy" in port_type or "Virtual" in port_type:
                 return True
-        last_pa = d.get("last_ping_ack", 0.0)
-        return bool(last_pa and (time.monotonic() - last_pa <= 0.5))
+        now_p = time.monotonic()
+        link_pa = float(link_obj.__dict__.get("last_ping_ack", 0.0) or 0.0) if link_obj is not None else 0.0
+        link_2w_t = float(link_obj.__dict__.get("last_two_way_ack", 0.0) or 0.0) if link_obj is not None else 0.0
+        last_pa = max(float(d.get("last_ping_ack", 0.0) or 0.0), link_pa, link_2w_t)
+        if last_pa > 0.0 and (now_p - last_pa <= 2.0):
+            return True
+        is_2w = bool(d.get("two_way_verified", False) or (link_obj is not None and link_obj.__dict__.get("two_way_verified", False)))
+        last_st = float(d.get("last_status", 0.0) or 0.0)
+        return bool(is_2w and last_st > 0.0 and (now_p - last_st <= 1.5))
 
     def _missing_trajectory_params_hint(self):
         d = self.__dict__
@@ -14551,6 +15094,11 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             self.app_version_error = err_disc
                             self._set_warning("link", err_disc)
                             self.last_ping_ack = 0.0
+                            self.two_way_verified = False
+                            self.one_way_warned = False
+                            if "ping_rtt_var" in d:
+                                self._set_var_if_dirty("ping_rtt_var", "RTT: — ms")
+                            self.ping_rtt_ms = None
                             pings_dict = d.get("pings")
                             if pings_dict is not None:
                                 pings_dict.clear()
@@ -14559,6 +15107,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             self._connected_port_name = None
                             self._active_baud_rate = None
                             self._reset_hardware_ui_failsafe()
+                            self._update_connection_badge_ui(False)
                             self._show_alarms(None)
                             self.on_pending_seq = None
                             self._set_var_if_dirty("summary", "Mất kết nối · Chưa xác định phiên bản STM32 · encoder không hợp lệ")
@@ -14613,6 +15162,10 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                     else:
                                         self.last_diagnostic = payload
                             elif kind in (ACK, NACK):
+                                self.two_way_verified = True
+                                self.one_way_warned = False
+                                if float(stamp) > float(d.get("last_ping_ack", 0.0) or 0.0):
+                                    self.last_ping_ack = float(stamp)
                                 pend_map = d.get("pending")
                                 sent = pend_map.pop(seq, None) if pend_map is not None else None
                                 if kind == ACK and sent and sent[0] == PING:
@@ -14725,17 +15278,29 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                             self._update_control_buttons_interlock()
                                             self._note_src('Đã hoàn tất DỪNG LỆNH mềm (CLEAR_HELD): giữ nguyên Phanh (PB14): MỞ, ON: BẬT, ENA 1..6 và Bỏ qua ALARM', 'STM32')
                                 pings_dict = d.get("pings")
-                                if kind == ACK and pings_dict and seq in pings_dict and sent is None:
-                                    ping_sent_time = pings_dict.pop(seq, None)
+                                ping_sent_time = pings_dict.pop(seq, None) if (kind == ACK and pings_dict and sent is None) else None
+                                link_pa_obs = float(link.__dict__.get("last_ping_ack", 0.0) or 0.0) if link is not None else 0.0
+                                link_rtt_obs = link.__dict__.get("last_ping_rtt_ms") if link is not None else None
+                                if link_pa_obs > float(d.get("last_ping_ack", 0.0) or 0.0):
+                                    self.last_ping_ack = link_pa_obs
+                                if kind == ACK and sent is None and (ping_sent_time is not None or (link_pa_obs > 0.0 and abs(link_pa_obs - float(stamp)) <= 0.05)):
                                     self._baud_verify_state = None
-                                    self.last_ping_ack = stamp
+                                    self.last_ping_ack = max(float(d.get("last_ping_ack", 0.0) or 0.0), float(stamp))
+                                    self.two_way_verified = True
                                     self.one_way_warned = False
-                                    if ping_sent_time is not None:
-                                        rtt = max(0.0, (stamp - ping_sent_time) * 1000.0)
+                                    if link_rtt_obs is not None and float(link_rtt_obs) > 0.0:
+                                        rtt = max(0.05, float(link_rtt_obs))
+                                    elif ping_sent_time is not None:
+                                        raw_r = max(0.05, (float(stamp) - float(ping_sent_time)) * 1000.0)
+                                        prev_r = d.get("ping_rtt_ms")
+                                        rtt = (float(prev_r) * 0.65 + raw_r * 0.35) if (prev_r is not None and float(prev_r) > 0.0) else raw_r
+                                    else:
+                                        rtt = None
+                                    if rtt is not None:
                                         self.ping_rtt_ms = rtt
                                         rtt_var = d.get("ping_rtt_var")
                                         if rtt_var is not None:
-                                            rtt_txt = f"RTT: {rtt:.1f} ms"
+                                            rtt_txt = self._format_ping_rtt_text(rtt)
                                             if rtt_var.__dict__.get("_last_val") != rtt_txt:
                                                 rtt_var._last_val = rtt_txt
                                                 rtt_var.set(rtt_txt)
@@ -14931,6 +15496,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                             self._fallback_pvt_to_move(seq=seq, reason=reason, decoded_reason=decoded_reason)
                                     elif reason == NACK_QUEUE_FULL and d.get("running", False):
                                         self.queue_full_retries = d.get("queue_full_retries", 0) + 1
+                                    elif reason == NACK_OUT_OF_ORDER and d.get("running", False):
+                                        self.out_of_order_retries = d.get("out_of_order_retries", 0) + 1
                                 if kind == NACK and sent:
                                     reason, decoded_reason = self._decode_nack_detail(payload)
                                     is_feed_override_cmd = (sent[0] == FEED_OVERRIDE)
@@ -15153,9 +15720,28 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     self._note_src(f"Đã qua cửa sổ hoàn tác 550 ms; gửi PING/APP_VERSION_QUERY đồng bộ lại ở {rb_prev} bps", "COM")
                 except Exception:
                     pass
+            if is_open_now and link is not None:
+                l_pa_sync = float(link.__dict__.get("last_ping_ack", 0.0) or 0.0)
+                if l_pa_sync > float(d.get("last_ping_ack", 0.0) or 0.0):
+                    self.last_ping_ack = l_pa_sync
+                if link.__dict__.get("two_way_verified", False) and not d.get("two_way_verified", False):
+                    self.two_way_verified = True
+                    self.one_way_warned = False
+                l_rtt_sync = link.__dict__.get("last_ping_rtt_ms")
+                if l_rtt_sync is not None and float(l_rtt_sync) > 0.0:
+                    rtt_sync_val = max(0.05, float(l_rtt_sync))
+                    if d.get("ping_rtt_ms") != rtt_sync_val:
+                        self.ping_rtt_ms = rtt_sync_val
+                        rtt_var_s = d.get("ping_rtt_var")
+                        if rtt_var_s is not None:
+                            rtt_txt_s = self._format_ping_rtt_text(rtt_sync_val)
+                            if rtt_var_s.__dict__.get("_last_val") != rtt_txt_s:
+                                rtt_var_s._last_val = rtt_txt_s
+                                rtt_var_s.set(rtt_txt_s)
             if is_open_now and app_ver_now is not None and now - d.get("last_ping", 0.0) >= .1 and now >= float(d.get("_baud_rollback_silence_until", 0.0) or 0.0):
-                self.last_ping = now
-                self._send(PING)
+                if now - float(link.__dict__.get("last_heartbeat", 0.0) or 0.0) >= 0.15:
+                    self.last_ping = now
+                    self._send(PING)
             bv_state = d.get("_baud_verify_state")
             if is_open_now and isinstance(bv_state, tuple) and len(bv_state) >= 3:
                 bv_tgt, bv_prev, bv_stamp = int(bv_state[0]), int(bv_state[1]), float(bv_state[2])
@@ -15381,7 +15967,9 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                         self.connection_warned = True
                         self._note("Không nhận STATUS hợp lệ. Kiểm tra đúng cổng, baud, firmware đã nạp, TX/RX chéo và GND. Mở được COM chưa xác nhận MCU đang chạy.")
             elif (is_open_now and d.get("opened_at", 0.0) and
-                  now - d.get("opened_at", 0.0) > 2 and not self._is_ping_link_active() and
+                  now - d.get("opened_at", 0.0) > 2.5 and
+                  not bool(d.get("two_way_verified", False)) and
+                  not self._is_ping_link_active() and
                   not d.get("one_way_warned", False)):
                 self.one_way_warned = True
                 self._note("Chỉ nhận STATUS một chiều; chưa có ACK PING. Kiểm tra TX của bộ COM tới chân RX PA10 và GND.")
@@ -15749,8 +16337,19 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 w_cat, w_msg = get_diag_status_message(0)
             self._set_warning(w_cat, w_msg)
             self._show_alarms(f_val)
-            last_p_ack = d.get("last_ping_ack", 0.0)
-            link_text = "Hai chiều" if last_p_ack and stamp - last_p_ack <= .5 else "Chỉ nhận STATUS một chiều"
+            if link_st is not None and link_st.is_open:
+                self._update_connection_badge_ui(True)
+            last_p_ack = max(
+                float(d.get("last_ping_ack", 0.0) or 0.0),
+                float(link_st.__dict__.get("last_ping_ack", 0.0) or 0.0) if link_st is not None else 0.0,
+                float(link_st.__dict__.get("last_two_way_ack", 0.0) or 0.0) if link_st is not None else 0.0,
+            )
+            is_2way_st = bool(
+                d.get("two_way_verified", False)
+                or (link_st is not None and link_st.__dict__.get("two_way_verified", False))
+                or (last_p_ack > 0.0 and (stamp - last_p_ack <= 2.0))
+            )
+            link_text = "Hai chiều" if is_2way_st else "Chỉ nhận STATUS một chiều"
             dma_health = "DMA Stepping: OK" if (flags_val & 0x02 or q_est >= 0) else "DMA Stepping: Sẵn sàng"
 
             sum_key = (version, d.get("app_version"), d.get("source_app_version"), on, homed_flag, f_val, paused_now, pausing_now, fw_moving, q_est,

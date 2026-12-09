@@ -662,7 +662,7 @@ def test_section10_realtime_hmi_4ms_auto_2mbps_and_silicon_health_ui():
         txt_ok = app._apply_silicon_diagnostic_ui(diag_ok)
         assert txt_ok is not None
         assert "44°C" in txt_ok and "3.30V" in txt_ok and "CORDIC: OK" in txt_ok
-        assert "FMAC: OK" in txt_ok and "IOComp: OK" in txt_ok and "PVT×3" in txt_ok
+        assert "FMAC: OK" in txt_ok and "IOComp: OK" in txt_ok and ("Q46·Host" in txt_ok or "PVT×3" in txt_ok)
         assert str(app.lbl_hw_diagnostic.cget("foreground")) == "#0f766e"
 
         # 2. Warning state (temp >= 75 or FMAC fail) -> #b45309 (never forbidden #d97706)

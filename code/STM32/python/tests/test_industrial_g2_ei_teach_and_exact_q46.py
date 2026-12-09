@@ -816,8 +816,8 @@ def test_3d_tcp_speed_heatmap_profile_rendering_and_fast_60fps():
         plt.close(c3d.fig)
 
     # Verify views.show_3d_robot & views.show_simulation Speed Heatmap integration
-    import tkinter as tk
-    root_v = tk.Tk()
+    import realtime
+    root_v = realtime.create_root()
     root_v.withdraw()
     try:
         w_live = views.show_3d_robot(root_v)

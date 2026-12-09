@@ -515,14 +515,25 @@ def ik_lien_tuc(Rs, Ps, q0, _isfinite=math.isfinite, _pi=math.pi, _rad5=math.rad
     loi.append((k, ly_do))
     ung.append(None)
     continue
-  if len(refs_prev) > 1 or bool((_abs(c[:, 4]) <= 0.0001).any()):
+  d6_k = D[5]
+  xc_k = float(Ps_py[k][0]) - d6_k * float(Rs_py[k][0][2])
+  yc_k = float(Ps_py[k][1]) - d6_k * float(Rs_py[k][1][2])
+  near_sing_k = bool((_abs(c[:, 4]) <= 0.0001).any()) or (xc_k * xc_k + yc_k * yc_k <= 1e-16)
+  if near_sing_k and len(refs_prev) > 1:
    rows_merged = [row for row in c]
+   seen_seeds = set()
    for r_seed in refs_prev[1:]:
+    sk = (round(r_seed[0], 5), round(r_seed[3], 5), round(r_seed[5], 5))
+    if sk in seen_seeds:
+     continue
+    seen_seeds.add(sk)
     c_extra, _ = _ung_vien_fn(Rs_py[k], Ps_py[k], r_seed)
     if c_extra is not None:
+     ex_arr = _asarray(rows_merged, dtype=_f64)
      for row_e in c_extra:
-      if not any((max((abs(float(row_e[j] - r_ex[j])) for j in range(6))) < 1e-11 for r_ex in rows_merged)):
+      if not bool(_any(np.max(_abs(ex_arr - row_e[None, :]), axis=1) < 1e-11)):
        rows_merged.append(row_e)
+       ex_arr = _asarray(rows_merged, dtype=_f64)
    c = _asarray(rows_merged, dtype=_f64)
   if len(c) > max_m:
    max_m = len(c)

@@ -53,6 +53,9 @@ _PLOT_DATA_EXPORTS = frozenset((
     "_SPEED_HEATMAP_LUT_256", "_get_speed_heatmap_lut", "_get_speed_heatmap_lut_256",
     "map_speeds_to_rgba_lut", "map_speed_heatmap_rgba_lut", "PlotData", "compute_tracking_rms_deg",
     "DRAG_LOD_POINT_THRESHOLD", "DRAG_LOD_MAX_SEGMENTS", "DRAG_LOD_RESTORE_MS", "decimate_drag_lod_points",
+    "_configure_2d_axis_plain_no_offset", "_autoscale_2d_y_with_floor",
+    "MIN_Y_SPAN_ANGLE_DEG", "MIN_Y_SPAN_XYZ_MM", "MIN_Y_SPAN_VELOCITY", "MIN_Y_SPAN_ACCEL",
+    "resolve_step_scales", "steps_to_degrees_batch", "commanded_steps_to_deg", "compute_home_steps_for_scales",
 ))
 def __getattr__(name):
     if name in _PLOT_DATA_EXPORTS:
@@ -560,6 +563,34 @@ def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, r
         axes_list = list(axes_or_ax)
     else:
         axes_list = [axes_or_ax]
+    if not is_3d:
+        for _ax_item in axes_list:
+            if _ax_item is not None:
+                try:
+                    _ax_item.ticklabel_format(axis="both", style="plain", useOffset=False)
+                except Exception:
+                    pass
+                for _axis_obj in (getattr(_ax_item, "xaxis", None), getattr(_ax_item, "yaxis", None)):
+                    if _axis_obj is not None:
+                        try:
+                            _fmt = _axis_obj.get_major_formatter()
+                            if hasattr(_fmt, "set_useOffset"):
+                                _fmt.set_useOffset(False)
+                            if hasattr(_fmt, "set_scientific"):
+                                _fmt.set_scientific(False)
+                        except Exception:
+                            pass
+    def _mark_dothi_manual_view():
+        if is_3d:
+            return
+        dothi_obj = getattr(win, "dothi", None)
+        if dothi_obj is not None:
+            dothi_obj._user_view_locked = True
+            if hasattr(dothi_obj, "_chrome_dirty"):
+                dothi_obj._chrome_dirty = True
+            for _fc in getattr(dothi_obj, "fast_caches", ()):
+                if hasattr(_fc, "mark_dirty"):
+                    _fc.mark_dirty()
     ctrl_bar = parent_frame if parent_frame is not None else ttk.Frame(win, padding=(14, 6, 14, 4))
     if parent_frame is None:
         ctrl_bar.pack(fill="x", padx=(14, 14), pady=(6, 4))
@@ -645,6 +676,7 @@ def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, r
                     cy = 0.5 * (y0 + y1)
                     hh = max(1e-6, 0.5 * (y1 - y0) * float(sy))
                     ax.set_ylim(cy - hh, cy + hh)
+            _mark_dothi_manual_view()
         if canvas is not None:
             canvas.draw_idle()
     def zoom_in():
@@ -686,6 +718,7 @@ def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, r
                     y0, y1 = ax.get_ylim()
                     dy = (y1 - y0) * float(dy_frac)
                     ax.set_ylim(y0 + dy, y1 + dy)
+            _mark_dothi_manual_view()
         if canvas is not None:
             canvas.draw_idle()
     def pan_left():
@@ -717,6 +750,7 @@ def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, r
                 if ax is not None and ax.get_visible():
                     y0, y1 = ax.get_ylim()
                     ax.set_ylim(y1, y0)
+            _mark_dothi_manual_view()
         if canvas is not None:
             canvas.draw_idle()
     def do_reset():
@@ -794,60 +828,268 @@ def attach_unified_view_controls(win, fig, axes_or_ax, canvas, *, is_3d=False, r
         pass
     return ctrl_bar
 
+def _clip_polyline_to_3d_box(xyz, bmin, bmax):
+    pts = np.asarray(xyz, dtype=np.float64)
+    n = len(pts)
+    if n == 0:
+        return np.empty((0, 3), dtype=np.float64)
+    in_box = np.all((pts >= bmin) & (pts <= bmax), axis=1)
+    if bool(np.all(in_box)):
+        return pts.copy()
+    out = []
+    nan_pt = (np.nan, np.nan, np.nan)
+    has_open = False
+    for i in range(n - 1):
+        p0 = pts[i]
+        p1 = pts[i + 1]
+        if in_box[i] and in_box[i + 1]:
+            if not has_open:
+                out.append((float(p0[0]), float(p0[1]), float(p0[2])))
+                has_open = True
+            out.append((float(p1[0]), float(p1[1]), float(p1[2])))
+            continue
+        u0, u1 = 0.0, 1.0
+        ok = True
+        for c in range(3):
+            d = float(p1[c] - p0[c])
+            if abs(d) < 1e-12:
+                if float(p0[c]) < float(bmin[c]) or float(p0[c]) > float(bmax[c]):
+                    ok = False
+                    break
+            else:
+                t_lo = (float(bmin[c]) - float(p0[c])) / d
+                t_hi = (float(bmax[c]) - float(p0[c])) / d
+                if t_lo > t_hi:
+                    t_lo, t_hi = t_hi, t_lo
+                if t_lo > u0:
+                    u0 = t_lo
+                if t_hi < u1:
+                    u1 = t_hi
+                if u0 > u1:
+                    ok = False
+                    break
+        if ok and u0 <= u1:
+            q0 = p0 + u0 * (p1 - p0)
+            q1 = p0 + u1 * (p1 - p0)
+            if u0 > 1e-9 or not has_open:
+                if has_open:
+                    out.append(nan_pt)
+                out.append((float(q0[0]), float(q0[1]), float(q0[2])))
+            out.append((float(q1[0]), float(q1[1]), float(q1[2])))
+            if u1 < 1.0 - 1e-9:
+                out.append(nan_pt)
+                has_open = False
+            else:
+                has_open = True
+        elif has_open:
+            out.append(nan_pt)
+            has_open = False
+    if out and not np.isfinite(out[-1][0]):
+        out.pop()
+    return np.asarray(out, dtype=np.float64) if out else np.empty((0, 3), dtype=np.float64)
+
+def _split_pen_strokes_and_lifts_3d(xyz, z_thresh=0.5, max_xy_jump=15.0):
+    pts = np.asarray(xyz, dtype=np.float64)
+    z_vals = pts[:, 2]
+    pen_down = z_vals <= float(z_thresh)
+    down_rows = []
+    up_rows = []
+    nan_pt = (np.nan, np.nan, np.nan)
+    down_open = False
+    up_open = False
+    for i in range(len(pts) - 1):
+        p0 = (float(pts[i, 0]), float(pts[i, 1]), float(pts[i, 2]))
+        p1 = (float(pts[i + 1, 0]), float(pts[i + 1, 1]), float(pts[i + 1, 2]))
+        if pen_down[i] and pen_down[i + 1] and math.hypot(p1[0] - p0[0], p1[1] - p0[1]) <= max_xy_jump:
+            if up_open:
+                up_rows.append(nan_pt)
+                up_open = False
+            if not down_open:
+                down_rows.append(p0)
+                down_open = True
+            down_rows.append(p1)
+        else:
+            if down_open:
+                down_rows.append(nan_pt)
+                down_open = False
+            if np.isfinite(p0[0]) and np.isfinite(p1[0]):
+                if not up_open:
+                    up_rows.append(p0)
+                    up_open = True
+                up_rows.append(p1)
+            elif up_open:
+                up_rows.append(nan_pt)
+                up_open = False
+    if down_rows and not np.isfinite(down_rows[-1][0]):
+        down_rows.pop()
+    if up_rows and not np.isfinite(up_rows[-1][0]):
+        up_rows.pop()
+    down_arr = np.asarray(down_rows, dtype=np.float64) if down_rows else np.empty((0, 3), dtype=np.float64)
+    up_arr = np.asarray(up_rows, dtype=np.float64) if up_rows else np.empty((0, 3), dtype=np.float64)
+    return down_arr, up_arr, pen_down
+
 def show_path(root, points):
+    from matplotlib.ticker import MaxNLocator
     from .plot_data import _close_mpl_figure, _teardown_mpl_tk_widgets, decimate_min_max_pixels
     _, _, xyz, R_tcp, _ = _normalize_trajectory_poses_for_3d(points, min_points=2, need_joints=False)
     win = tk.Toplevel(root); win.title('OFFLINE · Đường quỹ đạo TCP theo thông số DH'); win.geometry('1020x760')
     top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 4))
     top_ctrl.pack(fill='x')
-    fig = Figure(figsize=(9,6)); ax = fig.add_subplot(111,projection='3d')
-    if len(xyz) > 2000:
-        _, xyz_line = decimate_min_max_pixels(np.arange(len(xyz), dtype=np.float64), xyz, pixel_width=950)
+    fig = Figure(figsize=(9, 6)); ax = fig.add_subplot(111, projection='3d')
+    fig.subplots_adjust(left=0.04, right=0.96, bottom=0.06, top=0.90)
+
+    z_vals = xyz[:, 2]
+    z_min_all = float(np.min(z_vals))
+    z_max_all = float(np.max(z_vals))
+    z_write_thr = 0.5
+    pen_down_mask = z_vals <= z_write_thr
+    is_writing_traj = bool(np.count_nonzero(pen_down_mask) >= 4 and np.any(z_vals > z_write_thr) and (z_max_all - z_min_all) > 1.0)
+
+    if is_writing_traj:
+        down_idx = np.flatnonzero(pen_down_mask)
+        p_down = xyz[down_idx]
+        z_interior = z_vals[int(down_idx[0]) : int(down_idx[-1]) + 1]
+        z_lift_ref = float(np.percentile(z_interior, 98.0)) if len(z_interior) >= 4 else float(np.max(z_interior))
+        z_lift_top = max(float(np.max(p_down[:, 2])) + 4.0, min(max(z_lift_ref, 8.0), 45.0))
+        w_min = p_down.min(axis=0)
+        w_max = p_down.max(axis=0)
+        mid = 0.5 * (w_min + w_max)
+        span_x = max(20.0, float(w_max[0] - w_min[0]) * 1.14)
+        span_y = max(20.0, float(w_max[1] - w_min[1]) * 1.18)
+        z_span_eff = max(12.0, z_lift_top - float(w_min[2]))
+        span_z = max(20.0, z_span_eff * 1.55)
+        init_xlim = (float(mid[0] - 0.5 * span_x), float(mid[0] + 0.5 * span_x))
+        init_ylim = (float(mid[1] - 0.5 * span_y), float(mid[1] + 0.5 * span_y))
+        init_zlim = (float(w_min[2] - 0.20 * span_z), float(w_min[2] + 0.80 * span_z))
+        bmin = np.array([init_xlim[0], init_ylim[0], init_zlim[0]], dtype=np.float64)
+        bmax = np.array([init_xlim[1], init_ylim[1], init_zlim[1]], dtype=np.float64)
+
+        down_arr, up_raw_arr, _ = _split_pen_strokes_and_lifts_3d(xyz, z_thresh=z_write_thr, max_xy_jump=15.0)
+        up_clipped = _clip_polyline_to_3d_box(up_raw_arr, bmin, bmax) if len(up_raw_arr) else up_raw_arr
+        if len(up_clipped) >= 2:
+            ax.plot(
+                up_clipped[:, 0], up_clipped[:, 1], up_clipped[:, 2],
+                color='#2563eb', linestyle='--', linewidth=0.75, alpha=0.22, zorder=3,
+                label='Đường nhấc bút (Z > 0.5 mm)',
+            )
+        if len(down_arr) >= 2:
+            ax.plot(
+                down_arr[:, 0], down_arr[:, 1], down_arr[:, 2],
+                color='#dc2626', linewidth=2.4, alpha=0.98, zorder=12,
+                label='Nét viết chữ hạ bút (TCP)',
+            )
+        ax.plot(*p_down[[0, -1]].T, linestyle='None', marker='x', color='#16a34a', markersize=6.5, zorder=13, label='Đầu và cuối')
+
+        in_box_mask = np.all((xyz >= bmin) & (xyz <= bmax), axis=1)
+        xyz_triad = xyz[in_box_mask] if np.count_nonzero(in_box_mask) >= 2 else p_down
+        R_triad = R_tcp[in_box_mask] if (R_tcp is not None and len(R_tcp) == len(xyz) and np.count_nonzero(in_box_mask) >= 2) else R_tcp
+        raw_span = max(span_x, span_y)
+        raw_radius = 0.5 * raw_span
+        max_xy = max(span_x, span_y, 1.0)
+        box_aspect = (
+            max(0.28, span_x / max_xy),
+            max(0.28, span_y / max_xy),
+            max(0.22, min(0.42, span_z / max_xy)),
+        )
+        k_sl = max(4, min(40, len(p_down) // 8))
+        c_start = np.median(p_down[:k_sl, :2], axis=0)
+        c_end = np.median(p_down[-k_sl:, :2], axis=0)
+        dx_lr = float(c_end[0] - c_start[0])
+        dy_lr = float(c_end[1] - c_start[1])
+        init_azim = math.degrees(math.atan2(-dx_lr, dy_lr)) if math.hypot(dx_lr, dy_lr) > 5.0 else (-90.0 if span_x >= span_y else 180.0)
+        init_elev = 62.0
+        middle = np.array([0.5 * (init_xlim[0] + init_xlim[1]), 0.5 * (init_ylim[0] + init_ylim[1]), 0.5 * (init_zlim[0] + init_zlim[1])], dtype=np.float64)
+        exp_xlim, exp_ylim, exp_zlim = init_xlim, init_ylim, init_zlim
+        win._clean_pen_3d_ready = True
     else:
-        xyz_line = xyz
-    ax.plot(*xyz_line.T, label='Đường TCP kế hoạch')
-    pts_scat = xyz if len(xyz) <= 1500 else xyz[np.unique(np.linspace(0, len(xyz) - 1, 1500).astype(int))]
-    ax.plot(*pts_scat.T, linestyle='None', marker='o', markersize=2.2, label='Điểm đã kiểm tra')
-    ax.plot(*xyz[[0,-1]].T, linestyle='None', marker='x', markersize=6.5, label='Đầu và cuối')
-    has_ori_var = bool(len(R_tcp) >= 2 and float(np.max(np.linalg.norm(R_tcp - R_tcp[0], axis=(1, 2)))) > 0.015)
-    raw_span = float(np.ptp(xyz, axis=0).max())
-    raw_radius = max(1.0, 0.5 * raw_span) * 1.05
+        if len(xyz) > 2000:
+            _, xyz_line = decimate_min_max_pixels(np.arange(len(xyz), dtype=np.float64), xyz, pixel_width=950)
+        else:
+            xyz_line = xyz
+        ax.plot(*xyz_line.T, label='Đường TCP kế hoạch')
+        pts_scat = xyz if len(xyz) <= 1500 else xyz[np.unique(np.linspace(0, len(xyz) - 1, 1500).astype(int))]
+        ax.plot(*pts_scat.T, linestyle='None', marker='o', markersize=2.2, label='Điểm đã kiểm tra')
+        ax.plot(*xyz[[0, -1]].T, linestyle='None', marker='x', markersize=6.5, label='Đầu và cuối')
+        xyz_triad = xyz
+        R_triad = R_tcp
+        raw_span = float(np.ptp(xyz, axis=0).max())
+        raw_radius = max(10.0, 0.5 * raw_span) * 1.05
+        middle = (xyz.min(axis=0) + xyz.max(axis=0)) / 2.0
+        box_aspect = (1, 1, 1)
+        init_elev, init_azim = 30.0, -60.0
+        win._clean_pen_3d_ready = False
+
+    has_ori_var = bool(R_tcp is not None and len(R_tcp) >= 2 and float(np.max(np.linalg.norm(R_tcp - R_tcp[0], axis=(1, 2)))) > 0.015)
     triad_len = min(35.0, max(4.0, 0.14 * raw_radius)) if raw_span > 1e-3 else 20.0
-    tx_seg, ty_seg, tz_seg = _build_triad_segments(xyz, R_tcp, axis_len=triad_len, max_markers=12)
-    triad_x, = ax.plot(tx_seg[:, 0], tx_seg[:, 1], tx_seg[:, 2], color='#ef4444', lw=1.3, alpha=0.85, label='Trục TCP X (Đỏ)')
-    triad_y, = ax.plot(ty_seg[:, 0], ty_seg[:, 1], ty_seg[:, 2], color='#22c55e', lw=1.3, alpha=0.85, label='Trục TCP Y (Xanh lá)')
-    triad_z, = ax.plot(tz_seg[:, 0], tz_seg[:, 1], tz_seg[:, 2], color='#2563eb', lw=1.5, alpha=0.90, label='Trục TCP Z (Mũi công cụ)')
-    show_ori_var = tk.BooleanVar(master=win, value=has_ori_var)
+    tx_seg, ty_seg, tz_seg = _build_triad_segments(xyz_triad, R_triad, axis_len=triad_len, max_markers=12)
+    triad_labels = ('Trục TCP X (Đỏ)', 'Trục TCP Y (Xanh lá)', 'Trục TCP Z (Mũi công cụ)')
+    show_ori_init = bool(has_ori_var and not is_writing_traj)
+    triad_x, = ax.plot(tx_seg[:, 0], tx_seg[:, 1], tx_seg[:, 2], color='#ef4444', lw=1.3, alpha=0.85, label=triad_labels[0] if show_ori_init else ('_' + triad_labels[0]))
+    triad_y, = ax.plot(ty_seg[:, 0], ty_seg[:, 1], ty_seg[:, 2], color='#22c55e', lw=1.3, alpha=0.85, label=triad_labels[1] if show_ori_init else ('_' + triad_labels[1]))
+    triad_z, = ax.plot(tz_seg[:, 0], tz_seg[:, 1], tz_seg[:, 2], color='#2563eb', lw=1.5, alpha=0.90, label=triad_labels[2] if show_ori_init else ('_' + triad_labels[2]))
+    show_ori_var = tk.BooleanVar(master=win, value=show_ori_init)
     for _ta in (triad_x, triad_y, triad_z):
-        _ta.set_visible(has_ori_var)
-    middle = (xyz.min(axis=0)+xyz.max(axis=0))/2
-    radius = max(raw_radius, triad_len * 1.35) if has_ori_var else raw_radius
-    exp_radius = max(raw_radius, triad_len * 1.35)
+        _ta.set_visible(show_ori_init)
+    _orig_ax_legend = ax.legend
+    def _clean_dedup_legend(*l_args, **l_kwargs):
+        if not l_args:
+            h_all, lb_all = ax.get_legend_handles_labels()
+            seen_lb = set()
+            h_keep, lb_keep = [], []
+            for h_i, lb_i in zip(h_all, lb_all):
+                if not lb_i or lb_i.startswith('_') or not getattr(h_i, 'get_visible', lambda: True)():
+                    continue
+                if lb_i not in seen_lb:
+                    seen_lb.add(lb_i)
+                    h_keep.append(h_i)
+                    lb_keep.append(lb_i)
+            if h_keep:
+                return _orig_ax_legend(h_keep, lb_keep, **l_kwargs)
+        return _orig_ax_legend(*l_args, **l_kwargs)
+    ax.legend = _clean_dedup_legend
+    if not is_writing_traj:
+        radius = max(raw_radius, triad_len * 1.35) if has_ori_var else raw_radius
+        exp_radius = max(raw_radius, triad_len * 1.35)
+        init_xlim = (float(middle[0] - radius), float(middle[0] + radius))
+        init_ylim = (float(middle[1] - radius), float(middle[1] + radius))
+        init_zlim = (float(middle[2] - radius), float(middle[2] + radius))
+        exp_xlim = (float(middle[0] - exp_radius), float(middle[0] + exp_radius))
+        exp_ylim = (float(middle[1] - exp_radius), float(middle[1] + exp_radius))
+        exp_zlim = (float(middle[2] - exp_radius), float(middle[2] + exp_radius))
     def _toggle_ori_arrows():
         vis = bool(show_ori_var.get())
-        for _ta in (triad_x, triad_y, triad_z):
+        for _ta, _tlb in zip((triad_x, triad_y, triad_z), triad_labels):
             _ta.set_visible(vis)
+            _ta.set_label(_tlb if vis else ('_' + _tlb))
         if vis:
-            ax.set(
-                xlim=(middle[0] - exp_radius, middle[0] + exp_radius),
-                ylim=(middle[1] - exp_radius, middle[1] + exp_radius),
-                zlim=(middle[2] - exp_radius, middle[2] + exp_radius),
-            )
+            ax.set(xlim=exp_xlim, ylim=exp_ylim, zlim=exp_zlim)
+        leg_cur = ax.get_legend()
+        leg_vis = bool(leg_cur.get_visible()) if leg_cur is not None else True
+        new_leg = ax.legend(fontsize=8, loc='upper right')
+        if new_leg is not None:
+            new_leg.set_visible(leg_vis)
         canvas.draw_idle()
     ttk.Checkbutton(top_ctrl, text='Hướng TCP (RPY)', variable=show_ori_var, command=_toggle_ori_arrows).pack(side='left', padx=4)
-    ax.set(xlabel='X (mm)',ylabel='Y (mm)',zlabel='Z (mm)')
-    init_xlim = (middle[0]-radius,middle[0]+radius)
-    init_ylim = (middle[1]-radius,middle[1]+radius)
-    init_zlim = (middle[2]-radius,middle[2]+radius)
-    ax.set(xlim=init_xlim,ylim=init_ylim,zlim=init_zlim)
-    ax.set_box_aspect((1,1,1)); ax.legend(fontsize=8)
+    ax.set_xlabel('X (mm)', labelpad=9)
+    ax.set_ylabel('Y (mm)', labelpad=11)
+    ax.set_zlabel('Z (mm)', labelpad=9)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=5))
+    ax.zaxis.set_major_locator(MaxNLocator(nbins=4))
+    ax.tick_params(axis='x', pad=3)
+    ax.tick_params(axis='y', pad=4)
+    ax.tick_params(axis='z', pad=4)
+    ax.set(xlim=init_xlim, ylim=init_ylim, zlim=init_zlim)
+    ax.set_box_aspect(box_aspect)
+    ax.view_init(elev=init_elev, azim=init_azim)
+    ax.legend(fontsize=8, loc='upper right')
     fig.suptitle('MÔ PHỎNG / OFFLINE · Đường quỹ đạo TCP 3D kế hoạch')
-    canvas = FigureCanvasTkAgg(fig,master=win); canvas.get_tk_widget().pack(fill='both',expand=True)
-    toolbar = NavigationToolbar2Tk(canvas,win)
+    canvas = FigureCanvasTkAgg(fig, master=win); canvas.get_tk_widget().pack(fill='both', expand=True)
+    toolbar = NavigationToolbar2Tk(canvas, win)
     _cids_path = []
     def _reset_path_view():
         ax.set(xlim=init_xlim, ylim=init_ylim, zlim=init_zlim)
-        ax.view_init(elev=30, azim=-60)
+        ax.view_init(elev=init_elev, azim=init_azim)
         canvas.draw_idle()
     try:
         ax.mouse_init()
@@ -2925,6 +3167,9 @@ def transfer_decimated_telemetry_to_joint(dothi, telemetry_data, *, preserve_vie
             kw["raw_times"] = telemetry_data.get("t_raw")
         elif telemetry_data.get("raw_times") is not None:
             kw["raw_times"] = telemetry_data.get("raw_times")
+        for _sc_k in ("step_scales", "enc_scales", "commanded_steps", "stm_steps", "encoder_counts", "enc_counts", "ppr", "k6_ppr"):
+            if telemetry_data.get(_sc_k) is not None:
+                kw[_sc_k] = telemetry_data.get(_sc_k)
         t_stm = telemetry_data.get("t_stm")
         t_enc = telemetry_data.get("t_enc")
         if t_stm is not None or t_enc is not None:
@@ -2988,7 +3233,7 @@ def transfer_decimated_telemetry_to_cartesian(dothi, telemetry_data, *, preserve
                 if telemetry_data.get(t_k) is not None:
                     times_val = telemetry_data.get(t_k)
                     break
-        for opt_k in ("t_xyz", "xyz_calc", "calc_xyz", "stm_xyz", "xyz_stm", "enc_xyz", "xyz_enc", "rpy_calc", "rpy_stm", "rpy_enc", "stm_times", "t_stm", "enc_times", "t_enc", "calc_times", "t_calc", "q_calc", "q_stm", "q_enc", "joint_angles"):
+        for opt_k in ("t_xyz", "xyz_calc", "calc_xyz", "stm_xyz", "xyz_stm", "enc_xyz", "xyz_enc", "rpy_calc", "rpy_stm", "rpy_enc", "stm_times", "t_stm", "enc_times", "t_enc", "calc_times", "t_calc", "q_calc", "q_stm", "q_enc", "joint_angles", "step_scales", "enc_scales", "commanded_steps", "stm_steps", "encoder_counts", "enc_counts", "ppr", "k6_ppr"):
             if opt_k in telemetry_data and telemetry_data.get(opt_k) is not None:
                 kw[opt_k] = telemetry_data.get(opt_k)
             elif opt_k in ("xyz_calc", "calc_xyz") and opt_k in telemetry_data:
@@ -3061,9 +3306,9 @@ def decimate_minmax_envelope_batch(times, values, target_points=2000):
     is_1d = (y.ndim == 1)
     y_2d = y[:, None] if is_1d else y
     cols = y_2d.shape[1]
-    s_chk = float(np.sum(y_2d))
-    all_fin = bool(np.isfinite(s_chk) or np.all(np.isfinite(y_2d)))
-    fin_mask = None if all_fin else np.isfinite(y_2d)
+    s_chk = float(np.sum(y_2d)) + float(np.sum(t))
+    all_fin = bool(np.isfinite(s_chk) or (np.all(np.isfinite(y_2d)) and np.all(np.isfinite(t))))
+    fin_mask = None if all_fin else (np.isfinite(y_2d) & np.isfinite(t)[:, None])
     y_min_work = y_2d if all_fin else np.where(fin_mask, y_2d, np.inf)
     y_max_work = y_2d if all_fin else np.where(fin_mask, y_2d, -np.inf)
     nonfin_parts = []
@@ -3078,73 +3323,60 @@ def decimate_minmax_envelope_batch(times, values, target_points=2000):
             if len(next_idx) > 0:
                 nonfin_parts.append(next_idx)
     nonfin_unique = np.unique(np.concatenate(nonfin_parts)) if nonfin_parts else np.empty(0, dtype=np.intp)
-    budget = max(2, target_pts - 2 - len(nonfin_unique))
-    n_bins = max(1, min(n // 2, budget // 2 if cols == 1 else max(budget // max(2, 2 * cols), budget // 4)))
-    keep_idx = None
-    for _ in range(2):
-        bin_sz = max(1, n // n_bins)
-        nb = max(1, min(n_bins, n // bin_sz))
-        usable = nb * bin_sz
-        base_off = (np.arange(nb, dtype=np.intp) * bin_sz)[:, None]
-        idx_min = (base_off + np.argmin(y_min_work[:usable].reshape(nb, bin_sz, cols), axis=1)).ravel()
-        idx_max = (base_off + np.argmax(y_max_work[:usable].reshape(nb, bin_sz, cols), axis=1)).ravel()
-        parts = [np.array([0, n - 1], dtype=np.intp), idx_min, idx_max]
-        if usable < n:
-            parts.append(usable + np.argmin(y_min_work[usable:], axis=0).ravel())
-            parts.append(usable + np.argmax(y_max_work[usable:], axis=0).ravel())
-        if len(nonfin_unique) > 0:
-            parts.append(nonfin_unique)
-        keep_idx = np.unique(np.concatenate(parts))
-        cur_len = len(keep_idx)
-        min_want = int(np.ceil(0.75 * target_pts))
-        if min_want <= cur_len <= target_pts:
-            break
-        ext_cnt = max(1, cur_len - 2 - len(nonfin_unique))
-        target_ext = max(2, int(0.88 * budget))
-        new_bins = max(1, min(n // 2, int(round(nb * target_ext / ext_cnt))))
-        if new_bins == nb:
-            break
-        n_bins = new_bins
-    min_floor = min(n, int(np.ceil(0.70 * target_pts)))
+    if target_pts >= 256:
+        tail_span = min(max(16, int(round(0.12 * n))), max(target_pts // 4, int(round(0.10 * n))))
+        tail_budget = min(tail_span, max(160, int(round(0.24 * target_pts))))
+        tail_start = max(0, n - tail_span)
+        tail_grid = np.linspace(tail_start, n - 1, tail_budget, dtype=np.intp)
+    else:
+        tail_grid = np.array([n - 1], dtype=np.intp)
+    nf_cap = min(len(nonfin_unique), target_pts // 3)
+    budget = max(4, target_pts - 2 - nf_cap - (len(tail_grid) if len(tail_grid) > 1 else 0))
+    n_bins = max(2, min(n // 2, budget // 2 if cols == 1 else max(budget // max(2, 2 * cols), budget // 3)))
+    bin_sz = max(1, (n + n_bins - 1) // n_bins)
+    nb = max(1, n // bin_sz)
+    usable = nb * bin_sz
+    base_off = (np.arange(nb, dtype=np.intp) * bin_sz)[:, None]
+    idx_min = (base_off + np.argmin(y_min_work[:usable].reshape(nb, bin_sz, cols), axis=1)).ravel()
+    idx_max = (base_off + np.argmax(y_max_work[:usable].reshape(nb, bin_sz, cols), axis=1)).ravel()
+    parts = [np.array([0, n - 1], dtype=np.intp), idx_min, idx_max, tail_grid]
+    if usable < n:
+        parts.append(np.arange(usable, n, dtype=np.intp))
+    if len(nonfin_unique) > 0:
+        parts.append(nonfin_unique)
+    keep_idx = np.unique(np.concatenate(parts))
+    min_floor = min(n, int(np.ceil(0.80 * target_pts)))
     if len(keep_idx) < min_floor:
         grid_idx = np.linspace(0, n - 1, target_pts, dtype=np.intp)
         keep_idx = np.unique(np.concatenate((keep_idx, grid_idx)))
     if len(keep_idx) > target_pts:
-        g_ext = np.unique(np.concatenate((
+        mand_parts = [
             np.array([0, n - 1], dtype=np.intp),
             np.argmin(y_min_work, axis=0).ravel(),
             np.argmax(y_max_work, axis=0).ravel(),
-        )))
+        ]
         if len(nonfin_unique) > 0:
-            rem_nf = max(0, target_pts - len(g_ext))
-            nf_pick = nonfin_unique[:rem_nf]
-            mand = np.unique(np.concatenate((g_ext, nf_pick)))
-        else:
-            mand = g_ext
+            rem_nf = max(0, min(len(nonfin_unique), max(2, target_pts // 3)))
+            if rem_nf > 0:
+                mand_parts.append(nonfin_unique[np.linspace(0, len(nonfin_unique) - 1, rem_nf, dtype=np.intp)])
+        if len(tail_grid) > 1:
+            cur_m = len(np.unique(np.concatenate(mand_parts)))
+            allow_tail = max(0, min(len(tail_grid), int(0.30 * target_pts), target_pts - cur_m))
+            if allow_tail > 1:
+                mand_parts.append(tail_grid[np.linspace(0, len(tail_grid) - 1, allow_tail, dtype=np.intp)])
+        mand = np.unique(np.concatenate(mand_parts))
         if len(mand) >= target_pts:
-            keep_idx = mand[:target_pts]
+            sel_m = np.linspace(0, len(mand) - 1, target_pts, dtype=np.intp)
+            keep_idx = mand[sel_m]
+            keep_idx[0] = 0
+            keep_idx[-1] = n - 1
+            keep_idx = np.unique(keep_idx)
         else:
-            rem_mask = ~np.isin(keep_idx, mand)
-            rem_cand = keep_idx[rem_mask]
+            rem_cand = keep_idx[~np.isin(keep_idx, mand)]
             need = target_pts - len(mand)
             if len(rem_cand) > need:
-                if all_fin:
-                    col_med = np.median(y_2d, axis=0)
-                    scores = np.max(np.abs(y_2d[rem_cand] - col_med), axis=1)
-                else:
-                    col_med = np.nanmedian(y_2d, axis=0)
-                    col_med = np.where(np.isfinite(col_med), col_med, 0.0)
-                    scores = np.nanmax(np.abs(y_2d[rem_cand] - col_med), axis=1)
-                    scores = np.where(np.isfinite(scores), scores, -1.0)
-                n_top = need // 2
-                if n_top > 0:
-                    top_pos = np.argpartition(scores, -n_top)[-n_top:]
-                    top_sub = rem_cand[top_pos]
-                    rem_after = np.delete(rem_cand, top_pos)
-                    n_even = need - len(top_sub)
-                    even_sub = rem_after[np.linspace(0, len(rem_after) - 1, n_even, dtype=np.intp)] if (n_even > 0 and len(rem_after) > 0) else np.empty(0, dtype=np.intp)
-                    picked = np.concatenate((top_sub, even_sub))
-                else:
-                    picked = rem_cand[np.linspace(0, len(rem_cand) - 1, need, dtype=np.intp)]
+                picked = rem_cand[np.linspace(0, len(rem_cand) - 1, need, dtype=np.intp)]
                 keep_idx = np.unique(np.concatenate((mand, picked)))
+            else:
+                keep_idx = np.unique(np.concatenate((mand, rem_cand)))
     return t[keep_idx], (y_2d[keep_idx, 0] if is_1d else y_2d[keep_idx])

@@ -20,6 +20,10 @@ from .thong_so_robot import (
     PVT_MAX_STEP_HZ as _TS_PVT_MAX_STEP_HZ,
     PVT_SLOT_US as _TS_PVT_SLOT_US,
     PVT_VEL_SCALE as _TS_PVT_VEL_SCALE,
+    STEP_LIMIT_HZ,
+    clamp_motor_rps_for_ppr,
+    normalize_motor_ppr,
+    step_scales,
     steps_per_degree_for_ppr,
 )
 
@@ -115,9 +119,10 @@ def _axis_limits(values, name):
  if limits.shape != (6,) or not np.all(np.isfinite(limits)) or np.any(limits <= 0):
   raise ValueError(f'{name} cần là số dương hoặc đủ 6 trục')
  return limits
-def motor_limits_to_steps(max_motor_rps, max_motor_accel_rps2, _pulses=MOTOR_STEP_PULSES_PER_REV, *, ppr=None):
- """Convert motor-shaft revolutions per seco"""
- pulses = float(ppr) if ppr is not None else float(_pulses)
+def motor_limits_to_steps(max_motor_rps, max_motor_accel_rps2, _pulses=MOTOR_STEP_PULSES_PER_REV, *, ppr=None, motor_ppr=None):
+ """Convert motor-shaft revolutions per second to STEP/s for scalar or 6-axis motor_ppr."""
+ eff_ppr = motor_ppr if motor_ppr is not None else ppr
+ pulses = np.asarray(normalize_motor_ppr(eff_ppr, name='motor_ppr'), dtype=np.float64) if eff_ppr is not None else float(_pulses)
  rps = _axis_limits(max_motor_rps, 'Vận tốc motor')
  accel = _axis_limits(max_motor_accel_rps2, 'Gia tốc motor')
  return (rps * pulses, accel * pulses)
@@ -409,8 +414,26 @@ def _repair_quantized_targets_and_angles(angles, scales_arr, intervals_us, rate_
   if update_angles and ang_out is not None:
    diff_idx = _flatnonzero(y_ax != targ_orig[:, ax])
    if len(diff_idx):
-    y_f = y_ax[diff_idx].astype(_f64)
+    y_f_all = y_ax.astype(_f64)
+    y_f = y_f_all[diff_idx]
     q_min_step = _clip(cont[diff_idx, ax], y_f - 0.499, y_f + 0.499)
+    if N >= 12 and len(diff_idx) < N // 3:
+     kern = (0.06, 0.22, 0.50, 0.80, 1.00, 0.80, 0.50, 0.22, 0.06)
+     shift_ax = np.zeros(N, dtype=_f64)
+     for _di, _qms in zip(diff_idx, q_min_step):
+      _sh = float(_qms - cont[int(_di), ax])
+      for _off, _w in zip(range(-4, 5), kern):
+       _jj = int(_di) + _off
+       if 1 <= _jj <= N - 2 and abs(_w * _sh) > abs(shift_ax[_jj]):
+        shift_ax[_jj] = _w * _sh
+     cont_sm = _clip(cont[:, ax] + shift_ax, y_f_all - 0.499, y_f_all + 0.499)
+     cont_sm[diff_idx] = q_min_step
+     cont_sm[0], cont_sm[-1] = cont[0, ax], cont[-1, ax]
+     cr_sm = _diff(cont_sm) * inv_dt
+     ok_sm = not (_any(_abs(cr_sm[0]) > allow_mat[0, ax]) or _any(_abs(cr_sm[-1]) > allow_mat[-1, ax]) or (len(cr_sm) > 1 and _any(_abs(_diff(cr_sm)) > allow_mat[1:, ax])))
+     if ok_sm:
+      ang_out[:, ax] = _clip(cont_sm / float(scales_arr[ax]), float(q_min_use[ax]), float(q_max_use[ax]))
+      continue
     ang_out[diff_idx, ax] = _clip(q_min_step / float(scales_arr[ax]), float(q_min_use[ax]), float(q_max_use[ax]))
  if check_cont_after:
   cont_chk = cont.copy()
@@ -422,8 +445,8 @@ def _repair_quantized_targets_and_angles(angles, scales_arr, intervals_us, rate_
   if _any(_abs(cr_chk[0]) > allow_mat[0]) or _any(_abs(cr_chk[-1]) > allow_mat[-1]) or (len(cr_chk) > 1 and _any(_abs(_diff(cr_chk, axis=0)) > allow_mat[1:])):
    return (angles, targ_orig, False)
  return (ang_out, targ_rep, True)
-def fit_timing(points, scales, max_points=100000, interval_us=30000, max_duration_s=None, max_rate=50000, max_accel=PLANNING_ACCEL_LIMIT, *, allow_above_hardware=False, _ceil=math.ceil):
- """Find the first feasible uniform timing o"""
+def fit_timing(points, scales=None, max_points=100000, interval_us=30000, max_duration_s=None, max_rate=50000, max_accel=PLANNING_ACCEL_LIMIT, *, allow_above_hardware=False, motor_ppr=None, pulses_per_rev=None, v_max_rps=None, a_max_rps2=None, max_step_hz=None, _ceil=math.ceil):
+ """Find the first feasible uniform timing of a trajectory."""
  _asarray, _f64, _all, _any, _isfinite, _diff, _ptp, _rint, _flatnonzero, _ascontig = (np.asarray, np.float64, np.all, np.any, np.isfinite, np.diff, np.ptp, np.rint, np.flatnonzero, np.ascontiguousarray)
  _q_min_arr_c, _q_max_arr_c, _, _ = _get_q_limit_arrays()
  source = points if isinstance(points, np.ndarray) and points.dtype == _f64 else _asarray(points, dtype=_f64)
@@ -432,6 +455,8 @@ def fit_timing(points, scales, max_points=100000, interval_us=30000, max_duratio
  if not 2000 <= interval_us <= 60000 or interval_us % 10:
   raise ValueError('Bước lấy mẫu phải từ 2 đến 60 ms và chia hết cho 10 us')
  minimum_segments = max(1, _ceil(source[-1, 0] * 1000000 / interval_us))
+ if scales is None:
+  scales = step_scales(motor_ppr if motor_ppr is not None else pulses_per_rev)
  scales_array = scales if isinstance(scales, np.ndarray) and scales.dtype == _f64 else _asarray(scales, dtype=_f64)
  if scales_array.shape != (6,) or not _all(_isfinite(scales_array)) or _any(scales_array <= 0):
   raise ValueError('calibration required')
@@ -440,10 +465,10 @@ def fit_timing(points, scales, max_points=100000, interval_us=30000, max_duratio
  q_max_fit = _q_max_arr_c if (Q_MAX_DO is _TS_Q_MAX_DO) else Q_MAX_DO
  if _any(source[:, 1:] < q_min_fit) or _any(source[:, 1:] > q_max_fit):
   raise ValueError('joint limit exceeded in source model')
- rate_limits = _axis_limits(max_rate, 'Giới hạn tốc độ STEP')
- accel_limits = _axis_limits(max_accel, 'Giới hạn gia tốc STEP')
- if not allow_above_hardware:
-  _check_firmware_caps(rate_limits, accel_limits)
+ rate_limits, accel_limits, _, _, allow_above_hardware = _resolve_effective_limits_and_ppr(
+  max_rate, max_accel, scales=scales_array, pulses_per_rev=pulses_per_rev, motor_ppr=motor_ppr,
+  allow_above_hardware=allow_above_hardware, v_max_rps=v_max_rps, a_max_rps2=a_max_rps2, max_step_hz=max_step_hz,
+ )
  allowance = accel_limits * interval_us / 1000000 + 1000000.0 / interval_us
  src_t = _ascontig(source[:, 0], dtype=_f64)
  src_q = _ascontig(source[:, 1:], dtype=_f64)
@@ -461,11 +486,16 @@ def fit_timing(points, scales, max_points=100000, interval_us=30000, max_duratio
    raise ValueError('Tự tính T cần quá 100000 mẫu; kiểm tra lại đường đi hoặc tỉ số STEP/độ')
   total = segment_count * dt_s
   times = _arange(segment_count + 1, dtype=_f64) * dt_s
-  original_times = times * (src_t_end / total)
-  idx = _clip(_searchsorted(src_t, original_times, side='right') - 1, 0, n_seg_src)
-  alpha = _clip((original_times - src_t[idx]) * inv_dt_src[idx], 0.0, 1.0)
-  angles = src_q[idx] + alpha[:, None] * dq_src[idx]
-  angles[0], angles[-1] = (src_q[0], src_q[-1])
+  if abs(total - src_t_end) <= 1e-09 and len(src_t) == segment_count + 1 and float(np.max(np.abs(src_t - times))) <= 1e-09:
+   angles = src_q.copy()
+  elif abs(total - src_t_end) <= 1e-09 and segment_count >= 12 and len(src_t) >= 4:
+   angles = _resample_pchip_6ch(src_t, src_q, times)
+  else:
+   original_times = times * (src_t_end / total)
+   idx = _clip(_searchsorted(src_t, original_times, side='right') - 1, 0, n_seg_src)
+   alpha = _clip((original_times - src_t[idx]) * inv_dt_src[idx], 0.0, 1.0)
+   angles = src_q[idx] + alpha[:, None] * dq_src[idx]
+   angles[0], angles[-1] = (src_q[0], src_q[-1])
   steps_float = _rint(angles * scales_array)
   if _any(steps_float < -2147483648.0) or _any(steps_float > 2147483647.0):
    raise ValueError('STEP target outside int32')
@@ -783,10 +813,10 @@ def _build_lookahead_arclength_u(w_norm, knot_u, q_deg, p_xyz=None, ramp_frac=0.
   v_cap[k] = min(v_cap[k], math.sqrt(v_cap[k + 1] * v_cap[k + 1] + 2.0 * a_lat * du_knot[k]))
  if n_knots >= 5:
   v_smooth = v_cap.copy()
-  n_sp = 4 if n_knots >= 80 else 2
+  n_sp = 6 if n_knots >= 80 else 4
   for _sp in range(n_sp):
    v_nb = 0.25 * v_smooth[:-2] + 0.50 * v_smooth[1:-1] + 0.25 * v_smooth[2:]
-   v_smooth[1:-1] = np.where(v_cap[1:-1] < 0.06, np.minimum(v_smooth[1:-1], v_nb), 0.50 * v_smooth[1:-1] + 0.50 * v_nb)
+   v_smooth[1:-1] = np.where(v_cap[1:-1] < 0.06, np.minimum(v_smooth[1:-1], v_nb), np.minimum(v_cap[1:-1], 0.45 * v_smooth[1:-1] + 0.55 * v_nb))
   v_cap = np.clip(v_smooth, 0.025, 1.0)
  w_c = np.clip(np.asarray(w_norm, dtype=np.float64), 0.0, 1.0)
  r = float(np.clip(ramp_frac, 0.05, 0.5))
@@ -872,106 +902,401 @@ def _subdivide_blended_stroke(p_blend, rpy_blend, rows_blend, spacing_mm, old):
  }
 
 
-def _build_phase_plane_blended_d1(p_pts, q_deg, scales, rates, accels, dt_us, q_min_do, q_max_do):
- """Tao quy dao d1 can bang gia toc phan khop theo cung vat ly cho duong G2 blend."""
+def _smooth_boxcar_c3_ends(arr, k_end=10):
+ """Cascade interior edge-padded boxcars with raised-cosine^1.5 zero-vel/accel endpoint taper preserving sum."""
+ out = np.asarray(arr, dtype=np.float64).copy()
+ m = len(out)
+ if m < 4:
+  return out
+ tot = float(np.sum(out))
+ for w in (7, 5, 3):
+  if w >= m:
+   continue
+  pl = w // 2
+  pr = w - 1 - pl
+  padded = np.pad(out, (pl, pr), mode='edge')
+  cs = np.empty(m + w, dtype=np.float64)
+  cs[0] = 0.0
+  np.cumsum(padded, out=cs[1:])
+  out = (cs[w:] - cs[:-w]) / float(w)
+ kr = min(int(k_end), max(4, m // 3))
+ u = (np.arange(kr, dtype=np.float64) + 0.5) / float(kr)
+ ramp = (0.5 * (1.0 - np.cos(math.pi * u))) ** 1.5
+ out[:kr] *= ramp
+ out[-kr:] *= ramp[::-1]
+ s_sum = float(np.sum(out))
+ if s_sum > 1e-12 and tot > 0.0:
+  out *= (tot / s_sum)
+ return out
+
+
+def _round_corners_dual_g2_d2(pts, rpys):
+ """Universal dual-regime G2 quintic Bezier corner rounding: smooth airborne arches + micro paper corner conditioning."""
+ n = len(pts)
+ if n < 3:
+  return pts, rpys
+ z_lo = float(np.min(pts[:, 2]))
+ z_hi = float(np.max(pts[:, 2]))
+ z_air_thresh = z_lo + max(2.0, 0.35 * max(0.0, z_hi - z_lo))
+ out_p = [pts[0].copy()]
+ out_r = [rpys[0].copy()]
+ for k in range(1, n - 1):
+  p0, p1, p2 = pts[k - 1], pts[k], pts[k + 1]
+  v1 = p1 - p0
+  v2 = p2 - p1
+  l1 = float(math.sqrt(float(v1[0] * v1[0] + v1[1] * v1[1] + v1[2] * v1[2])))
+  l2 = float(math.sqrt(float(v2[0] * v2[0] + v2[1] * v2[1] + v2[2] * v2[2])))
+  if l1 < 1e-06 or l2 < 1e-06 or float(np.max(np.abs(rpys[k - 1] - rpys[k]))) > 1e-06 or float(np.max(np.abs(rpys[k] - rpys[k + 1]))) > 1e-06:
+   out_p.append(p1.copy())
+   out_r.append(rpys[k].copy())
+   continue
+  cos_th = max(-1.0, min(1.0, float(v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]) / (l1 * l2)))
+  z_min_nbr = min(float(p0[2]), float(p1[2]), float(p2[2]))
+  dp1_xy = math.hypot(float(v1[0]), float(v1[1]))
+  dp2_xy = math.hypot(float(v2[0]), float(v2[1]))
+  z_turn = (abs(float(v1[2])) > 2.0 * dp1_xy and dp2_xy > 2.0 * abs(float(v2[2]))) or (dp1_xy > 2.0 * abs(float(v1[2])) and abs(float(v2[2])) > 2.0 * dp2_xy)
+  is_air = (float(p1[2]) >= z_air_thresh and z_min_nbr >= z_lo + 1.5)
+  if z_turn and not is_air:
+   out_p.append(p1.copy())
+   out_r.append(rpys[k].copy())
+   continue
+  if is_air and cos_th < 0.80:
+   max_dev = 2.5
+   n_sub = 9
+  elif (not is_air) and (0.20 <= cos_th < 0.94):
+   max_dev = 0.055
+   n_sub = 5
+  else:
+   out_p.append(p1.copy())
+   out_r.append(rpys[k].copy())
+   continue
+  sin_half = math.sqrt(max(1e-06, 0.5 * (1.0 - cos_th)))
+  d = min(0.35 * l1, 0.35 * l2, max_dev / max(1e-06, 0.375 * sin_half), 4.5 if is_air else 1.2)
+  if d < (0.4 if is_air else 0.08):
+   out_p.append(p1.copy())
+   out_r.append(rpys[k].copy())
+   continue
+  t1 = v1 / l1
+  t2 = v2 / l2
+  pa = p1 - t1 * d
+  pb = p1 + t2 * d
+  c0, c1, c2 = pa, pa + 0.4 * d * t1, pa + 0.8 * d * t1
+  c3, c4, c5 = pb - 0.8 * d * t2, pb - 0.4 * d * t2, pb
+  out_p.append(pa.copy())
+  out_r.append(rpys[k].copy())
+  for u in np.linspace(0.0, 1.0, n_sub)[1:-1]:
+   om = 1.0 - u
+   b = (om ** 5) * c0 + 5.0 * (om ** 4) * u * c1 + 10.0 * (om ** 3) * (u ** 2) * c2 + 10.0 * (om ** 2) * (u ** 3) * c3 + 5.0 * om * (u ** 4) * c4 + (u ** 5) * c5
+   out_p.append(b)
+   out_r.append(rpys[k].copy())
+  out_p.append(pb.copy())
+  out_r.append(rpys[k].copy())
+ out_p.append(pts[-1].copy())
+ out_r.append(rpys[-1].copy())
+ return np.asarray(out_p, dtype=np.float64), np.asarray(out_r, dtype=np.float64)
+
+
+def _vertex_preserving_subdivide_d2(pts, rpys, spacing_mm=2.0, old_mod=None):
+ """Subdivide long Cartesian segments while keeping every exact input vertex and G2 corner knot."""
+ n = len(pts)
+ dp = np.diff(pts, axis=0)
+ dl = np.linalg.norm(dp, axis=1)
+ out_p = [pts[0]]
+ out_r = [rpys[0]]
+ z_lo = float(np.min(pts[:, 2]))
+ z_air = z_lo + max(0.5, 0.25 if z_lo >= -0.05 else 3.2)
+ for i in range(n - 1):
+  d = float(dl[i])
+  step = spacing_mm if (pts[i, 2] > z_air or pts[i + 1, 2] > z_air) else min(spacing_mm, 0.75)
+  m = max(1, int(math.ceil(d / max(step, 0.2))))
+  if m > 1:
+   t_u = np.linspace(0.0, 1.0, m + 1)[1:]
+   out_p.extend(pts[i] + t_u[:, None] * (pts[i + 1] - pts[i]))
+   out_r.extend(rpys[i] + t_u[:, None] * (rpys[i + 1] - rpys[i]))
+  else:
+   out_p.append(pts[i + 1])
+   out_r.append(rpys[i + 1])
+ P = np.ascontiguousarray(out_p, dtype=np.float64)
+ RPY = np.ascontiguousarray(out_r, dtype=np.float64)
+ dists = np.linalg.norm(np.diff(P, axis=0), axis=1) if len(P) > 1 else np.zeros(0, dtype=np.float64)
+ d_se3 = old_mod._se3_segment_lengths_and_arc(P, RPY)[0] if (old_mod is not None and len(P) > 1) else dists
+ return {'P': P, 'RPY': RPY, 'distances': dists, 'distances_se3': d_se3}
+
+
+def _build_phase_plane_blended_d1(p_pts, q_deg, scales, rates, accels, dt_us, q_min_do, q_max_do, *, allow_above_hardware=False, comfort_c23_caps=None):
+ """Build C2/C3 jerk-bounded arc-time parameterized d1 trajectory with sub-stroke CubicSpline and local time polish."""
  pts = np.asarray(p_pts, dtype=np.float64)
  q_arr = np.asarray(q_deg, dtype=np.float64)
  n = len(pts)
  if n < 3 or len(q_arr) != n:
   return None
  dp = np.diff(pts, axis=0)
- dl = np.maximum(np.linalg.norm(dp, axis=1), 1e-04)
- s_phys = np.zeros(n, dtype=np.float64)
- np.cumsum(dl, out=s_phys[1:])
- L_tot = float(s_phys[-1])
- if L_tot <= 1e-06:
+ dl = np.maximum(np.linalg.norm(dp, axis=1), 1e-06)
+ if float(np.sum(dl)) <= 1e-06:
   return None
- ds_mid = 0.5 * (dl[:-1] + dl[1:])
- dq_ds = (np.diff(q_arr, axis=0) * scales[None, :]) / dl[:, None]
- qp_k = np.empty((n, 6), dtype=np.float64)
- qp_k[0] = np.abs(dq_ds[0])
- qp_k[-1] = np.abs(dq_ds[-1])
- qp_k[1:-1] = np.maximum(np.abs(dq_ds[:-1]), np.abs(dq_ds[1:]))
- d2q_ds2 = np.diff(dq_ds, axis=0) / np.maximum(ds_mid[:, None], 1e-04)
- qpp_k = np.zeros((n, 6), dtype=np.float64)
- qpp_k[1:-1] = np.abs(d2q_ds2)
- v_budget = np.asarray(rates, dtype=np.float64) * 0.90
- a_budget = np.asarray(accels, dtype=np.float64) * 0.78
- v_rate = np.min(v_budget[None, :] / np.maximum(qp_k, 1e-06), axis=1)
- v_cent = np.min(np.sqrt(a_budget[None, :] / np.maximum(qpp_k, 1e-06)), axis=1)
- v_mm = np.minimum(v_rate, v_cent)
+ u_dp = dp / dl[:, None]
  dp_xy = np.hypot(dp[:, 0], dp[:, 1])
  dp_z = np.abs(dp[:, 2])
+ stops = [0]
  for k in range(1, n - 1):
-  if (dp_z[k - 1] > 2.2 * dp_xy[k - 1] and dp_xy[k] > 2.2 * dp_z[k]) or (dp_xy[k - 1] > 2.2 * dp_z[k - 1] and dp_z[k] > 2.2 * dp_xy[k]):
-   v_mm[k] = min(v_mm[k], 5.0)
- v_mm[0] = min(float(v_mm[0]), 2.0)
- v_mm[-1] = min(float(v_mm[-1]), 2.0)
- a_tan_s = np.min(a_budget[None, :] / np.maximum(np.abs(dq_ds), 1e-06), axis=1)
- for k in range(1, n):
-  v_mm[k] = min(v_mm[k], math.sqrt(max(0.0, v_mm[k - 1] * v_mm[k - 1] + 2.0 * a_tan_s[k - 1] * dl[k - 1])))
- for k in range(n - 2, -1, -1):
-  v_mm[k] = min(v_mm[k], math.sqrt(max(0.0, v_mm[k + 1] * v_mm[k + 1] + 2.0 * a_tan_s[k] * dl[k])))
- dt_seg = 2.0 * dl / np.maximum(v_mm[:-1] + v_mm[1:], 1.0)
- t_knot = np.zeros(n, dtype=np.float64)
- np.cumsum(dt_seg, out=t_knot[1:])
- T_tot = float(t_knot[-1])
- if not math.isfinite(T_tot) or T_tot <= 0.0:
-  return None
+  z_turn = (dp_z[k - 1] > 2.0 * dp_xy[k - 1] and dp_xy[k] > 2.0 * dp_z[k]) or (dp_xy[k - 1] > 2.0 * dp_z[k - 1] and dp_z[k] > 2.0 * dp_xy[k])
+  if z_turn or float(np.dot(u_dp[k - 1], u_dp[k])) < 0.35:
+   stops.append(k)
+ stops.append(n - 1)
+ scales_arr = np.asarray(scales, dtype=np.float64)
+ rates_arr = np.asarray(rates, dtype=np.float64)
+ accels_arr = np.asarray(accels, dtype=np.float64)
+ eff_comfort = (not bool(allow_above_hardware)) if comfort_c23_caps is None else bool(comfort_c23_caps)
+ if eff_comfort:
+  a_joint_cap = np.minimum(accels_arr * 0.65 / scales_arr, 34.0)
+  j_joint_cap = 340.0
+ else:
+  a_joint_cap = accels_arr * 0.65 / scales_arr
+  j_joint_cap = max(340.0, float(np.median(accels_arr / scales_arr)) * 12.0)
+ v_joint_cap = rates_arr * 0.90 / scales_arr
+ t_blocks = []
+ q_blocks = []
+ t_cursor = 0.0
  dt_step = min(max(float(dt_us) * 1e-06, 0.005), 0.01)
- n_t = max(21, int(math.ceil(T_tot / dt_step)) + 1)
- t_grid = np.linspace(0.0, T_tot, n_t, dtype=np.float64)
- s_grid = np.interp(t_grid, t_knot, s_phys)
- from scipy.interpolate import PchipInterpolator
- q_d1 = PchipInterpolator(s_phys, q_arr, axis=0)(s_grid)
+ from scipy.interpolate import CubicSpline
+ for b_idx in range(len(stops) - 1):
+  i0, i1 = stops[b_idx], stops[b_idx + 1]
+  if i1 <= i0:
+   continue
+  p_sub = pts[i0:i1 + 1]
+  q_sub = q_arr[i0:i1 + 1]
+  dl_s = np.maximum(np.linalg.norm(np.diff(p_sub, axis=0), axis=1), 1e-06)
+  s_raw = np.zeros(len(p_sub), dtype=np.float64)
+  np.cumsum(dl_s, out=s_raw[1:])
+  L_sub = float(s_raw[-1])
+  if len(p_sub) == 2 or L_sub < 0.05:
+   dq = np.abs(q_sub[-1] - q_sub[0])
+   t_req = max(
+    0.08,
+    float(np.max(1.875 * dq / np.maximum(v_joint_cap, 1e-06))),
+    float(np.max(np.sqrt(5.77350269 * dq / np.maximum(a_joint_cap, 1e-06)))),
+    float(np.max(np.cbrt(60.0 * dq / j_joint_cap))),
+   )
+   m_st = max(8, int(math.ceil(t_req / dt_step)))
+   T_b = m_st * dt_step
+   tau = np.linspace(0.0, 1.0, m_st + 1)
+   qb = q_sub[0] + (tau ** 3 * (10.0 - 15.0 * tau + 6.0 * tau ** 2))[:, None] * (q_sub[-1] - q_sub[0])
+   tb = t_cursor + np.linspace(0.0, T_b, m_st + 1)
+   t_blocks.append(tb if b_idx == 0 else tb[1:])
+   q_blocks.append(qb if b_idx == 0 else qb[1:])
+   t_cursor += T_b
+   continue
+  keep_s = [0]
+  for kk in range(1, len(s_raw) - 1):
+   if s_raw[kk] - s_raw[keep_s[-1]] >= 0.30:
+    keep_s.append(kk)
+  keep_s.append(len(s_raw) - 1)
+  if len(keep_s) > 2 and s_raw[keep_s[-1]] - s_raw[keep_s[-2]] < 0.15:
+   keep_s.pop(-2)
+  s_clean = s_raw[keep_s]
+  q_clean = q_sub[keep_s]
+  if len(s_clean) == 2:
+   dq = np.abs(q_sub[-1] - q_sub[0])
+   t_req = max(
+    0.08,
+    float(np.max(1.875 * dq / np.maximum(v_joint_cap, 1e-06))),
+    float(np.max(np.sqrt(5.77350269 * dq / np.maximum(a_joint_cap, 1e-06)))),
+    float(np.max(np.cbrt(60.0 * dq / j_joint_cap))),
+   )
+   m_st = max(8, int(math.ceil(t_req / dt_step)))
+   T_b = m_st * dt_step
+   tau = np.linspace(0.0, 1.0, m_st + 1)
+   qb = q_sub[0] + (tau ** 3 * (10.0 - 15.0 * tau + 6.0 * tau ** 2))[:, None] * (q_sub[-1] - q_sub[0])
+   tb = t_cursor + np.linspace(0.0, T_b, m_st + 1)
+   t_blocks.append(tb if b_idx == 0 else tb[1:])
+   q_blocks.append(qb if b_idx == 0 else qb[1:])
+   t_cursor += T_b
+   continue
+  cs_q = CubicSpline(s_clean, q_clean, axis=0, bc_type='not-a-knot')
+  n_uni = max(len(s_clean), min(2000, int(math.ceil(L_sub / 0.35)) + 1))
+  s_uni = np.linspace(0.0, L_sub, n_uni)
+  qp_u = cs_q(s_uni, 1)
+  qpp_u = cs_q(s_uni, 2)
+  qppp_u = cs_q(s_uni, 3)
+  v_s = np.minimum(
+   np.min(v_joint_cap[None, :] / np.maximum(np.abs(qp_u), 1e-06), axis=1),
+   np.minimum(
+    np.min(np.sqrt(a_joint_cap[None, :] / np.maximum(np.abs(qpp_u), 1e-06)), axis=1),
+    np.min(np.cbrt(j_joint_cap / np.maximum(np.abs(qppp_u), 1e-06)), axis=1),
+   ),
+  )
+  v_s[0] = 0.0
+  v_s[-1] = 0.0
+  ds_u = float(s_uni[1] - s_uni[0])
+  a_tan = np.min((a_joint_cap[None, :] * 0.90) / np.maximum(np.abs(qp_u), 1e-05), axis=1)
+  for k in range(1, n_uni):
+   v_s[k] = min(v_s[k], math.sqrt(max(0.0, v_s[k - 1] * v_s[k - 1] + 2.0 * min(a_tan[k - 1], a_tan[k]) * ds_u)))
+  for k in range(n_uni - 2, -1, -1):
+   v_s[k] = min(v_s[k], math.sqrt(max(0.0, v_s[k + 1] * v_s[k + 1] + 2.0 * min(a_tan[k], a_tan[k + 1]) * ds_u)))
+  t_k = np.zeros(n_uni, dtype=np.float64)
+  np.cumsum(ds_u / np.maximum(0.5 * (v_s[:-1] + v_s[1:]), 0.5), out=t_k[1:])
+  T_est = max(float(t_k[-1]), 0.16)
+  m_st = max(16, int(math.ceil(T_est / dt_step)))
+  t_grid = np.linspace(0.0, m_st * dt_step, m_st + 1)
+  s_raw_t = np.interp(t_grid, t_k * ((m_st * dt_step) / float(t_k[-1])), s_uni)
+  ds_sm = _smooth_boxcar_c3_ends(np.maximum(np.diff(s_raw_t), 0.0), k_end=min(10, max(5, m_st // 3)))
+  s_sm = np.zeros_like(t_grid)
+  np.cumsum(ds_sm, out=s_sm[1:])
+  s_sm[-1] = L_sub
+  qb = cs_q(s_sm)
+  for _it in range(10):
+   vb = np.diff(qb, axis=0) / dt_step
+   ab = np.diff(vb, axis=0) / dt_step
+   jb = np.diff(ab, axis=0) / dt_step
+   r_a_arr = np.max(np.abs(ab) / a_joint_cap[None, :], axis=1) if len(ab) else np.zeros(0)
+   r_j_arr = np.max(np.abs(jb), axis=1) / j_joint_cap if len(jb) else np.zeros(0)
+   max_ra = float(np.max(r_a_arr)) if len(r_a_arr) else 0.0
+   max_rj = float(np.max(r_j_arr)) if len(r_j_arr) else 0.0
+   if max_ra <= 1.01 and max_rj <= 1.01:
+    break
+   w_loc = np.ones(m_st, dtype=np.float64)
+   if len(r_a_arr):
+    ba = np.where(r_a_arr > 1.0, np.sqrt(np.maximum(r_a_arr, 1.0)), 1.0)
+    w_loc[1:] = np.maximum(w_loc[1:], ba)
+    w_loc[:-1] = np.maximum(w_loc[:-1], ba)
+   if len(r_j_arr):
+    bj = np.where(r_j_arr > 1.0, np.cbrt(np.maximum(r_j_arr, 1.0)), 1.0)
+    w_loc[2:] = np.maximum(w_loc[2:], bj)
+    w_loc[1:-1] = np.maximum(w_loc[1:-1], bj)
+    w_loc[:-2] = np.maximum(w_loc[:-2], bj)
+   for _ in range(5):
+    wp = np.pad(w_loc, (2, 2), mode='edge')
+    w_loc = (wp[:-4] + 2.0 * wp[1:-3] + 3.0 * wp[2:-2] + 2.0 * wp[3:-1] + wp[4:]) / 9.0
+   t_stretch = np.zeros(m_st + 1, dtype=np.float64)
+   np.cumsum(dt_step * w_loc, out=t_stretch[1:])
+   T_new = float(t_stretch[-1])
+   m_new = max(m_st + 1, int(math.ceil(T_new / dt_step)))
+   t_new_grid = np.linspace(0.0, m_new * dt_step, m_new + 1)
+   t_stretch_sc = t_stretch * ((m_new * dt_step) / T_new)
+   s_interp = np.clip(CubicSpline(t_stretch_sc, s_sm, bc_type='clamped')(t_new_grid), 0.0, L_sub)
+   s_interp[0], s_interp[-1] = 0.0, L_sub
+   ds_sm = _smooth_boxcar_c3_ends(np.maximum(np.diff(s_interp), 0.0), k_end=min(10, max(5, m_new // 3)))
+   s_sm = np.zeros(m_new + 1, dtype=np.float64)
+   np.cumsum(ds_sm, out=s_sm[1:])
+   s_sm[-1] = L_sub
+   qb = cs_q(s_sm)
+   t_grid = t_new_grid
+   m_st = m_new
+  T_b = float(t_grid[-1])
+  tb = t_cursor + t_grid
+  t_blocks.append(tb if b_idx == 0 else tb[1:])
+  q_blocks.append(qb if b_idx == 0 else qb[1:])
+  t_cursor += T_b
+ if not t_blocks:
+  return None
+ t_all = np.concatenate(t_blocks)
+ q_all = np.vstack(q_blocks)
  if np.all((q_arr >= q_min_do) & (q_arr <= q_max_do)):
-  q_d1 = np.clip(q_d1, q_min_do, q_max_do)
- q_d1[0], q_d1[-1] = (q_arr[0], q_arr[-1])
- return np.column_stack((t_grid, q_d1))
+  q_all = np.clip(q_all, q_min_do, q_max_do)
+ q_all[0], q_all[-1] = (q_arr[0], q_arr[-1])
+ return np.column_stack((np.rint(t_all * 1000000.0) * 1e-06, q_all))
 
 
-def _infer_ppr_from_scales(scales, fallback_ppr=MOTOR_STEP_PULSES_PER_REV):
- """Suy ra độ phân giải STEP/vòng của Driver HBS57 từ mảng 6 hệ số STEP/độ (hỗ trợ 400, 1000, 4000... PPR)."""
+def _infer_ppr_vec_from_scales(scales, fallback_ppr=MOTOR_STEP_PULSES_PER_REV):
+ """Suy ra 6 giá trị STEP/vòng của Driver từ mảng 6 hệ số STEP/độ."""
+ fb_tup = normalize_motor_ppr(fallback_ppr, name='fallback_ppr')
  if scales is None:
-  return float(fallback_ppr)
+  return fb_tup
  try:
   sc_vals = [float(x) for x in scales]
  except (TypeError, ValueError):
-  return float(fallback_ppr)
+  return fb_tup
  if len(sc_vals) != 6 or any((not math.isfinite(x)) or x <= 0.0 for x in sc_vals):
-  return float(fallback_ppr)
- pprs = sorted(sc * 360.0 / float(gr) for sc, gr in zip(sc_vals, _TS_GEAR_RATIOS))
+  return fb_tup
+ return tuple(round(sc * 360.0 / float(gr), 6) for sc, gr in zip(sc_vals, _TS_GEAR_RATIOS))
+
+
+def _infer_ppr_from_scales(scales, fallback_ppr=MOTOR_STEP_PULSES_PER_REV):
+ """Suy ra độ phân giải STEP/vòng vô hướng của Driver HBS57 từ mảng 6 hệ số STEP/độ."""
+ pprs = sorted(_infer_ppr_vec_from_scales(scales, fallback_ppr))
  med = pprs[2]
  if max(abs(p - med) for p in pprs) <= max(1e-03, 1e-03 * med):
   return float(round(med, 6))
- return float(fallback_ppr)
+ fb = normalize_motor_ppr(fallback_ppr, name='fallback_ppr')
+ return float(fb[0])
 
 
 def _resolve_ppr_hardware_caps(rates, accels, pulses_per_rev, allow_above_hardware, *, scales=None):
- """Kiểm tra trần vận tốc/gia tốc theo pulses_per_rev (hoặc suy ra từ scales) và trả về (ppr_val, eff_allow_hw)."""
+ """Kiểm tra trần vận tốc/gia tốc theo pulses_per_rev (vô hướng hoặc 6 trục) và trả về (ppr_val, eff_allow_hw)."""
  if pulses_per_rev is None:
-  ppr_val = _infer_ppr_from_scales(scales, MOTOR_STEP_PULSES_PER_REV)
- elif isinstance(pulses_per_rev, bool):
-  raise ValueError(f'pulses_per_rev phải dương hữu hạn, nhận được {pulses_per_rev!r}')
+  ppr_vec = _infer_ppr_vec_from_scales(scales, MOTOR_STEP_PULSES_PER_REV)
  else:
-  ppr_val = float(pulses_per_rev)
- if not math.isfinite(ppr_val) or ppr_val <= 0.0:
-  raise ValueError(f'pulses_per_rev phải dương hữu hạn, nhận được {pulses_per_rev!r}')
+  ppr_vec = normalize_motor_ppr(pulses_per_rev, name='pulses_per_rev')
+ ppr_val = float(max(ppr_vec))
  eff_allow_hw = bool(allow_above_hardware)
  if not eff_allow_hw:
   if ppr_val > 400.0:
    max_hw_rate = _TS_PVT_MAX_STEP_HZ
-   max_hw_acc = PLANNING_ACCEL_LIMIT * (ppr_val / 400.0)
-   for ax_i, v_r in enumerate(rates, 1):
+   for ax_i, (v_r, p_i) in enumerate(zip(rates, ppr_vec), 1):
     if v_r > max_hw_rate:
-     raise ValueError(f'Trục {ax_i}: vận tốc {v_r:.0f} STEP/s vượt trần PVT {max_hw_rate:.0f} STEP/s ở {ppr_val:.0f} PPR')
-   for ax_i, v_a in enumerate(accels, 1):
-    if v_a > max_hw_acc:
-     raise ValueError(f'Trục {ax_i}: gia tốc {v_a:.0f} STEP/s² vượt trần {max_hw_acc:.0f} STEP/s² ở {ppr_val:.0f} PPR')
+     raise ValueError(f'Trục {ax_i}: vận tốc {v_r:.0f} STEP/s vượt trần PVT {max_hw_rate:.0f} STEP/s ở {p_i:.0f} PPR')
+   for ax_i, (v_a, p_i) in enumerate(zip(accels, ppr_vec), 1):
+    max_hw_acc_i = PLANNING_ACCEL_LIMIT * (p_i / 400.0)
+    if v_a > max_hw_acc_i:
+     raise ValueError(f'Trục {ax_i}: gia tốc {v_a:.0f} STEP/s² vượt trần {max_hw_acc_i:.0f} STEP/s² ở {p_i:.0f} PPR')
    eff_allow_hw = True
   else:
    _check_firmware_caps(rates, accels)
  return (ppr_val, eff_allow_hw)
+
+
+def _resolve_effective_limits_and_ppr(
+ max_rate,
+ max_accel,
+ *,
+ scales=None,
+ pulses_per_rev=None,
+ motor_ppr=None,
+ allow_above_hardware=False,
+ v_max_rps=None,
+ a_max_rps2=None,
+ max_step_hz=None,
+):
+ """Chuẩn hóa motor_ppr (vô hướng hoặc 6 trục) và tự động kẹp v_eff_rps[i] = min(v_max[i], max_step_hz / ppr_i)."""
+ raw_rates = _axis_limits(max_rate, 'Giới hạn tốc độ STEP').copy()
+ raw_accels = _axis_limits(max_accel, 'Giới hạn gia tốc STEP').copy()
+ explicit_clamp = (motor_ppr is not None) or (v_max_rps is not None) or (a_max_rps2 is not None) or (max_step_hz is not None)
+ if motor_ppr is not None:
+  ppr_vec = normalize_motor_ppr(motor_ppr, name='motor_ppr')
+ elif pulses_per_rev is not None:
+  ppr_vec = normalize_motor_ppr(pulses_per_rev, name='pulses_per_rev')
+ else:
+  ppr_vec = _infer_ppr_vec_from_scales(scales, MOTOR_STEP_PULSES_PER_REV)
+ ppr_arr = np.asarray(ppr_vec, dtype=np.float64)
+ mixed_axes = (max(ppr_vec) - min(ppr_vec)) > max(1e-03, 1e-03 * min(ppr_vec))
+ seq_ppr_kw = (pulses_per_rev is not None and not isinstance(pulses_per_rev, (int, float, str, bool)))
+ if v_max_rps is not None:
+  v_rps_arr = np.asarray(normalize_motor_ppr(v_max_rps, name='v_max_rps'), dtype=np.float64)
+  raw_rates = v_rps_arr * ppr_arr
+ if a_max_rps2 is not None:
+  a_rps2_arr = np.asarray(normalize_motor_ppr(a_max_rps2, name='a_max_rps2'), dtype=np.float64)
+  raw_accels = a_rps2_arr * ppr_arr
+ if explicit_clamp or mixed_axes or seq_ppr_kw:
+  if max_step_hz is not None:
+   cap_rate = np.asarray(normalize_motor_ppr(max_step_hz, name='max_step_hz'), dtype=np.float64)
+  elif not allow_above_hardware:
+   cap_rate = np.full(6, float(STEP_LIMIT_HZ), dtype=np.float64)
+  else:
+   cap_rate = np.array([float(_TS_PVT_MAX_STEP_HZ)] * 3 + [float(STEP_LIMIT_HZ)] * 3, dtype=np.float64)
+  v_rps_in = raw_rates / ppr_arr
+  v_eff_rps = np.minimum(v_rps_in, cap_rate / ppr_arr)
+  rates = np.minimum(raw_rates, v_eff_rps * ppr_arr)
+  if not allow_above_hardware:
+   accels = np.minimum(raw_accels, float(PLANNING_ACCEL_LIMIT))
+   _check_firmware_caps(rates, accels)
+   eff_allow_hw = False
+  else:
+   acc_cap = np.maximum(float(PLANNING_ACCEL_LIMIT), np.minimum(float(_TS_PVT_MAX_STEP_HZ), float(PLANNING_ACCEL_LIMIT) * (ppr_arr / 400.0)))
+   accels = np.minimum(raw_accels, acc_cap)
+   eff_allow_hw = True
+  return (rates, accels, ppr_arr, float(np.max(ppr_arr)), eff_allow_hw)
+ ppr_val, eff_allow_hw = _resolve_ppr_hardware_caps(raw_rates, raw_accels, pulses_per_rev, allow_above_hardware, scales=scales)
+ return (raw_rates, raw_accels, ppr_arr, ppr_val, eff_allow_hw)
 
 
 def _resolve_shaper_mode(enable_zvd, shaper_mode='ZVD'):
@@ -1149,7 +1474,7 @@ def apply_openloop_torsional_compliance_ff(
  return q_out
 
 
-def compute_trajectory_safe_feed_override_max_pct(pts, *, pulses_per_rev=400.0, max_pct=150.0):
+def compute_trajectory_safe_feed_override_max_pct(pts, *, pulses_per_rev=400.0, motor_ppr=None, max_pct=150.0):
  """Tính ngưỡng Feed Override (%) tối đa không vượt trần vận tốc (v_cap/v_pk) lẫn trần gia tốc bậc hai sqrt(a_cap/a_pk) @ 45V."""
  arr = np.asarray(pts, dtype=np.float64)
  if arr.ndim != 2 or arr.shape[1] < 7 or len(arr) < 3:
@@ -1161,14 +1486,15 @@ def compute_trajectory_safe_feed_override_max_pct(pts, *, pulses_per_rev=400.0, 
  if not np.any(valid_dt):
   return float(max_pct)
  ratios = np.asarray(_TS_GEAR_RATIOS, dtype=np.float64).reshape(6)
- ppr_f = max(200.0, float(pulses_per_rev))
+ eff_ppr = motor_ppr if motor_ppr is not None else pulses_per_rev
+ ppr_arr = np.maximum(200.0, np.asarray(normalize_motor_ppr(eff_ppr, name='pulses_per_rev'), dtype=np.float64))
  safe_rps = np.minimum(
   np.asarray(_TS_SAFE_MOTOR_RPS_45V, dtype=np.float64),
-  np.array([200000.0, 200000.0, 200000.0, 50000.0, 50000.0, 50000.0], dtype=np.float64) / ppr_f,
+  np.array([200000.0, 200000.0, 200000.0, 50000.0, 50000.0, 50000.0], dtype=np.float64) / ppr_arr,
  )
  safe_acc_rps2 = np.minimum(
   np.asarray(_TS_SAFE_MOTOR_ACCEL_RPS2_45V, dtype=np.float64),
-  200000.0 / ppr_f,
+  200000.0 / ppr_arr,
  )
  dq = np.diff(q_deg, axis=0)
  v_rps = np.zeros_like(dq)
@@ -1248,8 +1574,8 @@ def _clear_dh_dependent_caches():
  _CACHE_EXCEL_RAW_IK_OK.clear()
 
 
-def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None, max_rate=50000, max_accel=PLANNING_ACCEL_LIMIT, allow_above_hardware=False, raw_data=None, enable_toppra=False, enable_zvd=None, zvd_f_hz=_TS_HARMONIC_F_NOM_HZ, zvd_zeta=_TS_HARMONIC_ZETA, brush_lag_mm=0.0, pulses_per_rev=None, corner_blend_mm=0.0, shaper_mode='ZVD', compliance_ff_scale=0.0, use_ik_cache: bool = True, _isfinite=math.isfinite):
- """Plan home→Excel path→home; only d1 uses"""
+def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=None, max_rate=50000, max_accel=PLANNING_ACCEL_LIMIT, allow_above_hardware=False, raw_data=None, enable_toppra=False, enable_zvd=None, zvd_f_hz=_TS_HARMONIC_F_NOM_HZ, zvd_zeta=_TS_HARMONIC_ZETA, brush_lag_mm=0.0, pulses_per_rev=None, motor_ppr=None, v_max_rps=None, a_max_rps2=None, max_step_hz=None, corner_blend_mm=0.0, shaper_mode='ZVD', compliance_ff_scale=0.0, use_ik_cache: bool = True, _isfinite=math.isfinite):
+ """Plan home→Excel path→home; supports scalar & per-axis motor_ppr with automatic STEP_LIMIT_HZ velocity clamping."""
  from . import trajectory_legacy as old
  _ascontig, _f64, _int64, _all, _any, _diff, _allclose, _degrees, _clip = (np.ascontiguousarray, np.float64, np.int64, np.all, np.any, np.diff, np.allclose, np.degrees, np.clip)
  _q_min_arr_c, _q_max_arr_c, _, _ = _get_q_limit_arrays()
@@ -1276,9 +1602,16 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None,
   raise ValueError('Bước d1 phải là số mm dương') from exc
  if spacing_mm <= 0 or not _isfinite(spacing_mm):
   raise ValueError('Bước d1 phải là số mm dương')
- rates = _axis_limits(max_rate, 'Giới hạn tốc độ STEP')
- accels = _axis_limits(max_accel, 'Giới hạn gia tốc STEP')
- ppr_val, eff_allow_hw = _resolve_ppr_hardware_caps(rates, accels, pulses_per_rev, allow_above_hardware, scales=steps_per_degree)
+ if steps_per_degree is None:
+  eff_ppr_sc = motor_ppr if motor_ppr is not None else pulses_per_rev
+  steps_per_degree = step_scales(eff_ppr_sc)
+ rates, accels, ppr_arr, ppr_val, eff_allow_hw = _resolve_effective_limits_and_ppr(
+  max_rate, max_accel, scales=steps_per_degree, pulses_per_rev=pulses_per_rev, motor_ppr=motor_ppr,
+  allow_above_hardware=allow_above_hardware, v_max_rps=v_max_rps, a_max_rps2=a_max_rps2, max_step_hz=max_step_hz,
+ )
+ eff_v_rps_max = max(float(v_max_rps) if v_max_rps is not None else 0.0, float(np.max(rates / ppr_arr)))
+ eff_a_rps2_max = max(float(a_max_rps2) if a_max_rps2 is not None else 0.0, float(np.max(accels / ppr_arr)))
+ use_comfort_c23 = (not bool(enable_toppra)) and (eff_v_rps_max <= 60.0 + 1e-06) and (eff_a_rps2_max <= 20.0 + 1e-06)
  if raw_data is not None and (isinstance(raw_data, dict) and ('csv_points' in raw_data or 'points' in raw_data) or ((isinstance(raw_data, (list, tuple, np.ndarray)) or hasattr(raw_data, '__array__') or type(raw_data).__name__ == 'TrajectoryPoints') and hasattr(raw_data, '__len__') and (len(raw_data) > 0) and hasattr(raw_data[0], '__len__') and (len(raw_data[0]) >= 7))):
   pts = raw_data.get('csv_points', raw_data.get('points')) if isinstance(raw_data, dict) else raw_data
   raw = old._csv_points_to_raw(pts)
@@ -1325,6 +1658,57 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None,
   if info is not None:
    info['removed_duplicate_rows'] = _dup_rows
    info['input_points'] = len(raw_p_arr)
+ if len(raw_p_arr) >= 20:
+  _k_micro = [0]
+  _n_rp = len(raw_p_arr)
+  _last_keep = raw_p_arr[0]
+  _last_rpy = raw_rpy_arr[0]
+  for _km in range(1, _n_rp - 1):
+   _cur_p = raw_p_arr[_km]
+   _nxt_p = raw_p_arr[_km + 1]
+   _cur_r = raw_rpy_arr[_km]
+   if float(np.max(np.abs(_cur_r - _last_rpy))) > 1e-06 or float(np.max(np.abs(raw_rpy_arr[_km + 1] - _cur_r))) > 1e-06:
+    _k_micro.append(_km)
+    _last_keep = _cur_p
+    _last_rpy = _cur_r
+    continue
+   _v1 = _cur_p - _last_keep
+   _d1 = float(math.sqrt(float(_v1[0] * _v1[0] + _v1[1] * _v1[1] + _v1[2] * _v1[2])))
+   _v2 = _nxt_p - _cur_p
+   _d2 = float(math.sqrt(float(_v2[0] * _v2[0] + _v2[1] * _v2[1] + _v2[2] * _v2[2])))
+   _dz1 = float(_v1[2])
+   _dz2 = float(_v2[2])
+   _z_turn = (_dz1 * _dz2 <= 0.0 and max(abs(_dz1), abs(_dz2)) > 0.04) or (abs(_dz1) > 0.15 and abs(_dz2) < 0.03) or (abs(_dz1) < 0.03 and abs(_dz2) > 0.15)
+   if _z_turn or _d1 >= 0.18 or _d1 < 1e-09 or _d2 < 1e-09:
+    _k_micro.append(_km)
+    _last_keep = _cur_p
+    _last_rpy = _cur_r
+    continue
+   _cos_m = float(_v1[0] * _v2[0] + _v1[1] * _v2[1] + _v1[2] * _v2[2]) / (_d1 * _d2)
+   _vx = _nxt_p - _last_keep
+   _dx_span = float(math.sqrt(float(_vx[0] * _vx[0] + _vx[1] * _vx[1] + _vx[2] * _vx[2])))
+   if _dx_span > 1e-09:
+    _cx = _v1[1] * _vx[2] - _v1[2] * _vx[1]
+    _cy = _v1[2] * _vx[0] - _v1[0] * _vx[2]
+    _cz = _v1[0] * _vx[1] - _v1[1] * _vx[0]
+    _perp = float(math.sqrt(float(_cx * _cx + _cy * _cy + _cz * _cz))) / _dx_span
+   else:
+    _perp = _d1
+   if _cos_m < 0.98 or _perp > 0.015:
+    _k_micro.append(_km)
+    _last_keep = _cur_p
+    _last_rpy = _cur_r
+  _k_micro.append(_n_rp - 1)
+  if len(_k_micro) < _n_rp and len(_k_micro) >= 2:
+   raw_p_arr = _ascontig(raw_p_arr[_k_micro], dtype=_f64)
+   raw_rpy_arr = _ascontig(raw_rpy_arr[_k_micro], dtype=_f64)
+   raw_rows_arr = _ascontig(raw_rows_arr[_k_micro], dtype=_int64)
+   raw = dict(raw)
+   raw['input_P'] = raw_p_arr
+   raw['input_RPY'] = raw_rpy_arr
+   raw['input_rows'] = raw_rows_arr.tolist()
+   if info is not None:
+    info['input_points'] = len(raw_p_arr)
  q_nha_tuple = tuple((float(x) for x in old.Q_NHA))
  from .thong_so_robot import Q_MAX_DO as _QMAX_CUR, Q_MIN_DO as _QMIN_CUR
  q_lim_sig = (tuple((float(x) for x in _QMIN_CUR)), tuple((float(x) for x in _QMAX_CUR)))
@@ -1362,6 +1746,9 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None,
    p_blend, rpy_blend = blend_corners_g2_bounded(raw['input_P'], raw['input_RPY'], max_dev_mm=0.92 * blend_val)
    rows_blend = raw['input_rows'] if len(p_blend) == len(raw['input_rows']) else np.arange(2, 2 + len(p_blend), dtype=_int64)
    data = _subdivide_blended_stroke(p_blend, rpy_blend, rows_blend, spacing_mm, old)
+  elif len(raw['input_P']) >= 12:
+   p_g2, rpy_g2 = _round_corners_dual_g2_d2(raw['input_P'], raw['input_RPY'])
+   data = _vertex_preserving_subdivide_d2(p_g2, rpy_g2, spacing_mm=spacing_mm, old_mod=old)
   else:
    data = old.tao_d1_theo_buoc(raw['input_P'], raw['input_RPY'], raw['input_rows'], spacing_mm)
   if lag_val > 0.0:
@@ -1488,16 +1875,17 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None,
     dt_us = min(dt_us, dt_min_q_us)
   elif bool(np.any(_cth_q_dt < 0.75)):
    dt_us = min(dt_us, dt_min_q_us)
- d_points, d_segments = _quintic_transition(home, q_deg[0], scales, rates, accels, dt_us, allow_above_hardware=eff_allow_hw)
+ d_acc_cap = np.minimum(accels, 34.0 * scales) if (use_comfort_c23 and len(raw_p_arr) >= 12) else accels
+ d_points, d_segments = _quintic_transition(home, q_deg[0], scales, rates, d_acc_cap, dt_us, allow_above_hardware=eff_allow_hw)
  toppra_info = None
  if enable_toppra:
   toppra_info = toppra_time_parameterize(
    q_geom,
    steps_per_degree=scales,
-   max_motor_rps=rates / ppr_val,
-   max_motor_accel_rps2=accels / ppr_val,
+   max_motor_rps=rates / ppr_arr,
+   max_motor_accel_rps2=accels / ppr_arr,
    dt_s=dt_us * 1e-06,
-   pulses_per_rev=ppr_val,
+   pulses_per_rev=ppr_arr,
   )
   d1_t_col = np.rint(toppra_info['t'] * 1000000.0) * 1e-06
   d1_ang, _, _ = _repair_quantized_targets_and_angles(toppra_info['q_deg'], scales, dt_us, rates, accels)
@@ -1512,10 +1900,10 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None,
  else:
   seed_step_s = 0.003
   d1_source = None
-  if blend_val > 0.0 and data.get('P') is not None and len(data['P']) == len(q_deg):
+  if data.get('P') is not None and len(data['P']) == len(q_deg) and (blend_val > 0.0 or len(q_deg) >= 12):
    d1_source = _build_phase_plane_blended_d1(
     data['P'], q_deg, scales, rates, accels, dt_us,
-    _q_min_arr_c, _q_max_arr_c,
+    _q_min_arr_c, _q_max_arr_c, allow_above_hardware=eff_allow_hw, comfort_c23_caps=use_comfort_c23,
    )
   if d1_source is None:
    d1_source = np.column_stack((dense_u * seed_step_s, smooth_q))
@@ -1528,7 +1916,7 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None,
     if fast_max_steps <= 40.0:
      d1_dt_us = min(60000, max(dt_us, ((dt_us * 2 + 9) // 10) * 10))
   d1_points, d1_segments = fit_timing(d1_source, scales, interval_us=d1_dt_us, max_rate=rates, max_accel=accels, allow_above_hardware=eff_allow_hw)
- d2_points, d2_segments = _quintic_transition(q_deg[-1], home, scales, rates, accels, dt_us, allow_above_hardware=eff_allow_hw)
+ d2_points, d2_segments = _quintic_transition(q_deg[-1], home, scales, rates, d_acc_cap, dt_us, allow_above_hardware=eff_allow_hw)
  accel_quant_floor = (1000000.0 / dt_us) ** 2 + 1.0
  d1_accel_quant_floor = (1000000.0 / dt_us) ** 2 + 1.0 if enable_toppra else (1000000.0 / d1_dt_us) ** 2 + 1.0
  pre_zvd_arr = None
@@ -1623,8 +2011,9 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None,
     d1_dt_us = dt_us
    d1_points, d1_segments = fit_timing(d1_source, scales, interval_us=d1_dt_us, max_rate=rates, max_accel=d1_eff_accels, allow_above_hardware=eff_allow_hw)
    if seam_try >= 2:
-    d_points, d_segments = _quintic_transition(home, q_deg[0], scales, rates, eff_accels, dt_us, allow_above_hardware=eff_allow_hw)
-    d2_points, d2_segments = _quintic_transition(q_deg[-1], home, scales, rates, eff_accels, dt_us, allow_above_hardware=eff_allow_hw)
+    eff_d_acc = np.minimum(eff_accels, 34.0 * scales) if (use_comfort_c23 and len(raw_p_arr) >= 12) else eff_accels
+    d_points, d_segments = _quintic_transition(home, q_deg[0], scales, rates, eff_d_acc, dt_us, allow_above_hardware=eff_allow_hw)
+    d2_points, d2_segments = _quintic_transition(q_deg[-1], home, scales, rates, eff_d_acc, dt_us, allow_above_hardware=eff_allow_hw)
  if info is not None:
   info['optimized_durations'] = eff_opt_durations
   info['planning_segments'] = len(segments)
@@ -1638,6 +2027,9 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None,
   info['zvd_zeta'] = float(zvd_zeta)
   info['brush_lag_mm'] = lag_val
   info['pulses_per_rev'] = ppr_val
+  info['motor_ppr'] = tuple(int(round(x)) if abs(x - round(x)) < 1e-06 else float(x) for x in ppr_arr)
+  info['v_eff_rps'] = tuple(float(r / p) for r, p in zip(rates, ppr_arr))
+  info['effective_max_rate'] = tuple(float(r) for r in rates)
   from . import dh_nghich as _dhn_manip
   w_traj_arr = _dhn_manip.compute_manipulability_batch(all_pts_arr[:, 1:], degrees=True)
   info['min_manipulability'] = float(np.min(w_traj_arr)) if len(w_traj_arr) else 0.0
@@ -1647,7 +2039,7 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree, info=None,
   info['min_base_clearance_mm'] = wc_res['min_base_clearance_mm']
   info['workspace_clearance_ok'] = wc_res['ok']
   info['compliance_ff_scale'] = float(compliance_ff_scale or 0.0)
-  info['max_safe_feed_pct'] = compute_trajectory_safe_feed_override_max_pct(all_pts_arr, pulses_per_rev=ppr_val)
+  info['max_safe_feed_pct'] = compute_trajectory_safe_feed_override_max_pct(all_pts_arr, pulses_per_rev=ppr_arr)
   if zvd_applied and pre_zvd_arr is not None:
    info['pre_zvd_points'] = pre_zvd_arr
    info['pre_zvd_durations'] = (float(d_arr[-1, 0]), float(d1_arr[-1, 0]), float(d2_arr[-1, 0]))
@@ -1759,7 +2151,7 @@ def _enrich_retime_limit_error(exc, pts_arr, counts, scales, max_rate, max_accel
  summary = ' | '.join(phase_notes) if phase_notes else axes_str
  detail_msg = f'Vi phạm giới hạn thủ công (Đoạn: {phases_str}; Trục: {axes_str}) tại {summary}'
  return MotionLimitError(exc.kind, exc.axis, exc.stamp, exc.actual, exc.limit, phase=first_phase or 'd1', detail=detail_msg, violated_axes=violated_axes, violated_phases=violated_phases, phase_violations=phase_violations)
-def retime_phases(points, original_durations, requested_durations, scales, max_rate, max_accel, allow_above_hardware=False, pulses_per_rev=None, *, pre_zvd_points=None, enable_zvd=None, zvd_f_hz=_TS_HARMONIC_F_NOM_HZ, zvd_zeta=_TS_HARMONIC_ZETA, dt_s=None, info=None, shaper_mode=None, _isfinite=math.isfinite, _ceil=math.ceil):
+def retime_phases(points, original_durations, requested_durations, scales, max_rate, max_accel, allow_above_hardware=False, pulses_per_rev=None, *, motor_ppr=None, v_max_rps=None, a_max_rps2=None, max_step_hz=None, pre_zvd_points=None, enable_zvd=None, zvd_f_hz=_TS_HARMONIC_F_NOM_HZ, zvd_zeta=_TS_HARMONIC_ZETA, dt_s=None, info=None, shaper_mode=None, _isfinite=math.isfinite, _ceil=math.ceil):
  """Resample each existing phase to exact requested durations while preserving source phase sampling density (and re-shaping ZVD/EI on physical clock)."""
  _asarray, _f64, _int64, _cumsum, _ascontig, _diff, _where, _maximum, _full, _empty, _clip, _searchsorted, _vstack = (np.asarray, np.float64, np.int64, np.cumsum, np.ascontiguousarray, np.diff, np.where, np.maximum, np.full, np.empty, np.clip, np.searchsorted, np.vstack)
  if shaper_mode is None:
@@ -1876,9 +2268,10 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
   arr[-1, 1:] = src_q[-1]
   return arr
  scales_arr = _asarray(scales, dtype=_f64)
- rate_limits_arr = _axis_limits(max_rate, 'Giới hạn tốc độ STEP')
- accel_limits_arr = _axis_limits(max_accel, 'Giới hạn gia tốc STEP')
- _, eff_allow_hw = _resolve_ppr_hardware_caps(rate_limits_arr, accel_limits_arr, pulses_per_rev, allow_above_hardware, scales=scales_arr)
+ rate_limits_arr, accel_limits_arr, _, _, eff_allow_hw = _resolve_effective_limits_and_ppr(
+  max_rate, max_accel, scales=scales_arr, pulses_per_rev=pulses_per_rev, motor_ppr=motor_ppr,
+  allow_above_hardware=allow_above_hardware, v_max_rps=v_max_rps, a_max_rps2=a_max_rps2, max_step_hz=max_step_hz,
+ )
  if eff_zvd_on:
   pz_arr = _asarray(pre_zvd_points, dtype=_f64) if pre_zvd_points is not None else source
   pz_t = None
@@ -1977,7 +2370,7 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
         info['zvd_f_hz'] = f_hz_val
         info['zvd_zeta'] = z_val
       try:
-       segs_z = list(to_segments(out_z, scales, max_rate=max_rate, max_accel=max_accel, allow_above_hardware=eff_allow_hw))
+       segs_z = list(to_segments(out_z, scales, max_rate=rate_limits_arr, max_accel=accel_limits_arr, allow_above_hardware=eff_allow_hw))
        _commit_zvd_info(q_shaped_z)
        return _finish_retime(out_z, segs_z, (sc1, sc2, sc3))
       except MotionLimitError:
@@ -1987,7 +2380,7 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
         rep_ang_z[0], rep_ang_z[-1] = (source[0, 1:], src_q[-1])
         out_zr = list(zip(t_col_z.tolist(), *rep_ang_z.T.tolist()))
         try:
-         segs_zr = list(to_segments(out_zr, scales, max_rate=max_rate, max_accel=max_accel, allow_above_hardware=eff_allow_hw))
+         segs_zr = list(to_segments(out_zr, scales, max_rate=rate_limits_arr, max_accel=accel_limits_arr, allow_above_hardware=eff_allow_hw))
          _commit_zvd_info(rep_ang_z)
          return _finish_retime(out_zr, segs_zr, (sc1, sc2, sc3))
         except MotionLimitError:
@@ -1995,7 +2388,7 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
  all_out = _build_retimed(base_counts)
  out = list(zip(all_out[:, 0].tolist(), *all_out[:, 1:].T.tolist()))
  try:
-  segments = list(to_segments(out, scales, max_rate=max_rate, max_accel=max_accel, allow_above_hardware=eff_allow_hw))
+  segments = list(to_segments(out, scales, max_rate=rate_limits_arr, max_accel=accel_limits_arr, allow_above_hardware=eff_allow_hw))
   return _finish_retime(out, segments, tuple(base_counts))
  except MotionLimitError as exc:
   first_exc = exc
@@ -2009,11 +2402,11 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
    rep_pts[-1, 1:] = src_q[-1]
    rep_out = list(zip(rep_pts[:, 0].tolist(), *rep_pts[:, 1:].T.tolist()))
    try:
-    rep_segs = list(to_segments(rep_out, scales, max_rate=max_rate, max_accel=max_accel, allow_above_hardware=eff_allow_hw))
+    rep_segs = list(to_segments(rep_out, scales, max_rate=rate_limits_arr, max_accel=accel_limits_arr, allow_above_hardware=eff_allow_hw))
     return _finish_retime(rep_out, rep_segs, tuple(base_counts))
    except MotionLimitError:
     pass
- enriched_first = _enrich_retime_limit_error(first_exc, all_out, base_counts, scales, max_rate, max_accel)
+ enriched_first = _enrich_retime_limit_error(first_exc, all_out, base_counts, scales, rate_limits_arr, accel_limits_arr)
  phase_map = {'d1': 0, 'd2': 1, 'd3': 2}
  viol_indices = [phase_map[p] for p in getattr(enriched_first, 'violated_phases', ()) if p in phase_map]
  if not viol_indices:
@@ -2055,7 +2448,7 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
    continue
   cand_out = list(zip(cand_arr[:, 0].tolist(), *cand_arr[:, 1:].T.tolist()))
   try:
-   cand_segs = list(to_segments(cand_out, scales, max_rate=max_rate, max_accel=max_accel, allow_above_hardware=eff_allow_hw))
+   cand_segs = list(to_segments(cand_out, scales, max_rate=rate_limits_arr, max_accel=accel_limits_arr, allow_above_hardware=eff_allow_hw))
    return _finish_retime(cand_out, cand_segs, tuple(cand_counts))
   except MotionLimitError:
    cand_dt_us = np.rint(_diff(cand_arr[:, 0]) * 1000000.0).astype(_int64)
@@ -2066,7 +2459,7 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
     cand_arr[-1, 1:] = src_q[-1]
     rep_out = list(zip(cand_arr[:, 0].tolist(), *cand_arr[:, 1:].T.tolist()))
     try:
-     rep_segs = list(to_segments(rep_out, scales, max_rate=max_rate, max_accel=max_accel, allow_above_hardware=eff_allow_hw))
+     rep_segs = list(to_segments(rep_out, scales, max_rate=rate_limits_arr, max_accel=accel_limits_arr, allow_above_hardware=eff_allow_hw))
      return _finish_retime(rep_out, rep_segs, tuple(cand_counts))
     except MotionLimitError:
      pass
@@ -2754,18 +3147,16 @@ def save_trajectory_cache_compressed_bin(data, target=None, metadata=None, compr
 def load_trajectory_cache_compressed_bin(source, as_trajectory_points=True, out=None):
  """Đọc cache quỹ đạo AGYTRAJ nén zlib có kiểm tra CRC32 và chặn zip-bomb (vỏ mỏng của load)."""
  return load_trajectory_cache_bin(source, as_trajectory_points=as_trajectory_points, out=out)
-def load_or_replan_trajectory_cache_bin(cache_path, *, path=None, spacing_mm=2.0, dt_s=0.03, steps_per_degree, max_rate=50000, max_accel=PLANNING_ACCEL_LIMIT, allow_above_hardware=False, raw_data=None, info=None, expected_params=None, remove_corrupt=True, enable_toppra=False, enable_zvd=None, zvd_f_hz=_TS_HARMONIC_F_NOM_HZ, zvd_zeta=_TS_HARMONIC_ZETA, brush_lag_mm=0.0, pulses_per_rev=None, corner_blend_mm=0.0, shaper_mode='ZVD'):
+def load_or_replan_trajectory_cache_bin(cache_path, *, path=None, spacing_mm=2.0, dt_s=0.03, steps_per_degree=None, max_rate=50000, max_accel=PLANNING_ACCEL_LIMIT, allow_above_hardware=False, raw_data=None, info=None, expected_params=None, remove_corrupt=True, enable_toppra=False, enable_zvd=None, zvd_f_hz=_TS_HARMONIC_F_NOM_HZ, zvd_zeta=_TS_HARMONIC_ZETA, brush_lag_mm=0.0, pulses_per_rev=None, motor_ppr=None, corner_blend_mm=0.0, shaper_mode='ZVD'):
  """Nạp cache AGYTRAJ kèm kiểm CRC32/expected_params; tự động xóa tệp hỏng và tái lập lịch sạch từ D2 RAM."""
  import base64
  import os
  from pathlib import Path
  eff_zvd_on, eff_shaper_mode = _resolve_shaper_mode(enable_zvd, shaper_mode)
- ppr_val, eff_allow_hw = _resolve_ppr_hardware_caps(
-  _axis_limits(max_rate, 'Giới hạn tốc độ STEP'),
-  _axis_limits(max_accel, 'Giới hạn gia tốc STEP'),
-  pulses_per_rev,
-  allow_above_hardware,
-  scales=steps_per_degree,
+ if steps_per_degree is None:
+  steps_per_degree = step_scales(motor_ppr if motor_ppr is not None else pulses_per_rev)
+ eff_max_rate, eff_max_accel, ppr_arr, ppr_val, eff_allow_hw = _resolve_effective_limits_and_ppr(
+  max_rate, max_accel, scales=steps_per_degree, pulses_per_rev=pulses_per_rev, motor_ppr=motor_ppr, allow_above_hardware=allow_above_hardware,
  )
  is_file_path = isinstance(cache_path, (str, Path))
  err_msg = None
@@ -2785,7 +3176,7 @@ def load_or_replan_trajectory_cache_bin(cache_path, *, path=None, spacing_mm=2.0
     elif mv != v:
      raise ValueError(f'Cache lệch tham số {k}: {mv!r} != {v!r}')
   points = [tuple(row) for row in arr]
-  segments = list(to_segments(points, steps_per_degree, max_rate=max_rate, max_accel=max_accel, allow_above_hardware=eff_allow_hw))
+  segments = list(to_segments(points, steps_per_degree, max_rate=eff_max_rate, max_accel=eff_max_accel, allow_above_hardware=eff_allow_hw))
   if info is not None:
    info['segments'] = segments
    info['zvd_enabled'] = bool(meta.get('enable_zvd', eff_zvd_on))
@@ -2819,10 +3210,10 @@ def load_or_replan_trajectory_cache_bin(cache_path, *, path=None, spacing_mm=2.0
    except OSError:
     pass
  local_info = info if info is not None else {}
- points = excel_cycle(path, spacing_mm=spacing_mm, dt_s=dt_s, steps_per_degree=steps_per_degree, info=local_info, max_rate=max_rate, max_accel=max_accel, allow_above_hardware=allow_above_hardware, raw_data=raw_data, enable_toppra=enable_toppra, enable_zvd=eff_zvd_on, zvd_f_hz=zvd_f_hz, zvd_zeta=zvd_zeta, brush_lag_mm=brush_lag_mm, pulses_per_rev=ppr_val, corner_blend_mm=corner_blend_mm, shaper_mode=eff_shaper_mode)
+ points = excel_cycle(path, spacing_mm=spacing_mm, dt_s=dt_s, steps_per_degree=steps_per_degree, info=local_info, max_rate=eff_max_rate, max_accel=eff_max_accel, allow_above_hardware=eff_allow_hw, raw_data=raw_data, enable_toppra=enable_toppra, enable_zvd=eff_zvd_on, zvd_f_hz=zvd_f_hz, zvd_zeta=zvd_zeta, brush_lag_mm=brush_lag_mm, pulses_per_rev=ppr_val, motor_ppr=motor_ppr, corner_blend_mm=corner_blend_mm, shaper_mode=eff_shaper_mode)
  segments = local_info.get('segments')
  if segments is None:
-  segments = list(to_segments(points, steps_per_degree, max_rate=max_rate, max_accel=max_accel, allow_above_hardware=eff_allow_hw))
+  segments = list(to_segments(points, steps_per_degree, max_rate=eff_max_rate, max_accel=eff_max_accel, allow_above_hardware=eff_allow_hw))
  new_meta = dict(expected_params) if expected_params else {}
  new_meta.setdefault('spacing_mm', float(spacing_mm))
  new_meta.setdefault('dt_s', float(dt_s))

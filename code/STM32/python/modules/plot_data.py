@@ -75,6 +75,113 @@ class _LazyCm:
         globals()['_cm_module'] = _cm
         return getattr(_cm, item)
 _cm_module = _LazyCm()
+_STD_GEAR_RATIOS = (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)
+_STD_HOME_DEG = (0.0, 90.0, 0.0, 0.0, -90.0, 0.0)
+_STD_ENC_COUNTS_PER_DEG = tuple(r * (4000.0 / 360.0) for r in _STD_GEAR_RATIOS)
+def resolve_step_scales(step_scales=None, *, ppr=None, k6_ppr=None):
+    ratios = _STD_GEAR_RATIOS
+    try:
+        from . import thong_so_robot as _tsr
+        ratios = tuple(float(r) for r in getattr(_tsr, "GEAR_RATIOS", _STD_GEAR_RATIOS))
+    except Exception:
+        pass
+    if step_scales is not None:
+        arr = np.asarray(step_scales, dtype=np.float64).ravel()
+        if arr.size != 6 or not bool(np.all(np.isfinite(arr) & (arr > 0.0))):
+            raise ValueError(f"step_scales phải gồm đúng 6 hệ số dương hữu hạn, nhận {step_scales!r}")
+        out = arr.copy()
+    else:
+        if ppr is None:
+            pprs = [400.0] * 6
+        elif isinstance(ppr, (list, tuple, np.ndarray)):
+            p_arr = np.asarray(ppr, dtype=np.float64).ravel()
+            if p_arr.size == 1:
+                pprs = [float(p_arr[0])] * 6
+            elif p_arr.size == 6:
+                pprs = [float(v) for v in p_arr]
+            else:
+                raise ValueError(f"ppr phải là số vô hướng hoặc dãy 6 phần tử, nhận {ppr!r}")
+        else:
+            pprs = [float(ppr)] * 6
+        if any((not math.isfinite(v) or v <= 0.0) for v in pprs):
+            raise ValueError(f"ppr phải dương hữu hạn, nhận {ppr!r}")
+        out = np.asarray([ratios[i] * (pprs[i] / 360.0) for i in range(6)], dtype=np.float64)
+    if k6_ppr is not None:
+        fk6 = float(k6_ppr)
+        if not math.isfinite(fk6) or fk6 <= 0.0:
+            raise ValueError(f"k6_ppr phải dương hữu hạn, nhận {k6_ppr!r}")
+        out[5] = ratios[5] * (fk6 / 360.0)
+    return out
+def steps_to_degrees_batch(steps, step_scales=None, *, ppr=None, k6_ppr=None, out=None):
+    if steps is None:
+        return None
+    scales = resolve_step_scales(step_scales, ppr=ppr, k6_ppr=k6_ppr)
+    inv_scales = 1.0 / scales
+    st_arr = steps if (isinstance(steps, np.ndarray) and steps.dtype == np.float64) else np.asarray(steps, dtype=np.float64)
+    if st_arr.ndim == 1:
+        if st_arr.size != 6:
+            st_2d = st_arr.reshape((-1, 6))
+            if out is not None and out.shape == st_2d.shape:
+                np.multiply(st_2d, inv_scales[None, :], out=out)
+                return out
+            return st_2d * inv_scales[None, :]
+        if out is not None and out.shape == (6,):
+            np.multiply(st_arr, inv_scales, out=out)
+            return out
+        return st_arr * inv_scales
+    st_2d = st_arr if (st_arr.ndim == 2 and st_arr.shape[1] == 6) else st_arr.reshape((-1, 6))
+    if out is not None and out.shape == st_2d.shape:
+        np.multiply(st_2d, inv_scales[None, :], out=out)
+        return out
+    return st_2d * inv_scales[None, :]
+commanded_steps_to_deg = steps_to_degrees_batch
+def compute_home_steps_for_scales(step_scales=None, *, ppr=None, k6_ppr=None, q_home_deg=None):
+    scales = resolve_step_scales(step_scales, ppr=ppr, k6_ppr=k6_ppr)
+    if q_home_deg is None:
+        qh = _STD_HOME_DEG
+        try:
+            from . import thong_so_robot as _tsr
+            qh = tuple(float(x) for x in getattr(_tsr, "Q_HOME_DO", _STD_HOME_DEG))
+        except Exception:
+            pass
+    else:
+        qh = tuple(float(x) for x in q_home_deg)
+        if len(qh) != 6:
+            raise ValueError("q_home_deg phải gồm đúng 6 góc khớp")
+    return tuple(int(round(qh[i] * float(scales[i]))) for i in range(6))
+def _format_ppr_badge_token(ppr, k6_ppr=None):
+    if ppr is None and k6_ppr is None:
+        return ""
+    if isinstance(ppr, str):
+        s_p = ppr.strip()
+        if not s_p:
+            return f"K6 {int(round(float(k6_ppr)))} PPR" if k6_ppr else ""
+        base_lbl = s_p if "ppr" in s_p.lower() else f"{s_p} PPR"
+        if k6_ppr is not None:
+            try:
+                k6_i = int(round(float(k6_ppr)))
+                if str(k6_i) not in base_lbl:
+                    return f"{base_lbl} · K6 {k6_i} PPR"
+            except (TypeError, ValueError):
+                pass
+        return base_lbl
+    if isinstance(ppr, (list, tuple, np.ndarray)):
+        vals = [int(round(float(x))) for x in np.asarray(ppr, dtype=np.float64).ravel() if math.isfinite(float(x)) and float(x) > 0.0]
+        if not vals:
+            return ""
+        if len(vals) == 6 and k6_ppr is not None:
+            vals[5] = int(round(float(k6_ppr)))
+        if len(set(vals)) == 1:
+            return f"{vals[0]} PPR"
+        if len(vals) == 6 and len(set(vals[:5])) == 1:
+            return f"{vals[0]} PPR · K6 {vals[5]} PPR"
+        return "/".join(str(v) for v in vals) + " PPR"
+    p_i = int(round(float(ppr))) if ppr is not None else 400
+    if k6_ppr is not None:
+        k6_i = int(round(float(k6_ppr)))
+        if k6_i != p_i:
+            return f"{p_i} PPR · K6 {k6_i} PPR"
+    return f"{p_i} PPR"
 def format_motion_mode_badge(mode_info):
     if mode_info is None:
         return ""
@@ -96,11 +203,13 @@ def format_motion_mode_badge(mode_info):
         if planner:
             parts.append(planner)
         core = " + ".join(parts)
-        ppr = mode_info.get("ppr")
+        ppr = mode_info.get("ppr", mode_info.get("ppr_per_axis"))
+        k6_ppr = mode_info.get("k6_ppr")
         slot_us = mode_info.get("slot_us")
         tail = []
-        if ppr:
-            tail.append(f"{int(ppr)} PPR")
+        ppr_lbl = _format_ppr_badge_token(ppr, k6_ppr=k6_ppr)
+        if ppr_lbl:
+            tail.append(ppr_lbl)
         if slot_us:
             tail.append(f"{float(slot_us):g} µs/slot")
         if core and tail:
@@ -706,130 +815,176 @@ def _is_quantized_staircase(values, t_arr=None):
             if p75_ad2 >= 0.32 * med_act_nz and sign_flip_ratio >= 0.12:
                 return True
     return False
-def _reconstruct_sparse_staircase_col(t_vec, col, dt_med):
-    n = len(t_vec)
-    if n < 5:
-        return col, 0.0
-    dy = np.diff(col)
+_TRICUBE_SG_KERNEL_CACHE = {}
+_GAUSS_DERIV_KERNEL_CACHE = {}
+def _get_tricube_sg_kernel(hw, poly_deg=2):
+    deg = min(int(poly_deg), 2 * int(hw))
+    key = (int(hw), deg)
+    ker = _TRICUBE_SG_KERNEL_CACHE.get(key)
+    if ker is None:
+        k = np.arange(-hw, hw + 1, dtype=np.float64)
+        u = np.abs(k) / float(hw + 1)
+        w = (1.0 - (u ** 3)) ** 3
+        x_mat = np.vander(k, N=deg + 1, increasing=True)
+        wx_mat = x_mat * w[:, None]
+        ker = (np.linalg.pinv(x_mat.T @ wx_mat)[0, :] @ wx_mat.T).ravel()[::-1]
+        _TRICUBE_SG_KERNEL_CACHE[key] = ker
+    return ker
+def _get_gauss_deriv_kernel(hw, sigma_scale=0.45):
+    key = (int(hw), round(float(sigma_scale), 3))
+    ker = _GAUSS_DERIV_KERNEL_CACHE.get(key)
+    if ker is None:
+        k = np.arange(-hw, hw + 1, dtype=np.float64)
+        sig = max(0.85, float(sigma_scale) * float(hw))
+        w = np.exp(-0.5 * (k / sig) ** 2)
+        w /= float(np.sum(w))
+        _GAUSS_DERIV_KERNEL_CACHE[key] = w
+        ker = w
+    return ker
+def _convolve_1d_padded(col, t_vec, dt_med, weights, *, const_extrap=False):
+    n = len(col)
+    half_w = len(weights) // 2
+    if half_w < 1 or n <= 2 * half_w + 1:
+        return col.copy()
+    if const_extrap:
+        m_edge = min(n, max(2, half_w + 1))
+        head_pad = np.full(half_w, float(np.mean(col[:m_edge])), dtype=np.float64)
+        tail_pad = np.full(half_w, float(np.mean(col[n - m_edge :])), dtype=np.float64)
+    else:
+        m_fit = min(n, max(3, min(2 * half_w + 1, half_w + 3)))
+        t_h = t_vec[:m_fit] - float(t_vec[0])
+        th_c = t_h - float(np.mean(t_h))
+        denom_h = float(np.dot(th_c, th_c))
+        idx_pad = np.arange(half_w, 0, -1, dtype=np.float64) * dt_med
+        idx_tail = np.arange(1, half_w + 1, dtype=np.float64) * dt_med
+        if denom_h > 1e-15:
+            y_h = col[:m_fit]
+            slope_h = float(np.dot(th_c, y_h - float(np.mean(y_h)))) / denom_h
+            y0_h = float(np.mean(y_h)) - slope_h * float(np.mean(t_h))
+            head_pad = y0_h - slope_h * idx_pad
+        else:
+            head_pad = np.full(half_w, float(col[0]), dtype=np.float64)
+        t_t = t_vec[n - m_fit :] - float(t_vec[-1])
+        tt_c = t_t - float(np.mean(t_t))
+        denom_t = float(np.dot(tt_c, tt_c))
+        if denom_t > 1e-15:
+            y_t = col[n - m_fit :]
+            slope_t = float(np.dot(tt_c, y_t - float(np.mean(y_t)))) / denom_t
+            y0_t = float(np.mean(y_t)) - slope_t * float(np.mean(t_t))
+            tail_pad = y0_t + slope_t * idx_tail
+        else:
+            tail_pad = np.full(half_w, float(col[-1]), dtype=np.float64)
+    return np.convolve(np.concatenate((head_pad, col, tail_pad)), weights, mode="valid")
+def _reconstruct_single_active_stroke(t_sub, col_sub, dt_med, q_step, *, pin_head=False, pin_tail=False):
+    n = len(t_sub)
+    if n < 4:
+        return col_sub.copy(), 0.0
+    dy = np.diff(col_sub)
     ady = np.abs(dy)
     nz_idx = np.flatnonzero(ady > 1e-7)
-    if len(nz_idx) < 2:
-        return col, 0.0
-    zero_ratio = 1.0 - (float(len(nz_idx)) / float(n - 1))
-    if zero_ratio < 0.08:
-        return col, 0.0
-    nz_vals = ady[nz_idx]
-    q_step = float(np.percentile(nz_vals, 25))
-    if q_step < 1e-5:
-        return col, 0.0
-    ratios = nz_vals / q_step
-    q_err = float(np.median(np.abs(ratios - np.rint(ratios))))
-    if q_err > 0.14 or float(np.max(ratios)) > 4.5:
-        return col, 0.0
-    t_trans = 0.5 * (t_vec[nz_idx] + t_vec[nz_idx + 1])
-    y_trans = 0.5 * (col[nz_idx] + col[nz_idx + 1])
+    if len(nz_idx) == 0:
+        return col_sub.copy(), -1.0
+    if len(nz_idx) == 1:
+        i0 = int(nz_idx[0])
+        t_tr = 0.5 * float(t_sub[i0] + t_sub[i0 + 1])
+        half_span = min(0.24, max(0.18 if q_step >= 0.35 else 4.0 * dt_med, 0.48 * float(t_sub[-1] - t_sub[0])))
+        u = np.clip((t_sub - (t_tr - half_span)) / max(1e-6, 2.0 * half_span), 0.0, 1.0)
+        s = (u ** 3) * (10.0 + u * (-15.0 + 6.0 * u))
+        return float(col_sub[0]) + float(col_sub[-1] - col_sub[0]) * s, max(0.18, half_span)
+    t_trans = 0.5 * (t_sub[nz_idx] + t_sub[nz_idx + 1])
+    y_trans = 0.5 * (col_sub[nz_idx] + col_sub[nz_idx + 1])
     dt_steps = np.diff(t_trans)
     pos_step_dt = dt_steps[dt_steps > 1e-6]
     if len(pos_step_dt) == 0:
-        return col, 0.0
+        return col_sub.copy(), 0.0
     med_step_dt = float(np.median(pos_step_dt))
-    if zero_ratio < 0.25 or med_step_dt <= 1.6 * dt_med:
-        if q_err > 0.08:
-            return col, 0.0
+    p25_step_dt = float(np.percentile(pos_step_dt, 25))
+    zero_ratio = 1.0 - (float(len(nz_idx)) / float(n - 1))
+    if (zero_ratio < 0.35 or p25_step_dt <= 2.2 * dt_med) and q_step <= 0.30:
         b_edges = np.concatenate(([0], nz_idx + 1, [n]))
         r_lens = b_edges[1:] - b_edges[:-1]
-        if int(np.count_nonzero(r_lens >= 2)) < 2:
-            return col, 0.0
         s_idx = b_edges[:-1]
         e_idx = b_edges[1:] - 1
-        t_mid = 0.5 * (t_vec[s_idx] + t_vec[e_idx])
-        y_mid = col[s_idx].astype(np.float64, copy=True)
-        if t_mid[0] > t_vec[0] + 1e-9:
-            t_mid = np.concatenate(([float(t_vec[0])], t_mid))
-            y_mid = np.concatenate(([float(col[0])], y_mid))
-        else:
-            t_mid[0] = float(t_vec[0])
-        if t_mid[-1] < t_vec[-1] - 1e-9:
-            t_mid = np.concatenate((t_mid, [float(t_vec[-1])]))
-            y_mid = np.concatenate((y_mid, [float(col[-1])]))
-        else:
-            t_mid[-1] = float(t_vec[-1])
-        y_dense = np.interp(t_vec, t_mid, y_mid)
-        max_run = int(np.max(r_lens))
-        eff_dense_dt = max(med_step_dt, min(0.18, 0.55 * float(max_run) * dt_med))
-        hw_d = min(max(2, int(round(0.85 * eff_dense_dt / max(1e-4, dt_med)))), max(1, (n - 1) // 3))
-        if hw_d >= 2 and n > 2 * hw_d + 1:
-            k_d = np.arange(-hw_d, hw_d + 1, dtype=np.float64)
-            u_d = np.abs(k_d) / float(hw_d + 1)
-            w_d = (1.0 - (u_d ** 3)) ** 3
-            x_d = np.column_stack((np.ones_like(k_d), k_d, k_d * k_d))
-            wx_d = x_d * w_d[:, None]
-            sg_d = (np.linalg.pinv(x_d.T @ wx_d)[0, :] @ wx_d.T).ravel()
-            sl0 = float(y_dense[min(n - 1, hw_d)] - y_dense[0]) / max(1e-6, float(t_vec[min(n - 1, hw_d)] - t_vec[0]))
-            sl1 = float(y_dense[-1] - y_dense[max(0, n - 1 - hw_d)]) / max(1e-6, float(t_vec[-1] - t_vec[max(0, n - 1 - hw_d)]))
-            ph_d = float(y_dense[0]) - sl0 * (np.arange(hw_d, 0, -1, dtype=np.float64) * dt_med)
-            pt_d = float(y_dense[-1]) + sl1 * (np.arange(1, hw_d + 1, dtype=np.float64) * dt_med)
-            y_dense = np.convolve(np.concatenate((ph_d, y_dense, pt_d)), sg_d, mode="valid")
-        return y_dense, eff_dense_dt
+        t_mid = 0.5 * (t_sub[s_idx] + t_sub[e_idx])
+        y_mid = col_sub[s_idx].astype(np.float64, copy=True)
+        t_mid[0] = float(t_sub[0])
+        t_mid[-1] = float(t_sub[-1])
+        y_dense = np.interp(t_sub, t_mid, y_mid) if len(t_mid) >= 2 else col_sub.copy()
+        eff_dt = max(p25_step_dt, 0.052, min(0.080, 0.55 * float(np.percentile(r_lens, 92)) * dt_med))
+        hw_d = min(max(3, int(round(eff_dt / max(1e-4, dt_med)))), max(1, (n - 1) // 3))
+        y_dense = _convolve_1d_padded(y_dense, t_sub, dt_med, _get_tricube_sg_kernel(hw_d, 2))
+        if pin_head or pin_tail:
+            tap = min(hw_d + 2, n // 3)
+            if tap >= 2:
+                w_tap = np.linspace(0.0, 1.0, tap, dtype=np.float64)
+                if pin_head:
+                    y_dense[:tap] = float(col_sub[0]) * (1.0 - w_tap) + y_dense[:tap] * w_tap
+                if pin_tail:
+                    y_dense[n - tap :] = y_dense[n - tap :] * w_tap[::-1] + float(col_sub[-1]) * (1.0 - w_tap[::-1])
+        return y_dense, eff_dt
     first_step_dt = float(t_trans[1] - t_trans[0])
     last_step_dt = float(t_trans[-1] - t_trans[-2])
-    lead_wait = float(t_trans[0] - t_vec[0])
-    tail_wait = float(t_vec[-1] - t_trans[-1])
+    lead_wait = float(t_trans[0] - t_sub[0])
+    tail_wait = float(t_sub[-1] - t_trans[-1])
     dy_steps = np.diff(y_trans)
     if (
-        len(t_trans) >= 4
+        not pin_head
+        and not pin_tail
+        and len(t_trans) >= 4
         and bool(np.all(dy_steps > 0.0) or np.all(dy_steps < 0.0))
-        and (float(np.max(pos_step_dt)) - float(np.min(pos_step_dt))) <= 1.05 * dt_med
-        and lead_wait <= 1.35 * max(first_step_dt, med_step_dt)
-        and tail_wait <= 1.35 * max(last_step_dt, med_step_dt)
+        and (float(np.max(pos_step_dt)) - float(np.min(pos_step_dt))) <= 1.15 * dt_med
+        and lead_wait <= 1.40 * max(first_step_dt, med_step_dt)
+        and tail_wait <= 1.40 * max(last_step_dt, med_step_dt)
     ):
         t_c = t_trans - float(np.mean(t_trans))
         y_c = y_trans - float(np.mean(y_trans))
         denom_l = float(np.dot(t_c, t_c))
         if denom_l > 1e-12:
             slope_l = float(np.dot(t_c, y_c)) / denom_l
-            y_line = float(np.mean(y_trans)) + slope_l * (t_vec - float(np.mean(t_trans)))
-            if float(np.max(np.abs(y_trans - (float(np.mean(y_trans)) + slope_l * t_c)))) <= 0.28 * q_step:
+            y_line = float(np.mean(y_trans)) + slope_l * (t_sub - float(np.mean(t_trans)))
+            if float(np.max(np.abs(y_trans - (float(np.mean(y_trans)) + slope_l * t_c)))) <= 0.30 * q_step:
                 return y_line, med_step_dt
     slope_first = float(y_trans[1] - y_trans[0]) / max(1e-6, first_step_dt)
     slope_last = float(y_trans[-1] - y_trans[-2]) / max(1e-6, last_step_dt)
-    knots_t = [float(t_vec[0])]
+    knots_t = [float(t_sub[0])]
     knots_y = []
-    if lead_wait <= 1.35 * max(first_step_dt, med_step_dt):
+    if not pin_head and lead_wait <= 1.35 * max(first_step_dt, med_step_dt):
         y0_ext = float(y_trans[0]) - slope_first * lead_wait
-        lo_0 = min(float(col[0]), float(y_trans[0])) - 0.55 * q_step
-        hi_0 = max(float(col[0]), float(y_trans[0])) + 0.55 * q_step
+        lo_0 = min(float(col_sub[0]), float(y_trans[0])) - 0.55 * q_step
+        hi_0 = max(float(col_sub[0]), float(y_trans[0])) + 0.55 * q_step
         knots_y.append(min(max(y0_ext, lo_0), hi_0))
     else:
-        t_pre = max(float(t_vec[0]) + 1e-6, float(t_trans[0]) - 0.85 * first_step_dt)
-        knots_y.append(float(col[0]))
-        if t_pre > float(t_vec[0]) + 1e-5:
+        t_pre = max(float(t_sub[0]) + 1e-6, float(t_trans[0]) - min(0.22, 0.85 * first_step_dt))
+        knots_y.append(float(col_sub[0]))
+        if t_pre > float(t_sub[0]) + 1e-5:
             knots_t.append(t_pre)
-            knots_y.append(float(col[0]))
+            knots_y.append(float(col_sub[0]))
     knots_t.extend(t_trans.tolist())
     knots_y.extend(y_trans.tolist())
-    if tail_wait <= 1.35 * max(last_step_dt, med_step_dt):
+    if not pin_tail and tail_wait <= 1.35 * max(last_step_dt, med_step_dt):
         y1_ext = float(y_trans[-1]) + slope_last * tail_wait
-        lo_1 = min(float(col[-1]), float(y_trans[-1])) - 0.55 * q_step
-        hi_1 = max(float(col[-1]), float(y_trans[-1])) + 0.55 * q_step
-        knots_t.append(float(t_vec[-1]))
+        lo_1 = min(float(col_sub[-1]), float(y_trans[-1])) - 0.55 * q_step
+        hi_1 = max(float(col_sub[-1]), float(y_trans[-1])) + 0.55 * q_step
+        knots_t.append(float(t_sub[-1]))
         knots_y.append(min(max(y1_ext, lo_1), hi_1))
     else:
-        t_post = min(float(t_vec[-1]) - 1e-6, float(t_trans[-1]) + 0.85 * last_step_dt)
-        if t_post < float(t_vec[-1]) - 1e-5:
+        t_post = min(float(t_sub[-1]) - 1e-6, float(t_trans[-1]) + min(0.22, 0.85 * last_step_dt))
+        if t_post < float(t_sub[-1]) - 1e-5:
             knots_t.append(t_post)
-            knots_y.append(float(col[-1]))
-        knots_t.append(float(t_vec[-1]))
-        knots_y.append(float(col[-1]))
+            knots_y.append(float(col_sub[-1]))
+        knots_t.append(float(t_sub[-1]))
+        knots_y.append(float(col_sub[-1]))
     kt = np.asarray(knots_t, dtype=np.float64)
     ky = np.asarray(knots_y, dtype=np.float64)
     m_k = len(kt)
     if m_k >= 5:
-        k_neigh = min(m_k, max(5, min(11, int(round(0.45 * m_k)))))
-        diff_mat = kt[None, :] - t_vec[:, None]
+        k_neigh = min(m_k, max(5, min(11 if q_step < 0.35 else 6, int(round(0.45 * m_k)))))
+        diff_mat = kt[None, :] - t_sub[:, None]
         abs_diff = np.abs(diff_mat)
         h_vec = np.partition(abs_diff, k_neigh - 1, axis=1)[:, k_neigh - 1]
-        h_vec = np.maximum(h_vec * 1.15, max(2.2 * med_step_dt, 4.0 * dt_med))
+        h_floor = max(2.2 * med_step_dt, 4.0 * dt_med)
+        h_cap = 0.55 if q_step >= 0.35 else 1.50
+        h_vec = np.clip(h_vec * 1.15, h_floor, max(h_floor, h_cap))
         u_mat = np.clip(abs_diff / h_vec[:, None], 0.0, 1.0)
         w_mat = (1.0 - (u_mat ** 3)) ** 3
         d1 = diff_mat
@@ -847,32 +1002,100 @@ def _reconstruct_sparse_staircase_col(t_vec, col, dt_med):
         m02 = s1 * s3 - s2 * s2
         det = s0 * m00 - s1 * m01 + s2 * m02
         valid = np.abs(det) > 1e-18
-        y_lin = np.interp(t_vec, kt, ky)
+        y_lin = np.interp(t_sub, kt, ky)
         y_interp = np.where(valid, (sy0 * m00 - sy1 * m01 + sy2 * m02) / np.where(valid, det, 1.0), y_lin)
     else:
-        y_interp = np.interp(t_vec, kt, ky)
+        y_interp = np.interp(t_sub, kt, ky)
     max_step_dt = float(np.max(pos_step_dt))
-    eff_step_dt = max(med_step_dt, min(0.28, 0.72 * max_step_dt))
+    cap_dt = 0.20 if q_step >= 0.35 else 0.28
+    eff_step_dt = max(med_step_dt, min(cap_dt, 0.72 * max_step_dt))
     hw_s = min(max(2, int(round(0.95 * eff_step_dt / max(1e-4, dt_med)))), max(1, (n - 1) // 3))
-    if hw_s >= 2 and n > 2 * hw_s + 1:
-        k_s = np.arange(-hw_s, hw_s + 1, dtype=np.float64)
-        u_k = np.abs(k_s) / float(hw_s + 1)
-        w_tri = (1.0 - (u_k ** 3)) ** 3
-        x_sg = np.column_stack((np.ones_like(k_s), k_s, k_s * k_s))
-        w_sg = x_sg * w_tri[:, None]
-        sg_k = (np.linalg.pinv(x_sg.T @ w_sg)[0, :] @ w_sg.T).ravel()
-        slope0 = float(y_interp[min(n - 1, hw_s)] - y_interp[0]) / max(1e-6, float(t_vec[min(n - 1, hw_s)] - t_vec[0]))
-        slope1 = float(y_interp[-1] - y_interp[max(0, n - 1 - hw_s)]) / max(1e-6, float(t_vec[-1] - t_vec[max(0, n - 1 - hw_s)]))
-        pad_h = float(y_interp[0]) - slope0 * (np.arange(hw_s, 0, -1, dtype=np.float64) * dt_med)
-        pad_t = float(y_interp[-1]) + slope1 * (np.arange(1, hw_s + 1, dtype=np.float64) * dt_med)
-        y_interp = np.convolve(np.concatenate((pad_h, y_interp, pad_t)), sg_k, mode="valid")
-        sig_s = max(1.0, 0.55 * float(hw_s))
-        w_s = np.exp(-0.5 * (k_s / sig_s) ** 2)
-        w_s /= float(np.sum(w_s))
-        pad_h2 = float(y_interp[0]) - slope0 * (np.arange(hw_s, 0, -1, dtype=np.float64) * dt_med)
-        pad_t2 = float(y_interp[-1]) + slope1 * (np.arange(1, hw_s + 1, dtype=np.float64) * dt_med)
-        y_interp = np.convolve(np.concatenate((pad_h2, y_interp, pad_t2)), w_s, mode="valid")
+    y_interp = _convolve_1d_padded(y_interp, t_sub, dt_med, _get_tricube_sg_kernel(hw_s, 2))
+    if q_step < 0.35 and med_step_dt > 3.0 * dt_med:
+        y_interp = _convolve_1d_padded(y_interp, t_sub, dt_med, _get_gauss_deriv_kernel(hw_s, 0.55))
+    if pin_head or pin_tail:
+        tap = min(hw_s + 2, n // 3)
+        if tap >= 2:
+            w_tap = np.linspace(0.0, 1.0, tap, dtype=np.float64)
+            if pin_head:
+                y_interp[:tap] = float(col_sub[0]) * (1.0 - w_tap) + y_interp[:tap] * w_tap
+            if pin_tail:
+                y_interp[n - tap :] = y_interp[n - tap :] * w_tap[::-1] + float(col_sub[-1]) * (1.0 - w_tap[::-1])
     return y_interp, eff_step_dt
+def _reconstruct_staircase_col_with_quantum(t_vec, col, dt_med):
+    n = len(t_vec)
+    if n < 5:
+        return col, 0.0, 0.0
+    dy = np.diff(col)
+    ady = np.abs(dy)
+    nz_idx = np.flatnonzero(ady > 1e-7)
+    if len(nz_idx) == 0:
+        return col, -1.0, 0.0
+    if len(nz_idx) == 1:
+        idx_j = int(nz_idx[0])
+        q_1 = float(ady[idx_j])
+        if idx_j >= 3 and (n - 2 - idx_j) >= 3 and q_1 >= 1e-5:
+            y_1, edt_1 = _reconstruct_single_active_stroke(t_vec, col, dt_med, q_1)
+            return y_1, max(edt_1, 3.0 * dt_med), q_1
+        return col, 0.0, 0.0
+    zero_ratio = 1.0 - (float(len(nz_idx)) / float(n - 1))
+    if zero_ratio < 0.06:
+        return col, 0.0, 0.0
+    nz_vals = ady[nz_idx]
+    q_step = float(np.percentile(nz_vals, 20))
+    if q_step < 1e-5:
+        return col, 0.0, 0.0
+    ratios = nz_vals / q_step
+    q_err = float(np.median(np.abs(ratios - np.rint(ratios))))
+    max_ratio_lim = 32.0 if q_err <= 0.08 else 5.5
+    if q_err > 0.14 or float(np.max(ratios)) > max_ratio_lim:
+        return col, 0.0, 0.0
+    t_trans = 0.5 * (t_vec[nz_idx] + t_vec[nz_idx + 1])
+    dt_trans = np.diff(t_trans)
+    pos_dt_tr = dt_trans[dt_trans > 1e-6]
+    if len(pos_dt_tr) == 0:
+        return col, 0.0, 0.0
+    p25_act_dt = float(np.percentile(pos_dt_tr, 25))
+    if zero_ratio < 0.25 and p25_act_dt <= 1.6 * dt_med and q_err > 0.08:
+        return col, 0.0, 0.0
+    dwell_s = max(0.34 if (q_step < 0.35 and p25_act_dt <= 2.5 * dt_med) else (0.48 if q_step < 0.35 else 0.58), 10.0 * dt_med)
+    split_ks = np.flatnonzero(dt_trans > dwell_s)
+    if len(split_ks) == 0 and (t_trans[0] - t_vec[0]) <= dwell_s and (t_vec[-1] - t_trans[-1]) <= dwell_s:
+        y_rec, eff_dt = _reconstruct_single_active_stroke(t_vec, col, dt_med, q_step)
+        return y_rec, eff_dt, q_step
+    y_out = col.astype(np.float64, copy=True)
+    grp_starts = np.concatenate(([0], split_ks + 1))
+    grp_ends = np.concatenate((split_ks, [len(nz_idx) - 1]))
+    margin_samples = max(4, int(round((0.12 if q_step < 0.35 else 0.26) / max(1e-4, dt_med))))
+    prev_end_idx = 0
+    for gs, ge in zip(grp_starts, grp_ends):
+        i_first = int(nz_idx[gs])
+        i_last = int(nz_idx[ge]) + 1
+        has_lead_dwell = (gs > 0) or ((t_trans[0] - t_vec[0]) > dwell_s)
+        has_tail_dwell = (ge + 1 < len(nz_idx)) or ((t_vec[-1] - t_trans[-1]) > dwell_s)
+        s_i = max(prev_end_idx, i_first - margin_samples) if has_lead_dwell else 0
+        if ge + 1 < len(nz_idx):
+            next_first = int(nz_idx[ge + 1])
+            e_i = min(n, max(i_last + 1, min(i_last + margin_samples + 1, (i_last + next_first) // 2 + 1)))
+        else:
+            e_i = min(n, i_last + margin_samples + 1) if has_tail_dwell else n
+        if e_i - s_i >= 4:
+            y_sub, _ = _reconstruct_single_active_stroke(
+                t_vec[s_i:e_i],
+                col[s_i:e_i],
+                dt_med,
+                q_step,
+                pin_head=has_lead_dwell,
+                pin_tail=has_tail_dwell,
+            )
+            y_out[s_i:e_i] = y_sub
+        prev_end_idx = e_i
+    act_tr = pos_dt_tr[pos_dt_tr <= dwell_s]
+    agg_eff_dt = p25_act_dt if (q_step < 0.35 and p25_act_dt <= 2.4 * dt_med) else (float(np.median(act_tr)) if len(act_tr) > 0 else p25_act_dt)
+    return y_out, agg_eff_dt, q_step
+def _reconstruct_sparse_staircase_col(t_vec, col, dt_med):
+    y_rec, eff_dt, _ = _reconstruct_staircase_col_with_quantum(t_vec, col, dt_med)
+    return y_rec, max(0.0, eff_dt)
 def _smooth_segment_derivatives_continuous(t_seg, q_seg, order=1, window_s=0.075, grid=None):
     n = len(t_seg)
     if n < 3:
@@ -885,77 +1108,56 @@ def _smooth_segment_derivatives_continuous(t_seg, q_seg, order=1, window_s=0.075
     dt_arr = np.diff(t_vec)
     pos_dt = dt_arr[dt_arr > 1e-6]
     dt_med = max(1e-4, float(np.median(pos_dt)) if len(pos_dt) > 0 else 0.01)
-    dt_eff_base = max(0.065, float(window_s), 3.5 * dt_med)
-    max_hw = max(1, (n - 1) // 2)
-    hw_base = min(max(1, int(round(0.5 * dt_eff_base / dt_med))), max_hw)
     cols = q2.shape[1]
-    q_work = np.empty_like(q2, dtype=np.float64)
-    col_hws = [hw_base] * cols
+    out = np.zeros_like(q2, dtype=np.float64)
+    max_hw3 = max(1, (n - 1) // 3)
+    max_hw2 = max(1, (n - 1) // 2)
     for c in range(cols):
-        y_rec, med_step_dt = _reconstruct_sparse_staircase_col(t_vec, q2[:, c], dt_med)
-        q_work[:, c] = y_rec
-        if med_step_dt > 0.0:
-            win_c = min(0.22, max(dt_eff_base, 1.35 * med_step_dt))
-            col_hws[c] = min(max(hw_base, int(round(0.5 * win_c / dt_med))), max_hw)
-    kernel_cache = {}
-    def _get_kernel(half_w):
-        if half_w not in kernel_cache:
-            k_idx = np.arange(-half_w, half_w + 1, dtype=np.float64)
-            sigma = max(0.85, 0.45 * float(half_w))
-            w_k = np.exp(-0.5 * (k_idx / sigma) ** 2)
-            w_k /= float(np.sum(w_k))
-            kernel_cache[half_w] = w_k
-        return kernel_cache[half_w]
-    def _conv_one_linear_extrap(col, half_w):
-        weights = _get_kernel(half_w)
-        m_fit = min(n, max(3, 2 * half_w + 1))
-        t_h = t_vec[:m_fit] - float(t_vec[0])
-        denom_h = float(np.dot(t_h - np.mean(t_h), t_h - np.mean(t_h)))
-        t_t = t_vec[n - m_fit :] - float(t_vec[-1])
-        denom_t = float(np.dot(t_t - np.mean(t_t), t_t - np.mean(t_t)))
-        idx_pad = np.arange(half_w, 0, -1, dtype=np.float64) * dt_med
-        idx_tail = np.arange(1, half_w + 1, dtype=np.float64) * dt_med
-        if denom_h > 1e-15:
-            y_h = col[:m_fit]
-            th_c = t_h - float(np.mean(t_h))
-            yh_c = y_h - float(np.mean(y_h))
-            slope_h = float(np.dot(th_c, yh_c)) / denom_h
-            y0_h = float(np.mean(y_h)) - slope_h * float(np.mean(t_h))
-            head_pad = y0_h - slope_h * idx_pad
+        y_rec, eff_dt, q_step = _reconstruct_staircase_col_with_quantum(t_vec, q2[:, c], dt_med)
+        if eff_dt < 0.0:
+            continue
+        if eff_dt == 0.0 or (eff_dt <= 2.4 * dt_med and q_step <= 0.30):
+            hw_pos = min(max(3, int(round(0.052 / dt_med))), max_hw3)
+            y_sm = _convolve_1d_padded(y_rec, t_vec, dt_med, _get_tricube_sg_kernel(hw_pos, 2)) if eff_dt == 0.0 else y_rec
+            vc = _apply_time_diff_grid(y_sm, grid)
+            hw_d1 = min(max(2, int(round(0.032 / dt_med))), max_hw3)
+            if hw_d1 >= 2 and n > 2 * hw_d1 + 1:
+                vc = _convolve_1d_padded(vc, t_vec, dt_med, _get_tricube_sg_kernel(hw_d1, 2), const_extrap=True)
+            if int(order) <= 1:
+                out[:, c] = vc
+            else:
+                ac = _apply_time_diff_grid(vc, grid)
+                hw_d2 = min(max(2, int(round(0.038 / dt_med))), max_hw3)
+                if hw_d2 >= 2 and n > 2 * hw_d2 + 1:
+                    ac = _convolve_1d_padded(ac, t_vec, dt_med, _get_tricube_sg_kernel(hw_d2, 2), const_extrap=True)
+                out[:, c] = ac
+        elif q_step >= 0.35:
+            win_c = min(0.18, max(0.095, 1.05 * eff_dt))
+            hw_s = min(max(2, int(round(0.5 * win_c / dt_med))), max_hw3)
+            ker_s = _get_tricube_sg_kernel(hw_s, 2)
+            y_sm = _convolve_1d_padded(y_rec, t_vec, dt_med, ker_s)
+            vc = _apply_time_diff_grid(y_sm, grid)
+            vc = _convolve_1d_padded(vc, t_vec, dt_med, ker_s, const_extrap=True)
+            if int(order) <= 1:
+                out[:, c] = vc
+            else:
+                ac = _apply_time_diff_grid(vc, grid)
+                ac = _convolve_1d_padded(ac, t_vec, dt_med, ker_s, const_extrap=True)
+                out[:, c] = ac
         else:
-            head_pad = 2.0 * col[0] - col[half_w:0:-1]
-        if denom_t > 1e-15:
-            y_t = col[n - m_fit :]
-            tt_c = t_t - float(np.mean(t_t))
-            yt_c = y_t - float(np.mean(y_t))
-            slope_t = float(np.dot(tt_c, yt_c)) / denom_t
-            y0_t = float(np.mean(y_t)) - slope_t * float(np.mean(t_t))
-            tail_pad = y0_t + slope_t * idx_tail
-        else:
-            tail_pad = 2.0 * col[-1] - col[-2:-half_w - 2:-1]
-        padded = np.concatenate((head_pad, col, tail_pad))
-        return np.convolve(padded, weights, mode="valid")
-    def _conv_one_const_extrap(col, half_w):
-        weights = _get_kernel(half_w)
-        m_edge = min(n, max(2, half_w + 1))
-        head_pad = np.full(half_w, float(np.mean(col[:m_edge])), dtype=np.float64)
-        tail_pad = np.full(half_w, float(np.mean(col[n - m_edge :])), dtype=np.float64)
-        padded = np.concatenate((head_pad, col, tail_pad))
-        return np.convolve(padded, weights, mode="valid")
-    q_sm = np.empty_like(q_work)
-    for c in range(cols):
-        q_sm[:, c] = _conv_one_linear_extrap(q_work[:, c], col_hws[c])
-    v_raw = _apply_time_diff_grid(q_sm, grid)
-    v_sm = np.empty_like(v_raw)
-    for c in range(cols):
-        v_sm[:, c] = _conv_one_const_extrap(v_raw[:, c], col_hws[c])
-    if int(order) <= 1:
-        return v_sm[:, 0] if is_1d else v_sm
-    a_raw = _apply_time_diff_grid(v_sm, grid)
-    a_sm = np.empty_like(a_raw)
-    for c in range(cols):
-        a_sm[:, c] = _conv_one_const_extrap(a_raw[:, c], col_hws[c])
-    return a_sm[:, 0] if is_1d else a_sm
+            win_c = min(0.22, max(0.075, float(window_s), 1.35 * eff_dt))
+            hw_g = min(max(2, int(round(0.5 * win_c / dt_med))), max_hw2)
+            ker_g = _get_gauss_deriv_kernel(hw_g, 0.45)
+            y_sm = _convolve_1d_padded(y_rec, t_vec, dt_med, ker_g)
+            vc = _apply_time_diff_grid(y_sm, grid)
+            vc = _convolve_1d_padded(vc, t_vec, dt_med, ker_g, const_extrap=True)
+            if int(order) <= 1:
+                out[:, c] = vc
+            else:
+                ac = _apply_time_diff_grid(vc, grid)
+                ac = _convolve_1d_padded(ac, t_vec, dt_med, ker_g, const_extrap=True)
+                out[:, c] = ac
+    return out[:, 0] if is_1d else out
 def smooth_quantized_derivatives(t_arr, q_arr, v_arr=None, a_arr=None, *, order=1, window_s=0.075, grid=None, max_gap_s=0.045):
     return_pair = False
     if isinstance(v_arr, (int, float)) and a_arr is None and order == 1:
@@ -1694,63 +1896,65 @@ def _decimate_minmax_budget(t, y, target_pts):
             if len(next_idx) > 0:
                 nonfin_parts.append(next_idx)
     nonfin_unique = np.unique(np.concatenate(nonfin_parts)) if nonfin_parts else np.empty(0, dtype=np.intp)
-    budget = max(2, target_pts - 2 - min(len(nonfin_unique), target_pts // 2))
-    n_bins = max(1, min(n // 2, budget // 2 if cols == 1 else max(budget // max(2, 2 * cols), budget // 4)))
-    keep_idx = None
-    for _ in range(2):
-        bin_sz = max(1, n // n_bins)
-        nb = max(1, min(n_bins, n // bin_sz))
-        usable = nb * bin_sz
-        base_off = (np.arange(nb, dtype=np.intp) * bin_sz)[:, None]
-        idx_min = (base_off + np.argmin(y_min_work[:usable].reshape(nb, bin_sz, cols), axis=1)).ravel()
-        idx_max = (base_off + np.argmax(y_max_work[:usable].reshape(nb, bin_sz, cols), axis=1)).ravel()
-        parts = [np.array([0, n - 1], dtype=np.intp), idx_min, idx_max]
-        if usable < n:
-            parts.append(usable + np.argmin(y_min_work[usable:], axis=0).ravel())
-            parts.append(usable + np.argmax(y_max_work[usable:], axis=0).ravel())
-        if len(nonfin_unique) > 0:
-            parts.append(nonfin_unique)
-        keep_idx = np.unique(np.concatenate(parts))
-        cur_len = len(keep_idx)
-        min_want = int(np.ceil(0.75 * target_pts))
-        if min_want <= cur_len <= target_pts:
-            break
-        ext_cnt = max(1, cur_len - 2 - len(nonfin_unique))
-        target_ext = max(2, int(0.88 * budget))
-        new_bins = max(1, min(n // 2, int(round(nb * target_ext / ext_cnt))))
-        if new_bins == nb:
-            break
-        n_bins = new_bins
-    min_floor = min(n, int(np.ceil(0.70 * target_pts)))
+    if target_pts >= 256:
+        tail_span = min(max(16, int(round(0.12 * n))), max(target_pts // 4, int(round(0.10 * n))))
+        tail_budget = min(tail_span, max(160, int(round(0.24 * target_pts))))
+        tail_start = max(0, n - tail_span)
+        tail_grid = np.linspace(tail_start, n - 1, tail_budget, dtype=np.intp)
+    else:
+        tail_grid = np.array([n - 1], dtype=np.intp)
+    nf_cap = min(len(nonfin_unique), target_pts // 3)
+    budget = max(4, target_pts - 2 - nf_cap - (len(tail_grid) if len(tail_grid) > 1 else 0))
+    n_bins = max(2, min(n // 2, budget // 2 if cols == 1 else max(budget // max(2, 2 * cols), budget // 3)))
+    bin_sz = max(1, (n + n_bins - 1) // n_bins)
+    nb = max(1, n // bin_sz)
+    usable = nb * bin_sz
+    base_off = (np.arange(nb, dtype=np.intp) * bin_sz)[:, None]
+    cut_min = y_min_work[:usable].reshape(nb, bin_sz, cols)
+    cut_max = y_max_work[:usable].reshape(nb, bin_sz, cols)
+    idx_min = (base_off + np.argmin(cut_min, axis=1)).ravel()
+    idx_max = (base_off + np.argmax(cut_max, axis=1)).ravel()
+    parts = [np.array([0, n - 1], dtype=np.intp), idx_min, idx_max, tail_grid]
+    if usable < n:
+        parts.append(np.arange(usable, n, dtype=np.intp))
+    if len(nonfin_unique) > 0:
+        parts.append(nonfin_unique)
+    keep_idx = np.unique(np.concatenate(parts))
+    min_floor = min(n, int(np.ceil(0.80 * target_pts)))
     if len(keep_idx) < min_floor:
         grid_idx = np.linspace(0, n - 1, target_pts, dtype=np.intp)
         keep_idx = np.unique(np.concatenate((keep_idx, grid_idx)))
     if len(keep_idx) > target_pts:
-        g_ext = np.unique(np.concatenate((
+        mand_parts = [
             np.array([0, n - 1], dtype=np.intp),
             np.argmin(y_min_work, axis=0).ravel(),
             np.argmax(y_max_work, axis=0).ravel(),
-        )))
+        ]
         if len(nonfin_unique) > 0:
-            rem_nf = max(0, min(len(nonfin_unique), (target_pts - len(g_ext)) // 2))
+            rem_nf = max(0, min(len(nonfin_unique), max(2, target_pts // 3)))
             if rem_nf > 0:
                 nf_pick = nonfin_unique[np.linspace(0, len(nonfin_unique) - 1, rem_nf, dtype=np.intp)]
-                mand = np.unique(np.concatenate((g_ext, nf_pick)))
-            else:
-                mand = g_ext
-        else:
-            mand = g_ext
+                mand_parts.append(nf_pick)
+        if len(tail_grid) > 1:
+            cur_m = len(np.unique(np.concatenate(mand_parts)))
+            allow_tail = max(0, min(len(tail_grid), int(0.30 * target_pts), target_pts - cur_m))
+            if allow_tail > 1:
+                mand_parts.append(tail_grid[np.linspace(0, len(tail_grid) - 1, allow_tail, dtype=np.intp)])
+        mand = np.unique(np.concatenate(mand_parts))
         if len(mand) >= target_pts:
-            keep_idx = mand[:target_pts]
+            sel_m = np.linspace(0, len(mand) - 1, target_pts, dtype=np.intp)
+            keep_idx = mand[sel_m]
+            keep_idx[0] = 0
+            keep_idx[-1] = n - 1
+            keep_idx = np.unique(keep_idx)
         else:
-            rem_mask = ~np.isin(keep_idx, mand)
-            rem_cand = keep_idx[rem_mask]
+            rem_cand = keep_idx[~np.isin(keep_idx, mand)]
             need = target_pts - len(mand)
             if len(rem_cand) > need:
                 picked = rem_cand[np.linspace(0, len(rem_cand) - 1, need, dtype=np.intp)]
                 keep_idx = np.unique(np.concatenate((mand, picked)))
-            if len(keep_idx) > target_pts:
-                keep_idx = keep_idx[:target_pts]
+            else:
+                keep_idx = np.unique(np.concatenate((mand, rem_cand)))
     return t[keep_idx], (y_2d[keep_idx, 0] if is_1d else y_2d[keep_idx])
 def plot_samples(times, values, max_points=1500, view=None):
     t = times if (isinstance(times, np.ndarray) and times.dtype == np.float64 and times.ndim == 1) else np.asarray(times, dtype=np.float64).ravel()
@@ -2112,8 +2316,8 @@ class _CompactTrailRing:
         has_nan = not _fast_all_finite(arr)
         work = np.where(np.isfinite(arr), arr, 0.0) if has_nan else arr
         bins = max(1, (max_pts - 2) // 6)
-        bin_size = max(1, sz // bins)
-        actual_bins = sz // bin_size
+        bin_size = max(1, (sz + bins - 1) // bins)
+        actual_bins = max(1, sz // bin_size)
         usable = actual_bins * bin_size
         cut = work[:usable].reshape(actual_bins, bin_size, 3)
         base = (np.arange(actual_bins, dtype=np.intp) * bin_size)[:, None]
@@ -3919,6 +4123,9 @@ def align_series_to_time(times, values, src_times=None, cols=None, out=None):
                 gap_mask = (dt_ts > eff_gap_ts) & (t > (ts[idx] + 1e-9)) & (t < (ts[idx + 1] - 1e-9))
                 if np.any(gap_mask):
                     out[gap_mask] = np.nan
+                tail_hold_tol = max(0.25, 4.0 * eff_gap_ts)
+                if float(t[-1]) > float(ts[-1]) + tail_hold_tol:
+                    out[t > (float(ts[-1]) + eff_gap_ts)] = np.nan
             if nan_t_spans:
                 for t_lo, t_hi, at_start, at_end in nan_t_spans:
                     if at_start:
@@ -3951,6 +4158,87 @@ def align_series_to_time(times, values, src_times=None, cols=None, out=None):
     return out
 def align_joint_series_to_time(times, q_series, src_times=None, out=None):
     return align_series_to_time(times, q_series, src_times=src_times, cols=6, out=out)
+MIN_Y_SPAN_ANGLE_DEG = 2.0
+MIN_Y_SPAN_XYZ_MM = 4.0
+MIN_Y_SPAN_VELOCITY = 4.0
+MIN_Y_SPAN_ACCEL = 20.0
+def _configure_2d_axis_plain_no_offset(ax):
+    if ax is None:
+        return
+    try:
+        ax.ticklabel_format(axis="both", style="plain", useOffset=False)
+    except Exception:
+        pass
+    for axis_obj in (getattr(ax, "xaxis", None), getattr(ax, "yaxis", None)):
+        if axis_obj is None:
+            continue
+        try:
+            fmt = axis_obj.get_major_formatter()
+            if hasattr(fmt, "set_useOffset"):
+                fmt.set_useOffset(False)
+            if hasattr(fmt, "set_scientific"):
+                fmt.set_scientific(False)
+        except Exception:
+            pass
+def _compute_visible_lines_yrange(ax):
+    y_lo = math.inf
+    y_hi = -math.inf
+    if ax is None:
+        return y_lo, y_hi
+    for ln in getattr(ax, "lines", ()):
+        if not ln.get_visible():
+            continue
+        yd = ln.get_ydata(orig=False)
+        if yd is None or len(yd) == 0:
+            continue
+        arr = yd if (isinstance(yd, np.ndarray) and yd.dtype.kind in ("f", "i", "u")) else np.asarray(yd, dtype=np.float64)
+        fin = arr if _fast_all_finite(arr) else arr[np.isfinite(arr)]
+        if len(fin) == 0:
+            continue
+        lo_v = float(np.min(fin))
+        hi_v = float(np.max(fin))
+        if lo_v < y_lo:
+            y_lo = lo_v
+        if hi_v > y_hi:
+            y_hi = hi_v
+    return y_lo, y_hi
+def _compute_padded_ylim_with_floor(y_lo, y_hi, min_span, pad_ratio=0.05):
+    span_d = max(0.0, float(y_hi) - float(y_lo))
+    pad_y = float(pad_ratio) * span_d
+    tgt_y0 = float(y_lo) - pad_y
+    tgt_y1 = float(y_hi) + pad_y
+    eff_min = float(min_span) if (min_span is not None and float(min_span) > 0.0) else 0.0
+    if (tgt_y1 - tgt_y0) < eff_min:
+        cy = 0.5 * (float(y_lo) + float(y_hi))
+        half_s = 0.5 * eff_min
+        tgt_y0 = cy - half_s
+        tgt_y1 = cy + half_s
+    elif (tgt_y1 - tgt_y0) <= 1e-12:
+        cy = 0.5 * (float(y_lo) + float(y_hi))
+        tgt_y0 = cy - 1.0
+        tgt_y1 = cy + 1.0
+    return tgt_y0, tgt_y1
+def _autoscale_2d_y_with_floor(ax, min_span, pad_ratio=0.05):
+    if ax is None:
+        return False
+    _configure_2d_axis_plain_no_offset(ax)
+    y_lo, y_hi = _compute_visible_lines_yrange(ax)
+    if y_lo <= y_hi and math.isfinite(y_lo) and math.isfinite(y_hi):
+        tgt_y0, tgt_y1 = _compute_padded_ylim_with_floor(y_lo, y_hi, min_span, pad_ratio=pad_ratio)
+        ax.set_ylim(tgt_y0, tgt_y1, auto=None)
+        return True
+    ax.relim(visible_only=True)
+    ax.autoscale_view(scalex=False, scaley=True)
+    cur_y0, cur_y1 = ax.get_ylim()
+    eff_min = float(min_span) if (min_span is not None and float(min_span) > 0.0) else 0.0
+    if eff_min > 0.0 and abs(cur_y1 - cur_y0) < eff_min:
+        cy = 0.5 * (cur_y0 + cur_y1)
+        half_s = 0.5 * eff_min
+        if cur_y1 >= cur_y0:
+            ax.set_ylim(cy - half_s, cy + half_s, auto=None)
+        else:
+            ax.set_ylim(cy + half_s, cy - half_s, auto=None)
+    return True
 MoPhong3D = CuaSoRobot3D
 class DoThiKhop:
     def __init__(self, che_do="vi_tri", master=None, figsize=(12, 8)):
@@ -3975,6 +4263,7 @@ class DoThiKhop:
             ax.set_xlabel("Thời gian (s)", fontsize=9)
             ax.set_ylabel(y_label, fontsize=9)
             ax.grid(True, linestyle="--", alpha=0.6)
+            _configure_2d_axis_plain_no_offset(ax)
             l_calc, = ax.plot([], [], color="#2563eb", lw=1.5, label="Lý thuyết")
             l_stm, = ax.plot([], [], color="#16a34a", lw=1.2, linestyle="--", label="STM32")
             l_enc, = ax.plot([], [], color="#ea580c", lw=1.0, linestyle=":", label="Encoder")
@@ -4045,6 +4334,13 @@ class DoThiKhop:
     _COMBINED_JOINT_COLORS = ("#2563eb", "#dc2626", "#16a34a", "#d97706", "#9333ea", "#0891b2")
     _DEFAULT_SOURCE_COLORS = {"calc": "#2563eb", "stm": "#16a34a", "enc": "#ea580c"}
     _DEFAULT_SOURCE_LABELS = {"calc": "Lý thuyết", "stm": "STM32", "enc": "Encoder"}
+    def _get_min_y_span(self):
+        m = str(getattr(self, "che_do", "vi_tri") or "vi_tri").strip().lower()
+        if m == "gia_toc":
+            return MIN_Y_SPAN_ACCEL
+        if m == "van_toc":
+            return MIN_Y_SPAN_VELOCITY
+        return MIN_Y_SPAN_ANGLE_DEG
     def _primary_visible_axis_index(self):
         vis_list = getattr(self, "subplot_visible", None)
         if vis_list:
@@ -4096,6 +4392,7 @@ class DoThiKhop:
                 ax.set_xlabel("Thời gian (s)", fontsize=9)
                 ax.set_ylabel(y_label, fontsize=9)
                 ax.tick_params(left=True, bottom=True, labelleft=True, labelbottom=True)
+                _configure_2d_axis_plain_no_offset(ax)
                 for sp in ax.spines.values():
                     sp.set_visible(True)
                 if combined:
@@ -4150,9 +4447,9 @@ class DoThiKhop:
         primary_idx = self._primary_visible_axis_index()
         xl = self.axes[primary_idx].get_xlim()
         if math.isfinite(y_min) and math.isfinite(y_max):
-            span = y_max - y_min
-            pad = 0.06 * span if span > 1e-9 else 1.0
-            yl = (y_min - pad, y_max + pad)
+            yl = _compute_padded_ylim_with_floor(
+                y_min, y_max, self._get_min_y_span(), pad_ratio=0.06
+            )
             self._syncing_combined_limits = True
             try:
                 for i, ax in enumerate(self.axes):
@@ -4302,6 +4599,9 @@ class DoThiKhop:
             if "control" not in key and "ctrl" not in key:
                 ax.set_ylim(*new_yl)
         self._user_view_locked = True
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
     def set_legend_visible(self, visible=True):
@@ -4335,6 +4635,9 @@ class DoThiKhop:
                 hh = max(1e-6, 0.5 * (y1 - y0) * float(sy))
                 ax.set_ylim(cy - hh, cy + hh)
         self._user_view_locked = True
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
     def zoom_in(self):
@@ -4358,6 +4661,9 @@ class DoThiKhop:
                 dy = (y1 - y0) * float(dy_frac)
                 ax.set_ylim(y0 + dy, y1 + dy)
         self._user_view_locked = True
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
     def pan_left(self):
@@ -4374,6 +4680,9 @@ class DoThiKhop:
                 y0, y1 = ax.get_ylim()
                 ax.set_ylim(y1, y0)
         self._user_view_locked = True
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
     def _redraw_last_data(self):
@@ -4434,17 +4743,19 @@ class DoThiKhop:
         else:
             for ax in self.axes:
                 ax.set_ylabel(y_label, fontsize=9)
+        for ax in self.axes:
+            _configure_2d_axis_plain_no_offset(ax)
         if self._last_data is not None:
             saved_win = self._time_window
             if saved_win is not None:
                 self.set_time_window(*saved_win)
             else:
                 self._redraw_last_data()
+                min_y_span = self._get_min_y_span()
                 for i, ax in enumerate(self.axes):
                     if self.subplot_visible[i] and any(self.single_line_visible[i].values()):
                         ax.set_autoscaley_on(True)
-                        ax.relim(visible_only=True)
-                        ax.autoscale_view(scalex=False, scaley=True)
+                        _autoscale_2d_y_with_floor(ax, min_y_span)
                         self._auto_limits[i] = (ax.get_xlim(), ax.get_ylim())
                 if getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined":
                     self._sync_combined_ylim()
@@ -4516,11 +4827,11 @@ class DoThiKhop:
                     self._redraw_last_data()
             else:
                 if not getattr(self, "_user_view_locked", False):
+                    min_y_span = self._get_min_y_span()
                     for i, ax in enumerate(self.axes):
                         if self.subplot_visible[i] and any(self.single_line_visible[i].values()):
                             ax.set_autoscaley_on(True)
-                            ax.relim(visible_only=True)
-                            ax.autoscale_view(scalex=False, scaley=True)
+                            _autoscale_2d_y_with_floor(ax, min_y_span)
                             self._auto_limits[i] = (ax.get_xlim(), ax.get_ylim())
                 for _fc in getattr(self, "fast_caches", ()):
                     _fc.mark_dirty()
@@ -4547,8 +4858,7 @@ class DoThiKhop:
             if self.subplot_visible[idx] and not getattr(self, "_user_view_locked", False) and any(self.single_line_visible[idx].values()):
                 ax = self.axes[idx]
                 ax.set_autoscaley_on(True)
-                ax.relim(visible_only=True)
-                ax.autoscale_view(scalex=False, scaley=True)
+                _autoscale_2d_y_with_floor(ax, self._get_min_y_span())
                 self._auto_limits[idx] = (ax.get_xlim(), ax.get_ylim())
             if idx < len(getattr(self, "fast_caches", ())):
                 self.fast_caches[idx].mark_dirty()
@@ -4676,11 +4986,31 @@ class DoThiKhop:
                         leg.set_visible(bool(getattr(self, "show_legend", True)))
         except (ValueError, TypeError):
             _clear_raw()
+    def set_step_scales(self, step_scales=None, *, ppr=None, k6_ppr=None, enc_scales=None):
+        self.step_scales = resolve_step_scales(step_scales, ppr=ppr, k6_ppr=k6_ppr) if (step_scales is not None or ppr is not None or k6_ppr is not None) else None
+        if enc_scales is not None:
+            self.enc_scales = resolve_step_scales(enc_scales)
+        return self.step_scales
     def set_motion_mode_info(self, mode_info=None):
         return _apply_figure_mode_badge(self, mode_info)
     def set_data(self, times, q_calc=None, q_stm=None, q_enc=None, t_stm=None, t_enc=None, *, preserve_view=False, t_end=None, motion_mode=None, q_raw=None, raw_times=None, **kwargs):
         if motion_mode is not None or "motion_mode" in kwargs:
             self.set_motion_mode_info(motion_mode)
+        if any(k in kwargs for k in ("step_scales", "ppr", "k6_ppr", "enc_scales")):
+            if kwargs.get("step_scales") is not None or kwargs.get("ppr") is not None or kwargs.get("k6_ppr") is not None:
+                self.step_scales = resolve_step_scales(kwargs.get("step_scales"), ppr=kwargs.get("ppr"), k6_ppr=kwargs.get("k6_ppr"))
+            if kwargs.get("enc_scales") is not None:
+                self.enc_scales = resolve_step_scales(kwargs.get("enc_scales"))
+        cmd_steps_in = kwargs.get("commanded_steps") if kwargs.get("commanded_steps") is not None else kwargs.get("stm_steps")
+        if q_stm is None and cmd_steps_in is not None:
+            eff_sc = getattr(self, "step_scales", None)
+            q_stm = steps_to_degrees_batch(cmd_steps_in, step_scales=eff_sc)
+        enc_cnt_in = kwargs.get("encoder_counts") if kwargs.get("encoder_counts") is not None else kwargs.get("enc_counts")
+        if q_enc is None and enc_cnt_in is not None:
+            eff_esc = getattr(self, "enc_scales", None)
+            if eff_esc is None:
+                eff_esc = _STD_ENC_COUNTS_PER_DEG
+            q_enc = steps_to_degrees_batch(enc_cnt_in, step_scales=eff_esc)
         t_raw_arg = raw_times if raw_times is not None else kwargs.get("t_raw")
         self._last_raw = (q_raw, t_raw_arg)
         if t_end is not None and float(t_end) > 0.0:
@@ -4886,7 +5216,7 @@ class DoThiKhop:
             else:
                 y_data = q_arr
             if use_decimation:
-                t_plot, y_plot = decimate_min_max_pixels(t, y_data, pixel_width=800)
+                t_plot, y_plot = decimate_min_max_pixels(t, y_data, pixel_width=1200)
             else:
                 t_plot, y_plot = t, y_data
             for i in range(6):
@@ -4937,17 +5267,18 @@ class DoThiKhop:
                                 if hi_r > y_hi_d:
                                     y_hi_d = hi_r
                     if y_lo_d <= y_hi_d:
-                        span_d = y_hi_d - y_lo_d
-                        pad_y = max(0.05 * span_d, 1e-3) if span_d > 1e-9 else max(0.05 * abs(y_lo_d), 0.5)
-                        tgt_y0, tgt_y1 = y_lo_d - pad_y, y_hi_d + pad_y
+                        min_y_span = self._get_min_y_span()
+                        tgt_y0, tgt_y1 = _compute_padded_ylim_with_floor(y_lo_d, y_hi_d, min_y_span, pad_ratio=0.05)
                         cur_y0, cur_y1 = ax.get_ylim()
                         cur_span = cur_y1 - cur_y0
                         if (
                             cur_span <= 1e-9
+                            or cur_span < min_y_span - 1e-6
                             or y_lo_d < cur_y0 + 0.01 * cur_span
                             or y_hi_d > cur_y1 - 0.01 * cur_span
                             or (tgt_y1 - tgt_y0) < 0.60 * cur_span
                         ):
+                            _configure_2d_axis_plain_no_offset(ax)
                             ax.set_ylim(tgt_y0, tgt_y1)
                             limits_changed = True
                     self._auto_limits[i] = (ax.get_xlim(), ax.get_ylim())
@@ -5253,7 +5584,7 @@ class DoThiKhop:
                         else:
                             y_sub = q_slice
                         if use_dec:
-                            t_plot, y_plot = decimate_min_max_pixels(t_sub, y_sub, pixel_width=800)
+                            t_plot, y_plot = decimate_min_max_pixels(t_sub, y_sub, pixel_width=1200)
                         else:
                             t_plot, y_plot = t_sub, y_sub
                         for i in range(6):
@@ -5266,12 +5597,12 @@ class DoThiKhop:
                     for tag in ("calc", "stm", "enc"):
                         self.lines[i][tag].set_data([], [])
         x_lo, x_hi = (lo, eff_hi) if eff_hi > lo else (lo, lo + 0.1)
+        min_y_span = self._get_min_y_span()
         for i, ax in enumerate(self.axes):
             ax.set_xlim(x_lo, x_hi)
             if self.subplot_visible[i] and any(self.single_line_visible[i].values()):
                 ax._autoscaley_on = True
-                ax.relim(visible_only=True)
-                ax.autoscale_view(scalex=False, scaley=True)
+                _autoscale_2d_y_with_floor(ax, min_y_span)
                 self._auto_limits[i] = (ax.get_xlim(), ax.get_ylim())
         if getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined":
             self._sync_combined_ylim()
@@ -5299,12 +5630,12 @@ class DoThiKhop:
                     lo = 0.0
                     hi = max(float(eff_lim) if (eff_lim is not None and float(eff_lim) > 0.0) else float(t_full[-1]), 1e-3)
                     pad = 0.0
+                min_y_span = self._get_min_y_span()
                 for i, ax in enumerate(self.axes):
                     ax.set_xlim(lo, hi + pad)
                     if self.subplot_visible[i]:
                         ax.set_autoscaley_on(True)
-                        ax.relim(visible_only=True)
-                        ax.autoscale_view(scalex=False, scaley=True)
+                        _autoscale_2d_y_with_floor(ax, min_y_span)
                     self._auto_limits[i] = (ax.get_xlim(), ax.get_ylim())
                 if getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined":
                     self._sync_combined_ylim()
@@ -5318,17 +5649,18 @@ class DoThiKhop:
             if self.canvas is not None:
                 self.canvas.draw_idle()
         else:
+            min_y_span = self._get_min_y_span()
             for i, ax in enumerate(self.axes):
                 if eff_lim is not None and float(eff_lim) > 0.0:
                     ax.set_xlim(0.0, max(float(eff_lim), 1e-3))
                     ax.set_autoscaley_on(True)
-                    ax.relim(visible_only=True)
-                    ax.autoscale_view(scalex=False, scaley=True)
+                    _autoscale_2d_y_with_floor(ax, min_y_span)
                 else:
                     ax.set_autoscalex_on(True)
                     ax.set_autoscaley_on(True)
                     ax.relim(visible_only=True)
                     ax.autoscale_view()
+                    _autoscale_2d_y_with_floor(ax, min_y_span)
                 self._auto_limits[i] = (ax.get_xlim(), ax.get_ylim())
             if getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined":
                 self._sync_combined_ylim()
@@ -5426,6 +5758,7 @@ class DoThiDescartes:
             ax.set_xlabel("Thời gian (s)", fontsize=9)
             ax.set_ylabel(y_labels[idx], fontsize=9)
             ax.grid(True, linestyle="--", alpha=0.6)
+            _configure_2d_axis_plain_no_offset(ax)
             self.axes[tbl] = ax
             self.lines[tbl] = {}
             self.stm_lines[tbl] = {}
@@ -5470,6 +5803,15 @@ class DoThiDescartes:
             except Exception:
                 pass
         self.set_display_space(self.display_space)
+    def _get_min_y_span(self, tbl="vi_tri"):
+        t_key = str(tbl or "vi_tri").strip().lower()
+        if t_key == "gia_toc":
+            return MIN_Y_SPAN_ACCEL
+        if t_key == "van_toc":
+            return MIN_Y_SPAN_VELOCITY
+        if str(getattr(self, "display_space", "xyz")).strip().lower() == "rpy":
+            return MIN_Y_SPAN_ANGLE_DEG
+        return MIN_Y_SPAN_XYZ_MM
     @staticmethod
     def _pair_matches(a, b):
         return abs(float(a[0]) - float(b[0])) <= 1e-9 and abs(float(a[1]) - float(b[1])) <= 1e-9
@@ -5501,6 +5843,9 @@ class DoThiDescartes:
         if "control" not in key and "ctrl" not in key:
             ax.set_ylim(cy - (cy - y0) * scale, cy + (y1 - cy) * scale)
         self._user_view_locked = True
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
     def set_legend_visible(self, visible=True):
@@ -5536,6 +5881,9 @@ class DoThiDescartes:
                 hh = max(1e-6, 0.5 * (y1 - y0) * float(sy))
                 ax.set_ylim(cy - hh, cy + hh)
         self._user_view_locked = True
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
     def zoom_in(self):
@@ -5560,6 +5908,9 @@ class DoThiDescartes:
                 dy = (y1 - y0) * float(dy_frac)
                 ax.set_ylim(y0 + dy, y1 + dy)
         self._user_view_locked = True
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
     def pan_left(self):
@@ -5577,6 +5928,9 @@ class DoThiDescartes:
                 y0, y1 = ax.get_ylim()
                 ax.set_ylim(y1, y0)
         self._user_view_locked = True
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
     def _redraw_last_data(self):
@@ -5606,6 +5960,7 @@ class DoThiDescartes:
             title_t, ylabel_t, comp_lbls = meta[tbl]
             ax.set_title(title_t, fontsize=10)
             ax.set_ylabel(ylabel_t, fontsize=9)
+            _configure_2d_axis_plain_no_offset(ax)
             for comp, l_text in comp_lbls.items():
                 self.lines[tbl][comp].set_label(l_text)
             leg = ax.legend(fontsize=8, loc="upper right", ncol=4)
@@ -5617,8 +5972,7 @@ class DoThiDescartes:
         for tbl in self.tables:
             ax = self.axes[tbl]
             if self.table_visible.get(tbl, True) and any(self.single_line_visible[tbl].values()):
-                ax.relim(visible_only=True)
-                ax.autoscale_view(scalex=False, scaley=True)
+                _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
             self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
         if self.canvas is not None:
             self.canvas.draw_idle()
@@ -5726,8 +6080,7 @@ class DoThiDescartes:
                     for tbl in self.tables:
                         if self.table_visible[tbl] and any(self.single_line_visible[tbl].values()):
                             ax = self.axes[tbl]
-                            ax.relim(visible_only=True)
-                            ax.autoscale_view(scalex=False, scaley=True)
+                            _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
                             self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
                 if self.canvas is not None:
                     self.canvas.draw_idle()
@@ -5752,8 +6105,7 @@ class DoThiDescartes:
                 return
             if self.table_visible.get(tbl, True) and not getattr(self, "_user_view_locked", False) and any(self.single_line_visible[tbl].values()):
                 ax = self.axes[tbl]
-                ax.relim(visible_only=True)
-                ax.autoscale_view(scalex=False, scaley=True)
+                _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
                 self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
             if self.canvas is not None:
                 self.canvas.draw_idle()
@@ -5800,44 +6152,47 @@ class DoThiDescartes:
         self._stream_plot_frozen = f_bool
         self._explicit_stream_freeze = f_bool
         return self._stream_plot_frozen
-    def _decimate_cartesian_channels(self, t_in, p_in, s_in, v_in, vt_in, a_in, at_in, all_fin, target_pts=2000):
+    def _decimate_cartesian_channels(self, t_in, p_in, s_in, v_in, vt_in, a_in, at_in, all_fin, target_pts=2400):
         n_c = len(t_in)
-        if n_c <= 1500:
+        target_pts = max(64, int(target_pts))
+        if n_c <= max(1500, target_pts):
             return t_in, p_in, s_in, v_in, vt_in, a_in, at_in
-        bins = max(1, min(n_c // 2, 400))
-        bin_size = max(1, n_c // bins)
-        usable_c = bins * bin_size
-        base = (np.arange(bins, dtype=np.intp) * bin_size)[:, None]
+        tail_span = min(max(16, int(round(0.12 * n_c))), max(target_pts // 4, int(round(0.10 * n_c))))
+        tail_budget = min(tail_span, max(180, int(round(0.24 * target_pts))))
+        tail_start = max(0, n_c - tail_span)
+        tail_grid = np.linspace(tail_start, n_c - 1, tail_budget, dtype=np.intp)
+        bins = max(2, min(n_c // 2, 480))
+        bin_size = max(1, (n_c + bins - 1) // bins)
+        nb = max(1, n_c // bin_size)
+        usable_c = nb * bin_size
+        base = (np.arange(nb, dtype=np.intp) * bin_size)[:, None]
         base_1d = base[:, 0]
-        idx_parts = [np.array([0, n_c - 1], dtype=np.intp)]
+        idx_parts = [np.array([0, n_c - 1], dtype=np.intp), tail_grid]
+        if usable_c < n_c:
+            idx_parts.append(np.arange(usable_c, n_c, dtype=np.intp))
         for arr_3d in (p_in, v_in, a_in):
             fin3 = None if all_fin else np.isfinite(arr_3d)
             arr3_min = arr_3d if all_fin else np.where(fin3, arr_3d, np.inf)
             arr3_max = arr_3d if all_fin else np.where(fin3, arr_3d, -np.inf)
-            cut3_min = arr3_min[:usable_c].reshape(bins, bin_size, 3)
-            cut3_max = arr3_max[:usable_c].reshape(bins, bin_size, 3)
+            cut3_min = arr3_min[:usable_c].reshape(nb, bin_size, 3)
+            cut3_max = arr3_max[:usable_c].reshape(nb, bin_size, 3)
             idx_parts.append((base + np.argmin(cut3_min, axis=1)).ravel())
             idx_parts.append((base + np.argmax(cut3_max, axis=1)).ravel())
-            if usable_c < n_c:
-                idx_parts.append(usable_c + np.argmin(arr3_min[usable_c:], axis=0).ravel())
-                idx_parts.append(usable_c + np.argmax(arr3_max[usable_c:], axis=0).ravel())
         for arr_1d in (s_in, vt_in, at_in):
             fin1 = None if all_fin else np.isfinite(arr_1d)
             arr1_min = arr_1d if all_fin else np.where(fin1, arr_1d, np.inf)
             arr1_max = arr_1d if all_fin else np.where(fin1, arr_1d, -np.inf)
-            cut1_min = arr1_min[:usable_c].reshape(bins, bin_size)
-            cut1_max = arr1_max[:usable_c].reshape(bins, bin_size)
+            cut1_min = arr1_min[:usable_c].reshape(nb, bin_size)
+            cut1_max = arr1_max[:usable_c].reshape(nb, bin_size)
             idx_parts.append(base_1d + np.argmin(cut1_min, axis=1))
             idx_parts.append(base_1d + np.argmax(cut1_max, axis=1))
-            if usable_c < n_c:
-                idx_parts.append(np.array([usable_c + int(np.argmin(arr1_min[usable_c:])), usable_c + int(np.argmax(arr1_max[usable_c:]))], dtype=np.intp))
         nonfin_rows = np.empty(0, dtype=np.intp)
         if not all_fin:
             nonfin_rows = np.flatnonzero(~np.all(np.isfinite(p_in), axis=1))
             if len(nonfin_rows) > 0:
                 idx_parts.append(nonfin_rows)
         keep_idx = np.unique(np.concatenate(idx_parts))
-        min_floor = min(n_c, int(np.ceil(0.70 * target_pts)))
+        min_floor = min(n_c, int(np.ceil(0.80 * target_pts)))
         if len(keep_idx) < min_floor:
             grid_idx = np.linspace(0, n_c - 1, target_pts, dtype=np.intp)
             keep_idx = np.unique(np.concatenate((keep_idx, grid_idx)))
@@ -5855,20 +6210,28 @@ class DoThiDescartes:
                 a1_max = arr_1d if all_fin else np.where(fin1, arr_1d, -np.inf)
                 g_parts.append(np.array([int(np.argmin(a1_min)), int(np.argmax(a1_max))], dtype=np.intp))
             if len(nonfin_rows) > 0:
-                rem_nf = max(0, min(len(nonfin_rows), (target_pts - 24) // 2))
+                rem_nf = max(0, min(len(nonfin_rows), (target_pts - 24) // 3))
                 if rem_nf > 0:
                     g_parts.append(nonfin_rows[np.linspace(0, len(nonfin_rows) - 1, rem_nf, dtype=np.intp)])
+            cur_m = len(np.unique(np.concatenate(g_parts)))
+            allow_tail = max(0, min(len(tail_grid), int(0.30 * target_pts), target_pts - cur_m))
+            if allow_tail > 1:
+                g_parts.append(tail_grid[np.linspace(0, len(tail_grid) - 1, allow_tail, dtype=np.intp)])
             mand = np.unique(np.concatenate(g_parts))
             if len(mand) >= target_pts:
-                keep_idx = mand[:target_pts]
+                sel_m = np.linspace(0, len(mand) - 1, target_pts, dtype=np.intp)
+                keep_idx = mand[sel_m]
+                keep_idx[0] = 0
+                keep_idx[-1] = n_c - 1
+                keep_idx = np.unique(keep_idx)
             else:
                 rem_cand = keep_idx[~np.isin(keep_idx, mand)]
                 need = target_pts - len(mand)
                 if len(rem_cand) > need:
                     picked = rem_cand[np.linspace(0, len(rem_cand) - 1, need, dtype=np.intp)]
                     keep_idx = np.unique(np.concatenate((mand, picked)))
-                if len(keep_idx) > target_pts:
-                    keep_idx = keep_idx[:target_pts]
+                else:
+                    keep_idx = np.unique(np.concatenate((mand, rem_cand)))
         return t_in[keep_idx], p_in[keep_idx], s_in[keep_idx], v_in[keep_idx], vt_in[keep_idx], a_in[keep_idx], at_in[keep_idx]
 
     @staticmethod
@@ -6025,6 +6388,11 @@ class DoThiDescartes:
 
     _UNSET_CALC = object()
 
+    def set_step_scales(self, step_scales=None, *, ppr=None, k6_ppr=None, enc_scales=None):
+        self.step_scales = resolve_step_scales(step_scales, ppr=ppr, k6_ppr=k6_ppr) if (step_scales is not None or ppr is not None or k6_ppr is not None) else None
+        if enc_scales is not None:
+            self.enc_scales = resolve_step_scales(enc_scales)
+        return self.step_scales
     def set_motion_mode_info(self, mode_info=None):
         return _apply_figure_mode_badge(self, mode_info)
     def set_data(self, times, xyz_points=None, t_xyz=None, *, preserve_view=False, t_end=None, markers=None, stm_times=None, stm_xyz=None, enc_times=None, enc_xyz=None, calc_times=None, calc_xyz=_UNSET_CALC, xyz_calc=_UNSET_CALC, xyz_stm=None, xyz_enc=None, rpy_calc=_UNSET_CALC, rpy_stm=None, rpy_enc=None, q_calc=None, q_stm=None, q_enc=None, joint_angles=None, t_stm=None, t_enc=None, t_calc=None, **kwargs):
@@ -6034,6 +6402,18 @@ class DoThiDescartes:
             _mm = xyz_points.get("motion_mode")
         if _mm is not None or _mm_set:
             self.set_motion_mode_info(_mm)
+        if any(k in kwargs for k in ("step_scales", "ppr", "k6_ppr", "enc_scales")):
+            if kwargs.get("step_scales") is not None or kwargs.get("ppr") is not None or kwargs.get("k6_ppr") is not None:
+                self.step_scales = resolve_step_scales(kwargs.get("step_scales"), ppr=kwargs.get("ppr"), k6_ppr=kwargs.get("k6_ppr"))
+            if kwargs.get("enc_scales") is not None:
+                self.enc_scales = resolve_step_scales(kwargs.get("enc_scales"))
+        cmd_steps_in = kwargs.get("commanded_steps") if kwargs.get("commanded_steps") is not None else kwargs.get("stm_steps")
+        if q_stm is None and cmd_steps_in is not None:
+            q_stm = steps_to_degrees_batch(cmd_steps_in, step_scales=getattr(self, "step_scales", None))
+        enc_cnt_in = kwargs.get("encoder_counts") if kwargs.get("encoder_counts") is not None else kwargs.get("enc_counts")
+        if q_enc is None and enc_cnt_in is not None:
+            eff_esc = getattr(self, "enc_scales", None)
+            q_enc = steps_to_degrees_batch(enc_cnt_in, step_scales=(eff_esc if eff_esc is not None else _STD_ENC_COUNTS_PER_DEG))
         if t_end is not None and float(t_end) > 0.0:
             self.t_end_limit = float(t_end)
             self._stream_plot_frozen = True
@@ -6093,6 +6473,26 @@ class DoThiDescartes:
         eff_calc_xyz = calc_xyz if calc_xyz is not None else xyz_calc
         eff_stm_xyz = stm_xyz if stm_xyz is not None else xyz_stm
         eff_enc_xyz = enc_xyz if enc_xyz is not None else xyz_enc
+        if eff_stm_xyz is None and q_stm is not None and getattr(self, "display_space", "xyz") != "rpy":
+            try:
+                qs_fk = np.asarray(q_stm, dtype=np.float64).reshape((-1, 6))
+                if len(qs_fk) >= 2:
+                    eff_stm_xyz = np.full((len(qs_fk), 3), np.nan, dtype=np.float64)
+                    fin_qs = np.all(np.isfinite(qs_fk), axis=1)
+                    if np.any(fin_qs):
+                        eff_stm_xyz[fin_qs] = fk_tcp_batch(np.radians(qs_fk[fin_qs]))
+            except Exception:
+                pass
+        if eff_enc_xyz is None and q_enc is not None and getattr(self, "display_space", "xyz") != "rpy":
+            try:
+                qe_fk = np.asarray(q_enc, dtype=np.float64).reshape((-1, 6))
+                if len(qe_fk) >= 2:
+                    eff_enc_xyz = np.full((len(qe_fk), 3), np.nan, dtype=np.float64)
+                    fin_qe = np.all(np.isfinite(qe_fk), axis=1)
+                    if np.any(fin_qe):
+                        eff_enc_xyz[fin_qe] = fk_tcp_batch(np.radians(qe_fk[fin_qe]))
+            except Exception:
+                pass
         _saved_calc_xyz = eff_calc_xyz if eff_calc_xyz is not None else xyz_points
         _saved_stm_xyz = eff_stm_xyz
         _saved_enc_xyz = eff_enc_xyz
@@ -6242,8 +6642,7 @@ class DoThiDescartes:
                         ax = self.axes[tbl]
                         ax.set_xlim(min_t, max_t + pad_x)
                         if any(self.single_line_visible[tbl].values()):
-                            ax.relim(visible_only=True)
-                            ax.autoscale_view(scalex=False, scaley=True)
+                            _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
                         self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
             elif not view_locked and eff_t_end is not None and eff_t_end > 0.0:
                 hi_empty = max(float(eff_t_end), 1e-3)
@@ -6368,8 +6767,7 @@ class DoThiDescartes:
                     if min_t < cur_xlim[0] or max_t > cur_xlim[1] or cur_xlim[1] > max_t + max(2.0 * pad_x, 1e-6) or abs(cur_xlim[0] - min_t) > 1e-6:
                         ax.set_xlim(min_t, max_t + pad_x)
                     if any(self.single_line_visible[tbl].values()):
-                        ax.relim(visible_only=True)
-                        ax.autoscale_view(scalex=False, scaley=True)
+                        _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
                     self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
         if self.canvas is not None:
             self.canvas.draw_idle()
@@ -6673,8 +7071,7 @@ class DoThiDescartes:
             ax.set_xlim(x_lo, x_hi)
             if self.table_visible.get(tbl, True) and any(self.single_line_visible[tbl].values()):
                 ax._autoscaley_on = True
-                ax.relim(visible_only=True)
-                ax.autoscale_view(scalex=False, scaley=True)
+                _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
                 self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
         if self.canvas is not None:
             self.canvas.draw_idle()
@@ -6707,8 +7104,7 @@ class DoThiDescartes:
                     ax = self.axes[tbl]
                     ax.set_xlim(lo, hi + pad)
                     if self.table_visible[tbl]:
-                        ax.relim(visible_only=True)
-                        ax.autoscale_view(scalex=False, scaley=True)
+                        _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
                     self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
             elif eff_lim is not None and float(eff_lim) > 0.0:
                 hi_empty = max(float(eff_lim), 1e-3)
@@ -6722,11 +7118,11 @@ class DoThiDescartes:
             for tbl, ax in self.axes.items():
                 if eff_lim is not None and float(eff_lim) > 0.0:
                     ax.set_xlim(0.0, max(float(eff_lim), 1e-3))
-                    ax.relim(visible_only=True)
-                    ax.autoscale_view(scalex=False, scaley=True)
+                    _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
                 else:
                     ax.relim(visible_only=True)
                     ax.autoscale_view()
+                    _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
                 self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
             if self.canvas is not None:
                 self.canvas.draw_idle()
@@ -6852,7 +7248,7 @@ class PlotData:
     """Zero-allocation ring buffer for joint tracking error RMS & peak monitoring (Mục 9.3)."""
     __slots__ = ("_cap", "_cmd_buf", "_act_buf", "_err_buf", "_fin_buf", "_head", "_count")
 
-    def __init__(self, capacity: int = 4096):
+    def __init__(self, capacity: int = 16384):
         cap = max(16, int(capacity))
         self._cap = cap
         self._cmd_buf = np.zeros((cap, 6), dtype=np.float64)

@@ -230,6 +230,12 @@ def _rt_sym(name):
     return __getattr__(name) if val is _UNRESOLVED_SYM else val
 
 HOME_ANGLE = (0.0, 90.0, 0.0, 0.0, -90.0, 0.0)
+HBS57_MOTOR_PPR_VALUES = (400, 800, 1000, 1600, 3200, 4000, 6400)
+HBS57_MOTOR_PPR_CHOICES = ("400", "800", "1000", "1600", "3200", "4000", "6400")
+HBS57_K6_PPR_CHOICES = ("Theo chung", "400", "800", "1000", "1600", "3200", "4000", "6400")
+_AXIS_GEAR_RATIOS = (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)
+_MOVE_AXIS_STEP_CAPS_HZ = (50000.0, 50000.0, 50000.0, 50000.0, 50000.0, 50000.0)
+_PVT_AXIS_STEP_CAPS_HZ = (200000.0, 200000.0, 200000.0, 50000.0, 50000.0, 50000.0)
 _ALARMS_LOOKUP = tuple(sys.intern(",".join(str(i+1) for i in range(6) if mask & (1 << i)) or "không") for mask in range(64))
 
 _DIAG_MSG_LUT = tuple(
@@ -4536,6 +4542,14 @@ class App(metaclass=_AppMeta):
         self._last_pre_zvd_points = None
         self._base_pre_zvd_points_7col = None
         self.motor_ppr_var = tk.StringVar(master=root, value="400")
+        self.k6_ppr_var = tk.StringVar(master=root, value="Theo chung")
+        self.motor_k6_ppr_var = self.k6_ppr_var
+        self._active_motor_ppr = 400
+        self._active_k6_ppr = None
+        self.k6_ppr_hint_var = tk.StringVar(
+            master=root,
+            value=self._format_k6_ppr_hint_text(400, None),
+        )
         self.use_pvt_var = tk.BooleanVar(master=root, value=True)
         self.use_adaptive_pvt_var = tk.BooleanVar(master=root, value=True)
         self.pvt_coalesce_var = self.use_adaptive_pvt_var
@@ -4624,7 +4638,7 @@ class App(metaclass=_AppMeta):
                     self._syncing_shaper_vars = False
             if not self.__dict__.get("_suspend_motion_opt_trace", False):
                 self.calc_time_click_state = 0
-        for _opt_var in (self.motor_ppr_var, self.use_pvt_var, self.use_toppra_var, self.brush_lag_var, self.pvt_dt_ms_var, self.corner_blend_var, self.compliance_ff_var, self.dh_profile_var):
+        for _opt_var in (self.motor_ppr_var, self.k6_ppr_var, self.use_pvt_var, self.use_toppra_var, self.brush_lag_var, self.pvt_dt_ms_var, self.corner_blend_var, self.compliance_ff_var, self.dh_profile_var):
             try:
                 _opt_var.trace_add("write", _on_motion_opt_var_write)
             except Exception:
@@ -5027,6 +5041,8 @@ class App(metaclass=_AppMeta):
                 or (d.get('use_pvt_var') is not None and d['use_pvt_var'].get() and pvt_segs and d.get('supports_pvt', True))
             )
             ppr_cap = self._get_motor_ppr()
+            axis_pprs_cap = self._get_axis_pprs()
+            ppr_lbl_cap = self._format_ppr_summary_label(axis_pprs_cap)
             use_zvd_cap = bool(d.get('use_zvd_var') is not None and d['use_zvd_var'].get())
             shaper_cap = self._get_shaper_mode()
             use_toppra_cap = bool(d.get('use_toppra_var') is not None and d['use_toppra_var'].get())
@@ -5067,6 +5083,8 @@ class App(metaclass=_AppMeta):
                 encoder_ppr_physical=1000,
                 encoder_cpr_x4=4000,
                 motor_ppr=int(ppr_cap),
+                k6_motor_ppr=int(axis_pprs_cap[5]),
+                axis_motor_ppr=[int(x) for x in axis_pprs_cap],
                 use_pvt=bool(use_pvt_cap),
                 use_zvd=bool(use_zvd_cap),
                 shaper_mode=str(shaper_cap),
@@ -5078,7 +5096,7 @@ class App(metaclass=_AppMeta):
                 plan_phase_durations_s=dur_meta_json,
                 move_duration_us=move_dur_us,
                 motor_limits_steps=([float(x) for x in lim_r], [float(x) for x in lim_a]),
-                assumptions=f"Inherited DH/zero, STEP/degree and {ppr_cap} motor STEP/rev ({mode_summary}); missing RPY components inherit (180,0,0) degrees, R=Rz*Ry*Rx; unverified unless commissioned separately",
+                assumptions=f"Inherited DH/zero, STEP/degree and {ppr_lbl_cap} motor STEP/rev ({mode_summary}); missing RPY components inherit (180,0,0) degrees, R=Rz*Ry*Rx; unverified unless commissioned separately",
                 model_verified=bool(d.get('model_verified', False)),
                 timestamp="STATUS uptime_ms from MCU; host_monotonic is receive time"))
             self.capture = cap
@@ -6030,11 +6048,11 @@ class App(metaclass=_AppMeta):
         ppr_lag_row.pack(fill="x", pady=1)
         ttk.Label(ppr_lag_row, text="Vi bước (PPR):", font=("Segoe UI", 8)).pack(side="left", padx=(0, 2))
         self.motor_ppr_selector = ttk.Combobox(
-            ppr_lag_row, textvariable=self.motor_ppr_var, values=("400", "4000"), width=4, font=("Segoe UI", 8), state="readonly"
+            ppr_lag_row, textvariable=self.motor_ppr_var, values=HBS57_MOTOR_PPR_CHOICES, width=5, font=("Segoe UI", 8), state="readonly"
         )
         self.motor_ppr_selector.pack(side="left", padx=(0, 3))
         self.motor_ppr_selector.bind("<<ComboboxSelected>>", lambda _e=None: self.set_motor_ppr(self.motor_ppr_var.get()))
-        ToolTip(self.motor_ppr_selector, "Chọn vi bước xung lệnh STEP/PUL+ vào Driver HBS57 theo gạt DIP SW1..SW4 (mặc định 400 xung/vòng, hoặc 4000 xung/vòng); độc lập với đĩa quang Encoder 1000 PPR vật lý (STM32 TI12 x4 luôn đếm 4000 counts/vòng)")
+        ToolTip(self.motor_ppr_selector, "Chọn vi bước xung lệnh STEP/PUL+ vào Driver HBS57 theo DIP SW1..SW4 (400 / 800 / 1000 / 1600 / 3200 / 4000 / 6400 xung/vòng); độc lập với đĩa quang Encoder 1000 PPR vật lý (STM32 TI12 x4 luôn đếm 4000 counts/vòng)")
         ttk.Label(ppr_lag_row, text="Bù trễ bút (mm):", font=("Segoe UI", 8)).pack(side="left", padx=(0, 2))
         self.entry_brush_lag = ttk.Entry(ppr_lag_row, textvariable=self.brush_lag_var, width=4, font=("Segoe UI", 8))
         self.entry_brush_lag.pack(side="left")
@@ -6043,6 +6061,26 @@ class App(metaclass=_AppMeta):
         self.entry_brush_lag.bind('<<Cut>>', self._limits_edited)
         self.entry_brush_lag.bind('<<Clear>>', self._limits_edited)
         ToolTip(self.entry_brush_lag, "Bù trễ kéo lông bút dọc tiếp tuyến nét viết [0.0 .. 6.0] mm (mặc định 0.0)")
+
+        k6_ppr_row = ttk.Frame(adv_left, style="Card.TFrame")
+        k6_ppr_row.pack(fill="x", pady=1)
+        ttk.Label(k6_ppr_row, text="Vi bước K6 (1:1):", font=("Segoe UI", 8)).pack(side="left", padx=(0, 2))
+        self.k6_ppr_selector = ttk.Combobox(
+            k6_ppr_row, textvariable=self.k6_ppr_var, values=HBS57_K6_PPR_CHOICES, width=10, font=("Segoe UI", 8), state="readonly"
+        )
+        self.motor_k6_ppr_selector = self.k6_ppr_selector
+        self.k6_ppr_selector.pack(side="left", padx=(0, 3))
+        self.k6_ppr_selector.bind("<<ComboboxSelected>>", lambda _e=None: self.set_k6_motor_ppr(self.k6_ppr_var.get()))
+        ToolTip(self.k6_ppr_selector, "Vi bước riêng cho Khớp 6 truyền trực tiếp 1:1 (chống bậc thang 0.90°/xung và gai Yaw ±0.45° khi K1..K5 để 400 PPR; ở 3200 PPR đạt 0.1125°/xung, Yaw ≤ ±0.06°)")
+        self.btn_k6_3200_quick = tk.Button(
+            k6_ppr_row, text="K6 3200",
+            font=("Segoe UI", 8, "bold"), bg="#e0f2fe", fg="#0369a1",
+            activebackground="#bae6fd", activeforeground="#075985",
+            relief="flat", bd=0, padx=5, pady=1, cursor="hand2",
+            command=lambda: self.set_k6_motor_ppr("3200"),
+        )
+        self.btn_k6_3200_quick.pack(side="left")
+        ToolTip(self.btn_k6_3200_quick, "Đặt nhanh Khớp 6 (1:1) = 3200 PPR (8.888889 xung/° = 0.1125°/xung, giảm 8 lần gai lượng tử Yaw)")
 
         self.chk_use_pvt = ttk.Checkbutton(
             adv_left, text="Xuất xung Hermite PVT Q17.46 (0x26)",
@@ -6131,6 +6169,24 @@ class App(metaclass=_AppMeta):
         )
         self.chk_use_toppra.pack(anchor="w", pady=1)
         ToolTip(self.chk_use_toppra, "Bật quy hoạch thời gian tối ưu theo đường cong mô-men kéo NEMA23 @ 45V")
+
+        self.lbl_k6_ppr_hint = tk.Label(
+            adv_body, textvariable=self.k6_ppr_hint_var,
+            font=("Segoe UI", 8), bg="#ffffff", fg="#b45309", anchor="w", justify="left",
+            wraplength=580, padx=4, pady=1,
+        )
+        self.lbl_k6_ppr_hint.grid(row=1, column=0, columnspan=2, sticky="ew", padx=2, pady=(1, 2))
+        def _sync_k6_hint_wrap(ev=None):
+            try:
+                w_now = int(getattr(ev, "width", 0) or adv_body.winfo_width() or 0)
+                if w_now > 80:
+                    new_wl = max(260, w_now - 16)
+                    cur_wl = int(float(self.lbl_k6_ppr_hint.cget("wraplength") or 0))
+                    if abs(new_wl - cur_wl) >= 4:
+                        self.lbl_k6_ppr_hint.configure(wraplength=new_wl)
+            except Exception:
+                pass
+        adv_body.bind("<Configure>", _sync_k6_hint_wrap, add="+")
 
         def _toggle_adv_motion():
             nxt = not bool(self._adv_motion_open.get())
@@ -6606,7 +6662,7 @@ class App(metaclass=_AppMeta):
             self.use_toppra_var.set(False)
         if d.get("brush_lag_var") is not None:
             self.brush_lag_var.set("0.0")
-        self.set_motor_ppr("400")
+        self.set_motor_ppr("400", k6_ppr="Theo chung")
         t_entries = d.get("timing_entries")
         if isinstance(t_entries, dict) and "Bước d1 mm" in t_entries:
             entry = t_entries["Bước d1 mm"]
@@ -6966,6 +7022,8 @@ class App(metaclass=_AppMeta):
             self._note("Nhấn nút 'Tính thời gian' (Lần 1 - Tự động tính thời gian min từ D2 trong RAM)", source="QUỸ ĐẠO")
             try:
                 ppr, use_pvt, use_zvd, use_toppra, lag_mm = self._get_motion_options()
+                axis_pprs = self._get_axis_pprs()
+                ppr_sig = self._get_ppr_signature()
                 shaper_mode = self._get_shaper_mode()
                 corner_blend_mm = self._get_corner_blend_mm()
                 comp_ff_scale = self._get_compliance_ff_scale()
@@ -6989,7 +7047,7 @@ class App(metaclass=_AppMeta):
                 cache = d.get("_auto_timing_cache")
                 pvt_dt_s = self._get_pvt_dt_s(raw_data=raw_d2_norm, spacing_mm=spacing) if use_pvt else None
                 opts_sig = (
-                    int(ppr), bool(use_pvt), bool(use_zvd), str(shaper_mode),
+                    ppr_sig, bool(use_pvt), bool(use_zvd), str(shaper_mode),
                     bool(use_toppra), round(float(lag_mm), 6), round(float(corner_blend_mm), 6),
                     round(float(pvt_dt_s or 0.0), 6), round(float(comp_ff_scale), 4), str(dh_prof_key),
                 )
@@ -7022,7 +7080,7 @@ class App(metaclass=_AppMeta):
                     info = {}
                     pts = self._call_excel_cycle_with_options(
                         ex_path or "chu_x.xlsx", spacing, scales, info, plan_rates, plan_accels, raw_d2_norm,
-                        ppr=ppr, use_pvt=use_pvt, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                        ppr=axis_pprs, use_pvt=use_pvt, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
                         allow_above_hardware=allow_above, dt_s=pvt_dt_s,
                         shaper_mode=shaper_mode, corner_blend_mm=corner_blend_mm,
                         compliance_ff_scale=comp_ff_scale,
@@ -7118,7 +7176,7 @@ class App(metaclass=_AppMeta):
                 self._last_pre_zvd_points = pre_zvd if pre_zvd is not None else self._extract_pre_zvd_from_info(info)
                 self._base_pre_zvd_points_7col = pre_zvd_7
                 mode_info = self._build_motion_mode_info(
-                    ppr=ppr, use_pvt=bool(use_pvt and pvt_segs), use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                    ppr=ppr, axis_pprs=axis_pprs, use_pvt=bool(use_pvt and pvt_segs), use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
                     dt_s=(pvt_dt_s if (use_pvt and pvt_segs) else None),
                     pvt_segments=(pvt_segs if (use_pvt and pvt_segs) else None),
                     shaper_mode=shaper_mode, corner_blend_mm=corner_blend_mm,
@@ -7128,7 +7186,7 @@ class App(metaclass=_AppMeta):
                 self.plan = pts
                 self.plan_limits = limits_sig
                 self._last_calc_motion_opts_sig = (
-                    (ppr, use_pvt, use_zvd, use_toppra, lag_mm),
+                    (ppr_sig, use_pvt, use_zvd, use_toppra, lag_mm),
                     shaper_mode,
                     round(float(corner_blend_mm), 6),
                     round(float(pvt_dt_s or self._get_pvt_dt_s(raw_data=raw_d2_norm, spacing_mm=spacing)), 6),
@@ -7141,9 +7199,9 @@ class App(metaclass=_AppMeta):
                 self.simulation_signature = None
                 self._update_trajectory_badge("valid")
                 self._update_phase_bar(durations, total_t)
-                mode_lbl = "PVT Q17.46 (0x26)" if pvt_segs else "MOVE (0x04)"
+                mode_lbl = self._resolve_graph_protocol_mode_label() if pvt_segs else "MOVE (0x04)"
                 n_active_segs = len(pvt_segs) if pvt_segs else len(wire or ())
-                mode_summary = self._format_motion_mode_summary(mode_info)
+                mode_summary = self._format_graph_motion_mode_summary(mode_info)
                 wc_suffix = self._apply_workspace_clearance_ui(info)
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 is_ik_cache_hit = bool(isinstance(info, dict) and info.get("ik_cache_hit"))
@@ -7236,6 +7294,8 @@ class App(metaclass=_AppMeta):
                 raise ValueError("; ".join(invalid_msgs))
             times = tuple(parsed_times)
             ppr, use_pvt, use_zvd, use_toppra, lag_mm = self._get_motion_options()
+            axis_pprs = self._get_axis_pprs()
+            ppr_sig = self._get_ppr_signature()
             shaper_mode = self._get_shaper_mode()
             corner_blend_mm = self._get_corner_blend_mm()
             allow_above = bool(use_pvt)
@@ -7266,12 +7326,12 @@ class App(metaclass=_AppMeta):
             comp_ff_m = self._get_compliance_ff_scale()
             dh_prof_m = self._get_dh_profile_key()
             opts_sig = (
-                int(ppr), bool(use_pvt), bool(use_zvd), str(shaper_mode),
+                ppr_sig, bool(use_pvt), bool(use_zvd), str(shaper_mode),
                 bool(use_toppra), round(float(lag_mm), 6), round(float(corner_blend_mm), 6),
                 round(float(pvt_dt_s or 0.0), 6), round(float(comp_ff_m), 4), str(dh_prof_m),
             )
             expected_calc_sig = (
-                (ppr, use_pvt, use_zvd, use_toppra, lag_mm),
+                (ppr_sig, use_pvt, use_zvd, use_toppra, lag_mm),
                 shaper_mode,
                 round(float(corner_blend_mm), 6),
                 round(float(pvt_dt_s or self._get_pvt_dt_s(raw_data=raw_d2_norm, spacing_mm=spacing)), 6),
@@ -7373,7 +7433,7 @@ class App(metaclass=_AppMeta):
                 info = {}
                 base_points = self._call_excel_cycle_with_options(
                     ex_path or "chu_x.xlsx", spacing, scales, info, plan_rates, plan_accels, raw_d2_norm,
-                    ppr=ppr, use_pvt=use_pvt, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                    ppr=axis_pprs, use_pvt=use_pvt, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
                     allow_above_hardware=allow_above, dt_s=pvt_dt_s,
                     shaper_mode=shaper_mode, corner_blend_mm=corner_blend_mm,
                 )
@@ -7410,12 +7470,14 @@ class App(metaclass=_AppMeta):
                 raise ValueError("Cần kiểm tra quỹ đạo ba đoạn trước khi nhập thời gian")
 
             retime_info = {}
+            retime_ppr_arg = float(axis_pprs[0]) if len(set(axis_pprs)) == 1 else tuple(float(x) for x in axis_pprs)
             points, segments, _ = self._call_with_supported_kwargs(
                 _rt_sym("retime_phases"),
                 base_points, base_durations, times, scales, plan_rates, plan_accels,
                 allow_above_hardware=allow_above,
                 dt_s=(pvt_dt_s if use_pvt else None),
-                pulses_per_rev=float(ppr),
+                pulses_per_rev=retime_ppr_arg,
+                motor_ppr=retime_ppr_arg,
                 pre_zvd_points=(pre_zvd_7 if use_zvd else None),
                 enable_zvd=bool(use_zvd),
                 shaper_mode=shaper_mode,
@@ -7468,7 +7530,7 @@ class App(metaclass=_AppMeta):
                 self._prepacked_pvt_frames = None
                 self._prepacked_pvt_view = None
             self._motion_mode_info = mode_info = self._build_motion_mode_info(
-                ppr=ppr, use_pvt=bool(use_pvt and pvt_segs), use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                ppr=ppr, axis_pprs=axis_pprs, use_pvt=bool(use_pvt and pvt_segs), use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
                 dt_s=(pvt_dt_s if (use_pvt and pvt_segs) else None),
                 pvt_segments=(pvt_segs if (use_pvt and pvt_segs) else None),
                 shaper_mode=shaper_mode, corner_blend_mm=corner_blend_mm,
@@ -8136,7 +8198,7 @@ class App(metaclass=_AppMeta):
             return
         self._last_interlock_bitmask = state_bitmask
         self._last_rendered_brake_interlock = is_open
-        for _sel_name in ("motor_ppr_selector", "pvt_dt_selector", "shaper_mode_selector", "corner_blend_selector", "compliance_ff_selector", "dh_profile_selector"):
+        for _sel_name in ("motor_ppr_selector", "k6_ppr_selector", "pvt_dt_selector", "shaper_mode_selector", "corner_blend_selector", "compliance_ff_selector", "dh_profile_selector"):
             _sel_w = d.get(_sel_name)
             if _sel_w is not None:
                 try:
@@ -8145,7 +8207,7 @@ class App(metaclass=_AppMeta):
                         _sel_w.configure(state=_sel_st)
                 except Exception:
                     pass
-        for _lck_name in ("chk_use_zvd", "btn_teach_apply", "btn_teach_clear", "btn_teach_undo", "btn_teach_load", "entry_cart_jog_mm", "entry_cart_jog_deg", "btn_run_t_local"):
+        for _lck_name in ("chk_use_zvd", "btn_k6_3200_quick", "btn_teach_apply", "btn_teach_clear", "btn_teach_undo", "btn_teach_load", "entry_cart_jog_mm", "entry_cart_jog_deg", "btn_run_t_local"):
             _lck_w = d.get(_lck_name)
             if _lck_w is not None:
                 try:
@@ -9114,14 +9176,16 @@ class App(metaclass=_AppMeta):
         info = {}
         try:
             ppr_pv, use_pvt_pv, use_zvd_pv, use_toppra_pv, lag_pv = self._get_motion_options()
+            axis_pprs_pv = self._get_axis_pprs()
             shaper_pv = self._get_shaper_mode()
             blend_pv = self._get_corner_blend_mm()
         except Exception:
             ppr_pv, use_pvt_pv, use_zvd_pv, use_toppra_pv, lag_pv = (self._get_motor_ppr(), False, False, False, 0.0)
+            axis_pprs_pv = self._get_axis_pprs()
             shaper_pv, blend_pv = ("OFF", 0.0)
         pts = self._call_excel_cycle_with_options(
             ex_path or "chu_x.xlsx", spacing, scales, info, rates, accelerations, raw_d2_norm,
-            ppr=ppr_pv, use_pvt=use_pvt_pv, use_zvd=use_zvd_pv, use_toppra=use_toppra_pv,
+            ppr=axis_pprs_pv, use_pvt=use_pvt_pv, use_zvd=use_zvd_pv, use_toppra=use_toppra_pv,
             lag_mm=lag_pv, shaper_mode=shaper_pv, corner_blend_mm=blend_pv,
         )
         self._last_trajectory_info = info
@@ -9242,6 +9306,14 @@ class App(metaclass=_AppMeta):
             canvas.draw_idle()
 
         def _reset_view():
+            if not is_3d:
+                initial_views.clear()
+                if self.__dict__.get("graph_window") is win:
+                    self._graph_all()
+                    return
+                if callable(on_reset):
+                    on_reset()
+                    return
             if callable(on_reset):
                 on_reset()
             for ax in _get_axes():
@@ -9255,17 +9327,10 @@ class App(metaclass=_AppMeta):
                     else:
                         ax.view_init(elev=25, azim=-60)
                 else:
-                    init = initial_views.get(ax)
-                    if init is not None:
-                        ax.set_xlim(init[0])
-                        ax.set_ylim(init[1])
-                    else:
-                        ax.relim()
-                        ax.autoscale(enable=True)
-            if not is_3d and self.__dict__.get("graph_window") is win:
-                self._graph_all()
-            else:
-                canvas.draw_idle()
+                    ax.relim(visible_only=True)
+                    ax.autoscale(enable=True)
+                    self._enforce_min_yspan_on_axis(ax)
+            canvas.draw_idle()
 
         legend_var = tk.BooleanVar(master=win, value=True)
         def _on_toggle_legend():
@@ -9327,6 +9392,7 @@ class App(metaclass=_AppMeta):
                 )
                 if fig is not None and canvas is not None and not has_ctrl:
                     self._attach_unified_plot_controls(win, fig, canvas, lambda: fig.axes, is_3d=True)
+                self._enhance_demo_tcp_3d_window(win)
             return win
         except Exception as exc:
             self._note(str(exc))
@@ -9536,7 +9602,8 @@ class App(metaclass=_AppMeta):
         a_entries = d.get("trajectory_amax_entries")
         if not v_entries or not a_entries or len(v_entries) != 6 or len(a_entries) != 6:
             raise ValueError("Cần nhập đủ vận tốc và gia tốc cho cả 6 trục")
-        ppr = self._get_motor_ppr()
+        axis_pprs = self._get_axis_pprs()
+        use_pvt_now = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) and bool(d.get("supports_pvt", True))
         raw_v = (
             v_entries[0].get(),
             v_entries[1].get(),
@@ -9553,8 +9620,9 @@ class App(metaclass=_AppMeta):
             a_entries[4].get(),
             a_entries[5].get(),
         )
+        cache_key = (raw_v, raw_a, axis_pprs, use_pvt_now)
         cache = d.get("_limits_cache")
-        if cache is not None and cache[0] == (raw_v, raw_a, ppr):
+        if cache is not None and cache[0] == cache_key:
             return cache[1]
         sv0, sv1, sv2, sv3, sv4, sv5 = (
             raw_v[0].strip(), raw_v[1].strip(), raw_v[2].strip(),
@@ -9587,32 +9655,23 @@ class App(metaclass=_AppMeta):
             if not _isfinite(val) or val <= 0:
                 raise ValueError(f"Trục K{idx+1}: A max phải là số dương hữu hạn (> 0), nhận {s!r}")
             accel_append(val)
+        step_caps = _PVT_AXIS_STEP_CAPS_HZ if use_pvt_now else _MOVE_AXIS_STEP_CAPS_HZ
+        if use_pvt_now:
+            acc_caps = tuple(max(20000.0, min(200000.0, 20000.0 * (float(p_i) / 400.0))) for p_i in axis_pprs)
+        else:
+            acc_caps = (20000.0, 20000.0, 20000.0, 20000.0, 20000.0, 20000.0)
+        eff_rps = tuple(min(float(rps[i]), step_caps[i] / float(axis_pprs[i])) for i in range(6))
+        eff_accel = tuple(min(float(accel[i]), acc_caps[i] / float(axis_pprs[i])) for i in range(6))
+        ppr_arg = tuple(float(p_i) for p_i in axis_pprs)
         try:
-            rates, accelerations = motor_limits_to_steps(rps, accel, ppr=float(ppr))
+            rates_raw, acc_raw = motor_limits_to_steps(eff_rps, eff_accel, ppr=ppr_arg)
         except TypeError:
-            rates, accelerations = motor_limits_to_steps(rps, accel)
-            if ppr != 400:
-                scale_ppr = float(ppr) / 400.0
-                rates = tuple(float(v) * scale_ppr for v in rates)
-                accelerations = tuple(float(v) * scale_ppr for v in accelerations)
-        rates = (
-            float(rates[0]),
-            float(rates[1]),
-            float(rates[2]),
-            float(rates[3]),
-            float(rates[4]),
-            float(rates[5]),
-        )
-        accelerations = (
-            float(accelerations[0]),
-            float(accelerations[1]),
-            float(accelerations[2]),
-            float(accelerations[3]),
-            float(accelerations[4]),
-            float(accelerations[5]),
-        )
+            rates_raw = tuple(eff_rps[i] * float(axis_pprs[i]) for i in range(6))
+            acc_raw = tuple(eff_accel[i] * float(axis_pprs[i]) for i in range(6))
+        rates = tuple(min(step_caps[i], float(rates_raw[i])) for i in range(6))
+        accelerations = tuple(min(acc_caps[i], float(acc_raw[i])) for i in range(6))
         res = (rates, accelerations, rates + accelerations)
-        self._limits_cache = ((raw_v, raw_a, ppr), res)
+        self._limits_cache = (cache_key, res)
         return res
 
     @staticmethod
@@ -9645,58 +9704,238 @@ class App(metaclass=_AppMeta):
             or d.get("firmware_moving", False)
         )
 
+    @staticmethod
+    def _parse_hbs57_ppr_int(ppr_val, *, allow_follow_global=False):
+        if ppr_val is None:
+            if allow_follow_global:
+                return None
+            raise ValueError("Độ phân giải vi bước không hợp lệ (hỗ trợ 400, 800, 1000, 1600, 3200, 4000, 6400 PPR)")
+        if isinstance(ppr_val, bool):
+            raise ValueError("Độ phân giải vi bước không hợp lệ (hỗ trợ 400, 800, 1000, 1600, 3200, 4000, 6400 PPR)")
+        raw_s = str(ppr_val).strip()
+        low_s = raw_s.lower()
+        if allow_follow_global and (not low_s or low_s in ("theo chung", "chung", "auto", "global", "default", "none")):
+            return None
+        cleaned = raw_s.upper().replace("PPR", "").strip()
+        try:
+            ppr_num = float(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Độ phân giải vi bước không hợp lệ ({ppr_val!r}); hỗ trợ {', '.join(str(x) for x in HBS57_MOTOR_PPR_VALUES)} PPR"
+            ) from exc
+        if not math.isfinite(ppr_num):
+            raise ValueError(f"Độ phân giải vi bước phải hữu hạn, nhận {ppr_val!r}")
+        ppr_int = int(round(ppr_num))
+        if abs(ppr_num - float(ppr_int)) > 1e-6 or ppr_int not in HBS57_MOTOR_PPR_VALUES:
+            raise ValueError(
+                f"Độ phân giải vi bước chỉ hỗ trợ {', '.join(str(x) for x in HBS57_MOTOR_PPR_VALUES)} PPR, nhận {ppr_val!r}"
+            )
+        return ppr_int
+
+    @staticmethod
+    def _format_k6_ppr_hint_text(global_ppr, k6_override):
+        g_i = int(global_ppr or 400)
+        k6_i = int(k6_override) if k6_override is not None else g_i
+        deg_per_step = 360.0 / float(k6_i)
+        steps_per_deg = float(k6_i) / 360.0
+        yaw_half_lsb = 0.5 * deg_per_step
+        if k6_i <= 400:
+            return (
+                f"⚠ K6 (1:1): {k6_i} PPR ({deg_per_step:.2f}°/xung, Yaw ±{yaw_half_lsb:.2f}°) — "
+                "gợi ý K6 = 3200 PPR (0.1125°/xung)"
+            )
+        if k6_override is not None and k6_i != g_i:
+            return (
+                f"✓ K6 (1:1): {k6_i} PPR ({deg_per_step:.4g}°/xung, {steps_per_deg:.2f} xung/°, Yaw ≤ ±{yaw_half_lsb:.3f}°) · "
+                f"K1..K5: {g_i} PPR"
+            )
+        return (
+            f"✓ Cả 6 trục: {g_i} PPR · K6 (1:1): {deg_per_step:.4g}°/xung ({steps_per_deg:.2f} xung/°, Yaw ≤ ±{yaw_half_lsb:.3f}°)"
+        )
+
+    def _update_k6_ppr_hint_ui(self, global_ppr=None, k6_override=False):
+        d = self.__dict__
+        g_i = int(global_ppr) if global_ppr is not None else self._get_motor_ppr()
+        k6_ov = self._get_k6_motor_ppr_override() if k6_override is False else k6_override
+        eff_k6 = int(k6_ov) if k6_ov is not None else g_i
+        txt = self._format_k6_ppr_hint_text(g_i, k6_ov)
+        h_var = d.get("k6_ppr_hint_var")
+        if h_var is not None:
+            try:
+                if h_var.get() != txt:
+                    h_var.set(txt)
+            except Exception:
+                pass
+        lbl = d.get("lbl_k6_ppr_hint")
+        if lbl is not None:
+            try:
+                fg_col = "#b45309" if eff_k6 <= 400 else "#0f766e"
+                if str(lbl.cget("fg")) != fg_col:
+                    lbl.configure(fg=fg_col)
+            except Exception:
+                pass
+
     def _get_motor_ppr(self):
         var = self.__dict__.get("motor_ppr_var")
         raw = var.get().strip() if var is not None else "400"
         if not raw:
             return 400
-        cleaned = raw.upper().replace("PPR", "").strip()
         try:
-            ppr_int = int(round(float(cleaned)))
-        except (TypeError, ValueError):
-            return 400
-        return 4000 if ppr_int == 4000 else 400
+            return self._parse_hbs57_ppr_int(raw, allow_follow_global=False)
+        except ValueError:
+            return int(self.__dict__.get("_active_motor_ppr") or 400)
 
-    def set_motor_ppr(self, ppr_val):
-        d = self.__dict__
-        if isinstance(ppr_val, bool):
-            raise ValueError("Độ phân giải vi bước không hợp lệ (chỉ hỗ trợ 400 hoặc 4000 PPR)")
-        raw_s = str(ppr_val).upper().replace("PPR", "").strip()
+    def _get_k6_motor_ppr_override(self):
+        var = self.__dict__.get("k6_ppr_var")
+        if var is None:
+            return self.__dict__.get("_active_k6_ppr")
         try:
-            ppr_num = float(raw_s)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Độ phân giải vi bước không hợp lệ ({ppr_val!r}); chỉ hỗ trợ 400 hoặc 4000 PPR") from exc
-        if not math.isfinite(ppr_num) or ppr_num not in (400.0, 4000.0):
-            raise ValueError(f"Độ phân giải vi bước chỉ hỗ trợ 400 hoặc 4000 PPR, nhận {ppr_val!r}")
-        if self._is_motion_active():
-            cur_scales = tuple(self._scales(d.get("step_entry") or self.step_entry))
-            cur_ppr = int(d.get("_active_motor_ppr") or (4000 if (cur_scales and cur_scales[0] > 50.0) else 400))
+            raw = var.get().strip()
+        except Exception:
+            return self.__dict__.get("_active_k6_ppr")
+        try:
+            return self._parse_hbs57_ppr_int(raw, allow_follow_global=True)
+        except ValueError:
+            return self.__dict__.get("_active_k6_ppr")
+
+    def _get_axis_pprs(self):
+        g_ppr = int(self._get_motor_ppr())
+        k6_ov = self._get_k6_motor_ppr_override()
+        k6_ppr = int(k6_ov) if k6_ov is not None else g_ppr
+        return (g_ppr, g_ppr, g_ppr, g_ppr, g_ppr, k6_ppr)
+
+    def _get_ppr_signature(self):
+        ap = self._get_axis_pprs()
+        return int(ap[0]) if (ap[0] == ap[1] == ap[2] == ap[3] == ap[4] == ap[5]) else tuple(int(x) for x in ap)
+
+    def _format_ppr_summary_label(self, axis_pprs=None):
+        ap = tuple(int(round(float(x))) for x in (axis_pprs if axis_pprs is not None else self._get_axis_pprs()))
+        if len(ap) == 6 and len(set(ap[:5])) == 1:
+            if ap[5] == ap[0]:
+                return f"{ap[0]} PPR"
+            return f"{ap[0]} PPR (K6: {ap[5]} PPR)"
+        if len(set(ap)) == 1:
+            return f"{ap[0]} PPR"
+        return "/".join(str(x) for x in ap) + " PPR"
+
+    @staticmethod
+    def _infer_axis_pprs_from_scales(scales, fallback_ppr=400):
+        if isinstance(fallback_ppr, (tuple, list)) and len(fallback_ppr) == 6:
+            fb = tuple(int(round(float(x))) for x in fallback_ppr)
+        else:
+            p0 = int(round(float(fallback_ppr or 400)))
+            fb = (p0, p0, p0, p0, p0, p0)
+        if not scales or len(scales) != 6:
+            return fb
+        out = []
+        for idx, (sc, gr) in enumerate(zip(scales, _AXIS_GEAR_RATIOS)):
+            try:
+                val = float(sc) * 360.0 / float(gr)
+                if not math.isfinite(val) or val <= 0.0:
+                    return fb
+                out.append(int(round(val)))
+            except (TypeError, ValueError):
+                return fb
+        return tuple(out)
+
+    def _refresh_live_displays_after_ppr_change(self, scales):
+        d = self.__dict__
+        self._last_rendered_step_scale = None
+        self._last_cmd_q100 = None
+        self._last_rendered_state = None
+        self._graph_telemetry_cache_key = None
+        self._graph_ylim_hysteresis = None
+        eg_wins = d.get("extra_graph_windows")
+        if isinstance(eg_wins, list):
+            for _eg_item in list(eg_wins):
+                _es = _eg_item[1] if isinstance(_eg_item, tuple) and len(_eg_item) > 1 else _eg_item
+                if isinstance(_es, dict):
+                    _es["last_synced_rev"] = -1
+                else:
+                    _cb_ext = getattr(_eg_item, "_refresh_extra_cb", None)
+                    if callable(_cb_ext):
+                        try:
+                            _cb_ext(force=True)
+                        except Exception:
+                            pass
+        cmd_raw = d.get("_last_live_cmd_raw")
+        if cmd_raw is None and d.get("homed", False):
+            cmd_raw = d.get("commanded")
+        if cmd_raw is not None and len(cmd_raw) == 6 and scales and len(scales) == 6:
+            try:
+                inv_s = tuple(1.0 / float(sc) for sc in scales)
+                steps_vars = d.get("steps")
+                step_tips = d.get("_fb_step_detail_texts")
+                homed_now = bool(d.get("homed", False))
+                target_deg = tuple(float(cmd_raw[i]) * inv_s[i] for i in range(6))
+                self.last_target = target_deg
+                if steps_vars and len(steps_vars) >= 6:
+                    for i in range(6):
+                        deg_i = target_deg[i]
+                        travelled = deg_i - HOME_ANGLE[i]
+                        steps_vars[i].set(f"{deg_i:+.2f}°")
+                        if isinstance(step_tips, list) and i < len(step_tips):
+                            st_home = f"Δ từ Home = {travelled:+.3f}° · đã đặt gốc" if homed_now else "chưa đặt gốc (Set gốc)"
+                            step_tips[i] = f"Trục K{i+1}: Góc lệnh = {deg_i:+.3f}° ({st_home} · xung lệnh = {cmd_raw[i]} STEP)"
+                rwin = d.get("robot_window")
+                if rwin is not None:
+                    rview = rwin[1] if isinstance(rwin, tuple) and len(rwin) > 1 else rwin
+                    upd_fn = getattr(rview, "update_angles", None) or getattr(rview, "set_angles", None)
+                    if callable(upd_fn):
+                        upd_fn(target_deg, d.get("last_actual"))
+            except Exception:
+                pass
+        mi = d.get("_motion_mode_info")
+        if isinstance(mi, dict):
+            ap = self._get_axis_pprs()
+            mi_new = dict(mi)
+            mi_new["ppr"] = int(ap[0])
+            mi_new["k6_ppr"] = int(ap[5])
+            mi_new["axis_pprs"] = ap
+            self._motion_mode_info = mi_new
+            self._sync_motion_mode_to_views(mi_new)
+        try:
+            self._request_graph_refresh()
+        except Exception:
+            pass
+
+    def _apply_axis_pprs_internal(self, global_ppr_int, k6_override_int):
+        d = self.__dict__
+        prev_scales = tuple(self._scales(d.get("step_entry") or self.step_entry))
+        self._active_motor_ppr = int(global_ppr_int)
+        self._active_k6_ppr = int(k6_override_int) if k6_override_int is not None else None
+        self.calc_time_click_state = 0
+        try:
+            self._suspend_motion_opt_trace = True
             ppr_var = d.get("motor_ppr_var")
             if ppr_var is not None:
-                try:
-                    self._suspend_motion_opt_trace = True
-                    ppr_var.set(str(cur_ppr))
-                except Exception:
-                    pass
-                finally:
-                    self._suspend_motion_opt_trace = False
-            self._note_src("Không thể đổi vi bước (400/4000 PPR) khi robot đang chạy hoặc tạm dừng!", "HỆ THỐNG")
-            return cur_scales
-        ppr_int = int(ppr_num)
-        self._active_motor_ppr = ppr_int
-        self.calc_time_click_state = 0
-        ppr_var = d.get("motor_ppr_var")
-        if ppr_var is not None:
-            ppr_var.set(str(ppr_int))
+                ppr_var.set(str(int(global_ppr_int)))
+            k6_var = d.get("k6_ppr_var")
+            if k6_var is not None:
+                k6_var.set("Theo chung" if k6_override_int is None else str(int(k6_override_int)))
+        finally:
+            self._suspend_motion_opt_trace = False
+        axis_pprs = (
+            int(global_ppr_int),
+            int(global_ppr_int),
+            int(global_ppr_int),
+            int(global_ppr_int),
+            int(global_ppr_int),
+            int(k6_override_int if k6_override_int is not None else global_ppr_int),
+        )
         spd_fn = _rt_sym("steps_per_degree_for_ppr")
+        scales = None
         if callable(spd_fn):
-            scales = tuple(float(x) for x in spd_fn(float(ppr_int)))
-        else:
-            ratios = (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)
-            scales = tuple(float(ppr_int) * r / 360.0 for r in ratios)
+            try:
+                ppr_call = float(axis_pprs[0]) if axis_pprs[5] == axis_pprs[0] else tuple(float(x) for x in axis_pprs)
+                scales = tuple(float(x) for x in spd_fn(ppr_call))
+            except (TypeError, ValueError):
+                scales = None
+        if scales is None or len(scales) != 6:
+            scales = tuple(float(axis_pprs[i]) * _AXIS_GEAR_RATIOS[i] / 360.0 for i in range(6))
         step_vars = d.get("step_entry") or ()
         for idx, sv in enumerate(step_vars[:6]):
-            sv.set(f"{scales[idx]:.6f}")
+            sv.set(f"{scales[idx]:.8f}")
         self._limits_cache = None
         if isinstance(d.get("_scales_fast_cache"), dict):
             d["_scales_fast_cache"].clear()
@@ -9706,6 +9945,7 @@ class App(metaclass=_AppMeta):
         if isinstance(ver_box, list) and ver_box:
             ver_box[0] += 1
         self._auto_timing_cache = None
+        self._last_calc_motion_opts_sig = None
         self.segments = None
         self.pvt_segments = None
         self._prepacked_move_payloads = None
@@ -9714,11 +9954,81 @@ class App(metaclass=_AppMeta):
         self._prepacked_pvt_frames = None
         self._prepacked_pvt_view = None
         self.plan_limits = None
+        self._update_k6_ppr_hint_ui(global_ppr_int, k6_override_int)
+        self._refresh_live_displays_after_ppr_change(scales)
+        ppr_lbl = self._format_ppr_summary_label(axis_pprs)
+        k6_deg_step = 360.0 / float(axis_pprs[5])
+        rehome_hint = ""
+        if bool(d.get("homed", False)) and prev_scales and len(prev_scales) == 6:
+            old_home = tuple(round(HOME_ANGLE[i] * prev_scales[i]) for i in range(6))
+            new_home = tuple(round(HOME_ANGLE[i] * scales[i]) for i in range(6))
+            if old_home != new_home and d.get("link") is not None and bool(getattr(d.get("link"), "is_open", False)):
+                rehome_hint = " · Lưu ý: bấm 'Set gốc' để đồng bộ bộ đếm Home trên STM32 theo vi bước mới"
         self._note_src(
-            f"Đã chuyển vi bước Driver sang {ppr_int} PPR · cập nhật tỉ số STEP/độ: {', '.join(f'{x:.6f}' for x in scales)}",
+            f"Đã cập nhật vi bước Driver sang {ppr_lbl} (K6: {k6_deg_step:.4g}°/xung) · STEP/độ: {', '.join(f'{x:.6f}' for x in scales)}{rehome_hint}",
             "QUỸ ĐẠO",
         )
         return scales
+
+    def set_motor_ppr(self, ppr_val, k6_ppr=None):
+        d = self.__dict__
+        parsed_k6 = False
+        if isinstance(ppr_val, (tuple, list)) and len(ppr_val) == 6:
+            vec = tuple(self._parse_hbs57_ppr_int(x, allow_follow_global=False) for x in ppr_val)
+            if len(set(vec[:5])) != 1:
+                raise ValueError("5 trục K1..K5 cần dùng chung một mức vi bước Driver HBS57")
+            ppr_int = vec[0]
+            k6_ov = None if vec[5] == ppr_int else vec[5]
+            parsed_k6 = True
+        else:
+            ppr_int = self._parse_hbs57_ppr_int(ppr_val, allow_follow_global=False)
+            if k6_ppr is not None:
+                raw_k6 = self._parse_hbs57_ppr_int(k6_ppr, allow_follow_global=True)
+                k6_ov = None if (raw_k6 is None or raw_k6 == ppr_int) else raw_k6
+                parsed_k6 = True
+            else:
+                k6_ov = self._get_k6_motor_ppr_override()
+        if self._is_motion_active():
+            cur_scales = tuple(self._scales(d.get("step_entry") or self.step_entry))
+            cur_ap = self._infer_axis_pprs_from_scales(cur_scales, fallback_ppr=d.get("_active_motor_ppr") or 400)
+            cur_ppr = int(d.get("_active_motor_ppr") or cur_ap[0])
+            cur_k6 = d.get("_active_k6_ppr")
+            try:
+                self._suspend_motion_opt_trace = True
+                ppr_var = d.get("motor_ppr_var")
+                if ppr_var is not None:
+                    ppr_var.set(str(cur_ppr))
+                if parsed_k6 and d.get("k6_ppr_var") is not None:
+                    d["k6_ppr_var"].set("Theo chung" if cur_k6 is None else str(int(cur_k6)))
+            except Exception:
+                pass
+            finally:
+                self._suspend_motion_opt_trace = False
+            self._note_src("Không thể đổi vi bước Driver (PPR) khi robot đang chạy hoặc tạm dừng!", "HỆ THỐNG")
+            return cur_scales
+        return self._apply_axis_pprs_internal(ppr_int, k6_ov)
+
+    def set_k6_motor_ppr(self, k6_ppr_val):
+        d = self.__dict__
+        k6_ov = self._parse_hbs57_ppr_int(k6_ppr_val, allow_follow_global=True)
+        if self._is_motion_active():
+            cur_scales = tuple(self._scales(d.get("step_entry") or self.step_entry))
+            cur_k6 = d.get("_active_k6_ppr")
+            k6_var = d.get("k6_ppr_var")
+            if k6_var is not None:
+                try:
+                    self._suspend_motion_opt_trace = True
+                    k6_var.set("Theo chung" if cur_k6 is None else str(int(cur_k6)))
+                except Exception:
+                    pass
+                finally:
+                    self._suspend_motion_opt_trace = False
+            self._note_src("Không thể đổi vi bước Khớp 6 (PPR) khi robot đang chạy hoặc tạm dừng!", "HỆ THỐNG")
+            return cur_scales
+        g_ppr = self._get_motor_ppr()
+        return self._apply_axis_pprs_internal(g_ppr, k6_ov)
+
+    set_k6_ppr = set_k6_motor_ppr
 
     def apply_safe_nema23_45v_limits(self, validate_now=True):
         if self._is_motion_active():
@@ -10834,10 +11144,10 @@ class App(metaclass=_AppMeta):
                 sp_ent = t_entries["Bước d1 mm"]
                 if hasattr(sp_ent, "get") and not sp_ent.get().strip():
                     sp_ent.insert(0, "2")
-            ppr_now = self._get_motor_ppr()
+            max_ppr_now = max(self._get_axis_pprs())
             use_pvt_now = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get())
-            def_v = "9" if (ppr_now > 400 and not use_pvt_now) else "50"
-            def_a = "5" if (ppr_now > 400 and not use_pvt_now) else "10"
+            def_v = "9" if (max_ppr_now > 400 and not use_pvt_now) else "50"
+            def_a = "5" if (max_ppr_now > 400 and not use_pvt_now) else "10"
             for v_ent in (d.get("trajectory_vmax_entries") or ()):
                 if hasattr(v_ent, "get") and not v_ent.get().strip():
                     v_ent.insert(0, def_v)
@@ -11225,7 +11535,7 @@ class App(metaclass=_AppMeta):
                     first_s = pvt_segs[0]
                     if not isinstance(first_s, (dict, np.ndarray)) and getattr(first_s, "_vel_scale", None) is None:
                         vs_kw = 0.16 if Link._detect_pvt_prescaled(pvt_segs) else 1.0
-                max_r_kw = (200000.0, 200000.0, 200000.0, 50000.0, 50000.0, 50000.0) if (self._get_motor_ppr() > 400 or bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) or vs_kw is not None) else 50000.0
+                max_r_kw = (200000.0, 200000.0, 200000.0, 50000.0, 50000.0, 50000.0) if (max(self._get_axis_pprs()) > 400 or bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) or vs_kw is not None) else 50000.0
                 merged_raw = coal_fn(pvt_segs, max_rate=max_r_kw, vel_scale=vs_kw)
                 merged = merged_raw if isinstance(merged_raw, (list, tuple, np.ndarray)) else list(merged_raw)
                 if len(merged) > 0:
@@ -11312,7 +11622,7 @@ class App(metaclass=_AppMeta):
         return d.get("coalesced_pvt_segments") if use_ad and d.get("coalesced_pvt_segments") else src
 
     @staticmethod
-    def _build_motion_mode_info(*, ppr=400, use_pvt=False, use_zvd=False, use_toppra=False, lag_mm=0.0, dt_s=None, pvt_segments=None, shaper_mode=None, corner_blend_mm=0.0):
+    def _build_motion_mode_info(*, ppr=400, axis_pprs=None, k6_ppr=None, use_pvt=False, use_zvd=False, use_toppra=False, lag_mm=0.0, dt_s=None, pvt_segments=None, shaper_mode=None, corner_blend_mm=0.0):
         sm_code = str(shaper_mode).upper() if shaper_mode is not None else ("ZVD" if use_zvd else "OFF")
         if not use_zvd or sm_code in ("OFF", "NONE"):
             shaper_lbl = "None"
@@ -11322,12 +11632,22 @@ class App(metaclass=_AppMeta):
         else:
             shaper_lbl = "ZVD 16.6Hz"
             sm_code = "ZVD"
+        if isinstance(axis_pprs, (tuple, list)) and len(axis_pprs) == 6:
+            ap = tuple(int(round(float(x))) for x in axis_pprs)
+        elif isinstance(ppr, (tuple, list)) and len(ppr) == 6:
+            ap = tuple(int(round(float(x))) for x in ppr)
+        else:
+            g_i = int(round(float(ppr)))
+            k6_i = int(round(float(k6_ppr))) if k6_ppr is not None else g_i
+            ap = (g_i, g_i, g_i, g_i, g_i, k6_i)
         info = {
             "mode": "PVT Q17.46 (0x26)" if use_pvt else "MOVE Legacy",
             "shaper": shaper_lbl,
             "shaper_mode": sm_code,
             "planner": "TOPP-RA" if use_toppra else "S-Curve",
-            "ppr": int(ppr),
+            "ppr": int(ap[0]),
+            "k6_ppr": int(ap[5]),
+            "axis_pprs": ap,
             "slot_us": 2.5 if use_pvt else 10000.0,
             "lag_mm": float(lag_mm),
             "corner_blend_mm": float(corner_blend_mm),
@@ -11348,9 +11668,15 @@ class App(metaclass=_AppMeta):
     def _format_motion_mode_summary(self, mode_info=None):
         mi = mode_info if isinstance(mode_info, dict) else self.__dict__.get("_motion_mode_info")
         if not isinstance(mi, dict):
-            ppr = self._get_motor_ppr()
-            return f"MOVE Legacy · {ppr} PPR · 0 drift"
-        parts = [mi.get("mode", "MOVE Legacy"), f"{int(mi.get('ppr', 400))} PPR"]
+            return f"MOVE Legacy · {self._format_ppr_summary_label()} · 0 drift"
+        g_ppr = int(mi.get("ppr", 400))
+        k6_ppr = int(mi.get("k6_ppr", g_ppr))
+        ap = mi.get("axis_pprs")
+        if isinstance(ap, (tuple, list)) and len(ap) == 6:
+            ppr_lbl = self._format_ppr_summary_label(ap)
+        else:
+            ppr_lbl = f"{g_ppr} PPR" if k6_ppr == g_ppr else f"{g_ppr} PPR (K6: {k6_ppr} PPR)"
+        parts = [mi.get("mode", "MOVE Legacy"), ppr_lbl]
         if str(mi.get("mode", "")).startswith("PVT") and mi.get("pvt_hz"):
             dt_ms = float(mi.get("pvt_dt_ms", 10.0))
             parts.append(f"{int(round(float(mi['pvt_hz'])))} Hz ({dt_ms:g} ms)")
@@ -11365,6 +11691,45 @@ class App(metaclass=_AppMeta):
         if lag > 0.0:
             parts.append(f"Bù trễ bút {lag:g} mm")
         return " · ".join(parts)
+
+    def _resolve_graph_protocol_mode_label(self):
+        d = self.__dict__
+        link = d.get("link")
+        ld = link.__dict__ if (link is not None and hasattr(link, "__dict__")) else {}
+        act_k = ld.get("stream_cmd_kind") if ld.get("stream_segments") is not None else None
+        if act_k is None and (
+            bool(d.get("running", False))
+            or bool(d.get("_trajectory_plot_completed", False))
+            or (d.get("history") is not None and len(d["history"]) > 0)
+        ):
+            act_k = d.get("_active_stream_cmd_kind")
+        if act_k == PVT_Q46:
+            return "PVT Q17.46 Host (0x2A)"
+        if act_k == PVT_BATCH:
+            return "PVT Gom khung (0x29)"
+        if act_k == PVT:
+            return "PVT Q17.46 (0x26)"
+        if act_k == MOVE:
+            return "MOVE (0x04)"
+        use_pvt_now = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) and bool(d.get("supports_pvt", True))
+        if d.get("points") is not None and not d.get("pvt_segments") and d.get("segments"):
+            use_pvt_now = False
+        if not use_pvt_now:
+            return "MOVE (0x04)"
+        if self._should_use_host_q46():
+            return "PVT Q17.46 Host (0x2A)"
+        if bool(d.get("supports_pvt_batch", True) and ld.get("supports_pvt_batch", True)):
+            return "PVT Gom khung (0x29)"
+        return "PVT Q17.46 (0x26)"
+
+    def _format_graph_motion_mode_summary(self, mode_info=None):
+        mi = mode_info if isinstance(mode_info, dict) else self.__dict__.get("_motion_mode_info")
+        proto_lbl = self._resolve_graph_protocol_mode_label()
+        if not isinstance(mi, dict):
+            return f"{proto_lbl} · {self._format_ppr_summary_label()}"
+        mi_eff = dict(mi)
+        mi_eff["mode"] = proto_lbl
+        return self._format_motion_mode_summary(mi_eff)
 
     def _sync_motion_mode_to_views(self, mode_info=None):
         d = self.__dict__
@@ -11452,7 +11817,11 @@ class App(metaclass=_AppMeta):
     def _call_excel_cycle_with_options(self, path, spacing, scales, info, rates, accelerations, raw_data, *, ppr=400, use_pvt=False, use_zvd=False, use_toppra=False, lag_mm=0.0, allow_above_hardware=None, dt_s=None, shaper_mode=None, corner_blend_mm=None, compliance_ff_scale=None):
         import inspect
         excel_fn = _rt_sym("excel_cycle")
-        allow_above = bool(int(ppr) > 400 or use_pvt) if allow_above_hardware is None else bool(allow_above_hardware)
+        axis_pprs = self._infer_axis_pprs_from_scales(scales, fallback_ppr=ppr)
+        max_ppr = max(axis_pprs)
+        is_uniform_ppr = len(set(axis_pprs)) == 1
+        ppr_kw_val = float(axis_pprs[0]) if is_uniform_ppr else tuple(float(x) for x in axis_pprs)
+        allow_above = bool(max_ppr > 400 or use_pvt) if allow_above_hardware is None else bool(allow_above_hardware)
         if shaper_mode is None:
             cur_sm = self._get_shaper_mode()
             eff_shaper = (cur_sm if cur_sm in ("ZVD", "EI") else "ZVD") if bool(use_zvd) else "OFF"
@@ -11504,9 +11873,11 @@ class App(metaclass=_AppMeta):
         elif "tip_lead_mm" in params:
             kw["tip_lead_mm"] = float(lag_mm)
         if has_var_kw or "pulses_per_rev" in params:
-            kw["pulses_per_rev"] = float(ppr)
+            kw["pulses_per_rev"] = ppr_kw_val
         elif "ppr" in params:
-            kw["ppr"] = float(ppr)
+            kw["ppr"] = ppr_kw_val
+        if (not is_uniform_ppr) and (has_var_kw or "motor_ppr" in params):
+            kw["motor_ppr"] = tuple(float(x) for x in axis_pprs)
         pts = excel_fn(path, spacing, **kw)
         if float(lag_mm) > 0.0 and isinstance(raw_data, dict) and raw_data.get("input_P") is not None:
             lag_handled = has_var_kw or any(k in params for k in ("brush_lag_mm", "lag_mm", "tip_lead_mm")) or (isinstance(info, dict) and "brush_lag_mm" in info)
@@ -11644,7 +12015,7 @@ class App(metaclass=_AppMeta):
         if segments:
             start_st = self._calc_start_steps(points)
             peak_rps, peak_acc = self._calc_peak_kinematics(
-                segments, ppr=self._get_motor_ppr(), start_steps=start_st, pvt_segments=self.__dict__.get("pvt_segments"),
+                segments, ppr=self._get_axis_pprs(), start_steps=start_st, pvt_segments=self.__dict__.get("pvt_segments"),
             )
             parts.append(f"V_peak={peak_rps:.2f} v/s, A_peak={peak_acc:.2f} v/s²")
         if min_sin_q5 is not None:
@@ -12880,6 +13251,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 pass
         self._active_stream_cmd_kind = MOVE
         ppr = self._get_motor_ppr()
+        axis_pprs_fb = self._get_axis_pprs()
+        ppr_arg_fb = float(axis_pprs_fb[0]) if len(set(axis_pprs_fb)) == 1 else tuple(float(x) for x in axis_pprs_fb)
         use_zvd = bool(d.get("use_zvd_var") is not None and d["use_zvd_var"].get())
         shaper_fb = self._get_shaper_mode()
         use_toppra = bool(d.get("use_toppra_var") is not None and d["use_toppra_var"].get())
@@ -12892,7 +13265,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         except Exception:
             blend_fb = 0.0
         mode_info = self._build_motion_mode_info(
-            ppr=ppr, use_pvt=False, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+            ppr=ppr, axis_pprs=axis_pprs_fb, use_pvt=False, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
             shaper_mode=shaper_fb, corner_blend_mm=blend_fb,
         )
         self._motion_mode_info = mode_info
@@ -12938,7 +13311,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     pts_fb, segs_now = self._call_with_supported_kwargs(
                         pm_fb_fn, start_q_fb, pts_now[-1][1:7], scales, vmax_man, amax_man,
                         motor_rate_steps=safe_rates, motor_accel_steps=safe_accels,
-                        pulses_per_rev=float(ppr), allow_above_hardware=False,
+                        pulses_per_rev=ppr_arg_fb, motor_ppr=ppr_arg_fb, allow_above_hardware=False,
                     )
                     self.points = pts_fb
                     self.plan = pts_fb
@@ -12955,7 +13328,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     pts_fb = self._call_excel_cycle_with_options(
                         d.get("excel_path") or "chu_x.xlsx", spacing_fb, scales, info_fb,
                         safe_rates, safe_accels, raw_d2_norm,
-                        ppr=ppr, use_pvt=False, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
+                        ppr=axis_pprs_fb, use_pvt=False, use_zvd=use_zvd, use_toppra=use_toppra, lag_mm=lag_mm,
                         allow_above_hardware=False, dt_s=move_dt_s,
                         shaper_mode=shaper_fb, corner_blend_mm=blend_fb,
                     )
@@ -13014,7 +13387,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         ev_put = (d.get("events") or self.events).put
         try:
             info = {}
-            inferred_ppr = 4000 if (scales and float(scales[0]) > 50.0) else 400
+            inferred_axis_pprs = self._infer_axis_pprs_from_scales(scales, fallback_ppr=self._get_axis_pprs())
+            inferred_ppr_sig = int(inferred_axis_pprs[0]) if len(set(inferred_axis_pprs)) == 1 else tuple(int(x) for x in inferred_axis_pprs)
             use_pvt_now = bool(d.get("_use_pvt_bool", False))
             allow_above = bool(use_pvt_now)
             eff_rates = rates if allow_above else tuple(min(float(r), 50000.0) for r in rates)
@@ -13030,7 +13404,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             t0_ik_w = time.perf_counter()
             points = self._call_excel_cycle_with_options(
                 path, spacing, scales, info, eff_rates, eff_accels, d.get('raw_d2'),
-                ppr=inferred_ppr, use_pvt=use_pvt_now, use_zvd=(shaper_w in ("ZVD", "EI")),
+                ppr=inferred_axis_pprs, use_pvt=use_pvt_now, use_zvd=(shaper_w in ("ZVD", "EI")),
                 use_toppra=toppra_w, lag_mm=lag_w, allow_above_hardware=allow_above,
                 dt_s=dt_w, shaper_mode=shaper_w, corner_blend_mm=blend_w,
                 compliance_ff_scale=comp_ff_w,
@@ -13065,7 +13439,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             error = f"Lỗi sinh lịch PVT: {exc_pvt}"
             eff_dt_sig = float(dt_w if dt_w is not None else self._resolve_auto_pvt_dt_s(raw_data=d.get("raw_d2"), spacing_mm=spacing))
             calc_opts_sig_w = (
-                (int(inferred_ppr), bool(use_pvt_now), bool(shaper_w in ("ZVD", "EI")), bool(toppra_w), float(lag_w)),
+                (inferred_ppr_sig, bool(use_pvt_now), bool(shaper_w in ("ZVD", "EI")), bool(toppra_w), float(lag_w)),
                 shaper_w,
                 round(float(blend_w), 6),
                 round(eff_dt_sig, 6),
@@ -13753,6 +14127,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 for i in range(6)
             ]
             ppr_m = self._get_motor_ppr()
+            axis_pprs_m = self._get_axis_pprs()
+            ppr_arg_m = float(axis_pprs_m[0]) if len(set(axis_pprs_m)) == 1 else tuple(float(x) for x in axis_pprs_m)
             use_pvt_m = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) and bool(d.get("supports_pvt", True))
             use_zvd_m = bool(d.get("use_zvd_var") is not None and d["use_zvd_var"].get())
             av_m = d.get("use_adaptive_pvt_var")
@@ -13815,7 +14191,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                 current, target, scales, vmax, amax,
                                 motor_rate_steps=safe_r_mv,
                                 motor_accel_steps=safe_a_mv,
-                                pulses_per_rev=float(ppr_m),
+                                pulses_per_rev=ppr_arg_m,
+                                motor_ppr=ppr_arg_m,
                                 allow_above_hardware=False,
                                 fine_pvt_grid=False,
                             )
@@ -13827,7 +14204,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                 current, target, scales, vmax, amax,
                                 motor_rate_steps=eff_rates_m,
                                 motor_accel_steps=eff_accels_m,
-                                pulses_per_rev=float(ppr_m),
+                                pulses_per_rev=ppr_arg_m,
+                                motor_ppr=ppr_arg_m,
                                 dt_s=0.010,
                                 allow_above_hardware=True,
                                 enable_zvd=use_zvd_m,
@@ -13841,7 +14219,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                     current, target, scales, vmax, amax,
                                     motor_rate_steps=eff_rates_m,
                                     motor_accel_steps=eff_accels_m,
-                                    pulses_per_rev=float(ppr_m),
+                                    pulses_per_rev=ppr_arg_m,
+                                    motor_ppr=ppr_arg_m,
                                     dt_s=0.010,
                                     allow_above_hardware=True,
                                     enable_zvd=False,
@@ -13862,7 +14241,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                     current, target, scales, vmax, amax,
                                     motor_rate_steps=eff_rates_m,
                                     motor_accel_steps=eff_accels_m,
-                                    pulses_per_rev=float(ppr_m),
+                                    pulses_per_rev=ppr_arg_m,
+                                    motor_ppr=ppr_arg_m,
                                     dt_s=0.010,
                                     allow_above_hardware=True,
                                     enable_zvd=use_zvd_m,
@@ -13881,7 +14261,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                 current, target, scales, vmax, amax,
                                 motor_rate_steps=eff_rates_m,
                                 motor_accel_steps=eff_accels_m,
-                                pulses_per_rev=float(ppr_m),
+                                pulses_per_rev=ppr_arg_m,
+                                motor_ppr=ppr_arg_m,
                                 allow_above_hardware=use_pvt_m,
                                 fine_pvt_grid=use_pvt_m,
                             )
@@ -13894,7 +14275,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                     current, target, scales, vmax, amax,
                                     motor_rate_steps=safe_r,
                                     motor_accel_steps=safe_a,
-                                    pulses_per_rev=float(ppr_m),
+                                    pulses_per_rev=ppr_arg_m,
+                                    motor_ppr=ppr_arg_m,
                                     allow_above_hardware=False,
                                     fine_pvt_grid=False,
                                 )
@@ -14607,8 +14989,13 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
 
     @staticmethod
     def _calc_peak_kinematics(segments, ppr=400, start_steps=None, pvt_segments=None):
-        eff_ppr = float(ppr) if (ppr is not None and float(ppr) > 0.0) else 400.0
-        inv_ppr = 1.0 / eff_ppr
+        if isinstance(ppr, (tuple, list)) and len(ppr) == 6:
+            ppr_vec = tuple((float(x) if (x is not None and float(x) > 0.0) else 400.0) for x in ppr)
+        else:
+            p0 = float(ppr) if (ppr is not None and float(ppr) > 0.0) else 400.0
+            ppr_vec = (p0, p0, p0, p0, p0, p0)
+        inv_ppr_vec = tuple(1.0 / x for x in ppr_vec)
+        inv_ppr_arr = np.asarray(inv_ppr_vec, dtype=np.float64).reshape(1, 6)
         src_pvt = pvt_segments
         if not src_pvt and segments and len(segments) > 0 and isinstance(segments[0], (tuple, list)) and len(segments[0]) == 4:
             src_pvt = segments
@@ -14622,13 +15009,15 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                         continue
                     inv_dt = 1.0 / dt_s
                     vs_seg = float(getattr(seg, "_vel_scale", 1.0) or 1.0)
-                    inv_vs_ppr = inv_ppr / (vs_seg if vs_seg > 0.0 else 1.0)
+                    inv_vs = 1.0 / (vs_seg if vs_seg > 0.0 else 1.0)
                     dp, v0, v1 = seg[1], seg[2], seg[3]
                     for j in range(6):
-                        r_dp = abs(float(dp[j])) * inv_dt * inv_ppr
-                        r_v0 = abs(float(v0[j])) * inv_vs_ppr
-                        r_v1 = abs(float(v1[j])) * inv_vs_ppr
-                        a_seg = abs(float(v1[j]) - float(v0[j])) * inv_dt * inv_vs_ppr
+                        ip_j = inv_ppr_vec[j]
+                        ivp_j = ip_j * inv_vs
+                        r_dp = abs(float(dp[j])) * inv_dt * ip_j
+                        r_v0 = abs(float(v0[j])) * ivp_j
+                        r_v1 = abs(float(v1[j])) * ivp_j
+                        a_seg = abs(float(v1[j]) - float(v0[j])) * inv_dt * ivp_j
                         if r_dp > peak_rps:
                             peak_rps = r_dp
                         if r_v0 > peak_rps:
@@ -14655,8 +15044,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             if len(tgts) > 1:
                 diffs0 = np.abs(tgts[0] - s0_arr)
                 diffs_rest = np.abs(np.diff(tgts, axis=0))
-                rates0 = diffs0 * (inv_dt[0, 0] * inv_ppr)
-                rates_rest = diffs_rest * (inv_dt[1:] * inv_ppr)
+                rates0 = diffs0 * inv_dt[0, 0] * inv_ppr_arr[0]
+                rates_rest = diffs_rest * inv_dt[1:] * inv_ppr_arr
                 peak_rps = float(max(np.max(rates0), np.max(rates_rest)))
                 accel0 = rates0 * inv_dt[0, 0]
                 accel1 = np.abs(rates_rest[0] - rates0) * inv_dt[1, 0]
@@ -14666,7 +15055,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 else:
                     peak_accel_rps2 = float(max(np.max(accel0), np.max(accel1)))
             else:
-                rates0 = np.abs(tgts[0] - s0_arr) * (inv_dt[0, 0] * inv_ppr)
+                rates0 = np.abs(tgts[0] - s0_arr) * inv_dt[0, 0] * inv_ppr_arr[0]
                 peak_rps = float(np.max(rates0))
                 peak_accel_rps2 = float(np.max(rates0 * inv_dt[0, 0]))
             return peak_rps, peak_accel_rps2
@@ -14675,18 +15064,18 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             peak_accel_rps2 = 0.0
             _abs = abs
             _max = max
+            ip0, ip1, ip2, ip3, ip4, ip5 = inv_ppr_vec
             p0, p1, p2, p3, p4, p5 = (int(s0_arr[0]), int(s0_arr[1]), int(s0_arr[2]), int(s0_arr[3]), int(s0_arr[4]), int(s0_arr[5]))
             pr0, pr1, pr2, pr3, pr4, pr5 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
             for interval_us, tgt in segments:
                 inv_dt = 1_000_000.0 / interval_us
-                scale_r = inv_dt * inv_ppr
                 t0, t1, t2, t3, t4, t5 = tgt[0], tgt[1], tgt[2], tgt[3], tgt[4], tgt[5]
-                r0 = _abs(t0 - p0) * scale_r
-                r1 = _abs(t1 - p1) * scale_r
-                r2 = _abs(t2 - p2) * scale_r
-                r3 = _abs(t3 - p3) * scale_r
-                r4 = _abs(t4 - p4) * scale_r
-                r5 = _abs(t5 - p5) * scale_r
+                r0 = _abs(t0 - p0) * inv_dt * ip0
+                r1 = _abs(t1 - p1) * inv_dt * ip1
+                r2 = _abs(t2 - p2) * inv_dt * ip2
+                r3 = _abs(t3 - p3) * inv_dt * ip3
+                r4 = _abs(t4 - p4) * inv_dt * ip4
+                r5 = _abs(t5 - p5) * inv_dt * ip5
                 a0 = _abs(r0 - pr0) * inv_dt
                 a1 = _abs(r1 - pr1) * inv_dt
                 a2 = _abs(r2 - pr2) * inv_dt
@@ -14789,6 +15178,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             self.points, self.segments = points,segments
                             self._prepack_move_payloads(segments)
                             ppr_now = self._get_motor_ppr()
+                            axis_pprs_now = self._get_axis_pprs()
                             use_pvt_m = bool(d.get("use_pvt_var") is not None and d["use_pvt_var"].get()) and bool(d.get("supports_pvt", True))
                             use_zvd_now = bool(d.get("use_zvd_var") is not None and d["use_zvd_var"].get())
                             pvt_segs_m = extra_manual[0] if len(extra_manual) > 0 else None
@@ -14823,7 +15213,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                 self._prepacked_pvt_view = None
                             eff_zvd_m = bool(pvt_segs_m and use_zvd_now and shaper_m_ev in ("ZVD", "EI"))
                             self._motion_mode_info = self._build_motion_mode_info(
-                                ppr=ppr_now, use_pvt=bool(pvt_segs_m),
+                                ppr=ppr_now, axis_pprs=axis_pprs_now, use_pvt=bool(pvt_segs_m),
                                 use_zvd=eff_zvd_m,
                                 use_toppra=bool(d.get("use_toppra_var") is not None and d["use_toppra_var"].get()),
                                 lag_mm=0.0,
@@ -14898,7 +15288,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                     dur_str = f" [d1 nối: {durations[0]:.2f}s | d2 nội suy: {durations[1]:.2f}s | về gốc: {durations[2]:.2f}s]" if durations and len(durations)==3 else ""
                                     timing=f'T MOVE {total_t:.5f} s'
                                     peak_rps, peak_accel_rps2 = self._calc_peak_kinematics(
-                                        segments, ppr=self._get_motor_ppr(), start_steps=self._calc_start_steps(points), pvt_segments=d.get("pvt_segments"),
+                                        segments, ppr=self._get_axis_pprs(), start_steps=self._calc_start_steps(points), pvt_segments=d.get("pvt_segments"),
                                     )
                                     n_segs = len(segments)
                                     self._note(f"Kiểm tra quỹ đạo THÀNH CÔNG: Quỹ đạo HỢP LỆ! Tổng thời gian {timing}{dur_str}")
@@ -15011,10 +15401,11 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                 if calc_sig_tr is not None:
                                     self._last_calc_motion_opts_sig = calc_sig_tr
                                 ppr_tr, _, use_zvd_tr, use_toppra_tr, lag_tr = self._get_motion_options()
+                                axis_pprs_tr = self._get_axis_pprs()
                                 shaper_tr = str(info_tr.get("shaper_mode") or self._get_shaper_mode())
                                 blend_tr = float(info_tr.get("corner_blend_mm", self._get_corner_blend_mm()) or 0.0)
                                 self._motion_mode_info = self._build_motion_mode_info(
-                                    ppr=ppr_tr, use_pvt=bool(use_pvt_tr and pvt_segs_tr),
+                                    ppr=ppr_tr, axis_pprs=axis_pprs_tr, use_pvt=bool(use_pvt_tr and pvt_segs_tr),
                                     use_zvd=use_zvd_tr, use_toppra=use_toppra_tr, lag_mm=lag_tr,
                                     pvt_segments=(pvt_segs_tr if (use_pvt_tr and pvt_segs_tr) else None),
                                     shaper_mode=shaper_tr, corner_blend_mm=blend_tr,
@@ -15042,7 +15433,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                 dur_str = f" [d1 nối: {durations[0]:.2f}s | d2 nội suy: {durations[1]:.2f}s | về gốc: {durations[2]:.2f}s]" if durations and len(durations)==3 else ""
                                 timing=f'T {mode_lbl_tr} {total_t:.5f} s'
                                 peak_rps, _ = self._calc_peak_kinematics(
-                                    segments or (), ppr=ppr_tr, start_steps=self._calc_start_steps(points), pvt_segments=d.get("pvt_segments"),
+                                    segments or (), ppr=axis_pprs_tr, start_steps=self._calc_start_steps(points), pvt_segments=d.get("pvt_segments"),
                                 )
                                 diag_txt = self._format_trajectory_quality_diagnostics(points, segments, info=info_tr, durations=durations)
                                 is_ik_hit_tr = bool(isinstance(info_tr, dict) and info_tr.get("ik_cache_hit"))
@@ -16574,7 +16965,13 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                         end_q_chk = pts_goal_chk[-1][1:7]
                         hw_settled_at_goal = all(abs(float(target[k_g]) - float(end_q_chk[k_g])) <= 0.05 for k_g in range(6))
                 if t_end_plan is not None and t_end_plan > 0.0 and (eff_done_el >= t_end_plan - 1e-6 or hw_settled_at_goal) and not pausing_now:
-                    if not fw_moving and q_est == 0:
+                    lnk_done_chk = d.get("link")
+                    host_stream_drained = (
+                        (lnk_done_chk is None)
+                        or (lnk_done_chk.__dict__.get("stream_segments") is None)
+                        or bool(lnk_done_chk.__dict__.get("stream_done", False))
+                    )
+                    if host_stream_drained and not fw_moving and q_est == 0:
                         if hw_settled_at_goal:
                             pts_end_snap = d.get("points")
                             if pts_end_snap is not None and len(pts_end_snap) > 0:
@@ -17550,69 +17947,107 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         self._v36_wireframe_arr = wire
         return wire
 
-    def _decimate_telemetry_envelope_batch(self, times, values, target_points=2000):
+    def _decimate_telemetry_envelope_batch(self, times, values, target_points=2000, raw_tail_points=0):
         max_pts = max(8, int(target_points))
         if times is None or values is None or len(times) <= max_pts:
             return (times, values)
-        dec_fn = _rt_sym('_decimate_minmax_envelope_batch')
-        if dec_fn is not None:
-            try:
-                t_out, v_out = dec_fn(times, values, target_points=max_pts)
-                if len(t_out) <= max_pts:
-                    return (t_out, v_out)
-                times, values = t_out, v_out
-            except Exception:
-                pass
-        t_np = np.asarray(times, dtype=np.float64)
-        v_np = np.asarray(values, dtype=np.float64)
+        t_np = times if (isinstance(times, np.ndarray) and times.dtype == np.float64 and times.ndim == 1) else np.asarray(times, dtype=np.float64).ravel()
+        v_np = values if (isinstance(values, np.ndarray) and values.dtype == np.float64) else np.asarray(values, dtype=np.float64)
         n = len(t_np)
-        if n <= max_pts:
+        if n <= max_pts or n <= 4:
             return (t_np, v_np)
-        if v_np.ndim == 1:
-            return self._decimate_min_max(t_np, v_np, max_pts=max_pts)
-        n_cols = v_np.shape[1] if v_np.ndim >= 2 else 1
-        n_bins = max(2, max_pts // max(2, min(4, 2 * n_cols)))
-        edges = np.linspace(0, n, n_bins + 1, dtype=np.int64)
-        picked = {0, n - 1}
-        for b in range(n_bins):
-            s_i = int(edges[b])
-            e_i = int(edges[b + 1])
-            if e_i <= s_i:
-                continue
-            picked.add(s_i)
-            picked.add(e_i - 1)
-            seg = v_np[s_i:e_i]
-            for c in range(n_cols):
-                col = seg[:, c]
-                fin = np.isfinite(col)
-                if np.any(fin):
-                    valid_idx = np.flatnonzero(fin)
-                    sub = col[valid_idx]
-                    picked.add(s_i + int(valid_idx[int(np.argmin(sub))]))
-                    picked.add(s_i + int(valid_idx[int(np.argmax(sub))]))
-                else:
-                    picked.add(s_i)
-        idx_arr = np.array(sorted(picked), dtype=np.int64)
-        min_floor = min(n, int(math.ceil(0.70 * max_pts)))
+        is_1d = (v_np.ndim == 1)
+        y_2d = v_np[:, None] if is_1d else v_np
+        cols = y_2d.shape[1]
+        tail_n = min(max(0, int(raw_tail_points)), max_pts // 2, max(0, n - 4))
+        n_head = n - tail_n
+        head_budget = max(4, max_pts - tail_n)
+        if n_head <= head_budget:
+            return (t_np, v_np)
+        y_head = y_2d[:n_head]
+        s_chk = float(np.sum(y_head))
+        all_fin = bool(np.isfinite(s_chk) or np.all(np.isfinite(y_head)))
+        fin_mask = None if all_fin else np.isfinite(y_head)
+        y_min_w = y_head if all_fin else np.where(fin_mask, y_head, np.inf)
+        y_max_w = y_head if all_fin else np.where(fin_mask, y_head, -np.inf)
+        nf_parts = []
+        if not all_fin:
+            nf_idx = np.flatnonzero(~np.all(fin_mask, axis=1))
+            if len(nf_idx) > 0:
+                nf_parts.append(nf_idx)
+                prev_nf = nf_idx[nf_idx > 0] - 1
+                next_nf = nf_idx[nf_idx < (n_head - 1)] + 1
+                if len(prev_nf) > 0:
+                    nf_parts.append(prev_nf)
+                if len(next_nf) > 0:
+                    nf_parts.append(next_nf)
+        nf_uniq = np.unique(np.concatenate(nf_parts)) if nf_parts else np.empty(0, dtype=np.intp)
+        eff_budget = max(2, head_budget - 2 - len(nf_uniq))
+        n_bins = max(2, min(n_head // 2, eff_budget // 2 if cols == 1 else max(eff_budget // max(2, 2 * cols), eff_budget // 3)))
+        # Ceiling bin_sz + unclamped nb = n_head // bin_sz guarantees remainder (n_head - usable) < bin_sz (never drops a multi-second tail!)
+        bin_sz = max(1, (n_head + n_bins - 1) // n_bins)
+        nb = max(1, n_head // bin_sz)
+        usable = nb * bin_sz
+        base_off = (np.arange(nb, dtype=np.intp) * bin_sz)[:, None]
+        idx_min = (base_off + np.argmin(y_min_w[:usable].reshape(nb, bin_sz, cols), axis=1)).ravel()
+        idx_max = (base_off + np.argmax(y_max_w[:usable].reshape(nb, bin_sz, cols), axis=1)).ravel()
+        parts = [np.array([0, n_head - 1], dtype=np.intp), idx_min, idx_max]
+        if usable < n_head:
+            parts.append(np.arange(usable, n_head, dtype=np.intp))
+        if len(nf_uniq) > 0:
+            parts.append(nf_uniq)
+        idx_arr = np.unique(np.concatenate(parts))
+        min_floor = min(n_head, int(math.ceil(0.75 * head_budget)))
         if len(idx_arr) < min_floor:
-            grid_idx = np.linspace(0, n - 1, max_pts, dtype=np.int64)
+            grid_idx = np.linspace(0, n_head - 1, head_budget, dtype=np.intp)
             idx_arr = np.unique(np.concatenate((idx_arr, grid_idx)))
-        if len(idx_arr) > max_pts:
-            # Bảo toàn các điểm cực trị biên độ lớn nhất trên toàn bộ cột khi kẹp <= max_pts
-            scores = np.zeros(len(idx_arr), dtype=np.float64)
-            v_sub = v_np[idx_arr]
-            for c in range(n_cols):
-                col = v_sub[:, c]
-                fin = np.isfinite(col)
-                if np.any(fin):
-                    med = float(np.median(col[fin]))
-                    dev = np.where(fin, np.abs(col - med), 0.0)
-                    scores = np.maximum(scores, dev)
-            scores[0] = np.inf
-            scores[-1] = np.inf
-            keep_pos = np.sort(np.argpartition(scores, -max_pts)[-max_pts:])
-            idx_arr = idx_arr[keep_pos]
-        return (t_np[idx_arr], v_np[idx_arr])
+        if len(idx_arr) > head_budget:
+            g_ext = np.unique(np.concatenate((
+                np.array([0, n_head - 1], dtype=np.intp),
+                np.argmin(y_min_w, axis=0).ravel(),
+                np.argmax(y_max_w, axis=0).ravel(),
+            )))
+            if len(nf_uniq) > 0:
+                rem_nf = max(0, head_budget - len(g_ext))
+                mand = np.unique(np.concatenate((g_ext, nf_uniq[:rem_nf])))
+            else:
+                mand = g_ext
+            if len(mand) >= head_budget:
+                idx_arr = mand[:head_budget]
+            else:
+                rem_cand = idx_arr[~np.isin(idx_arr, mand)]
+                need = head_budget - len(mand)
+                if len(rem_cand) > need:
+                    # Stratified time-bin selection preserves uniform temporal density across 0..T (never starves S-curve d3!)
+                    prev_c = np.maximum(0, rem_cand - 1)
+                    if all_fin:
+                        local_jump = np.max(np.abs(y_head[rem_cand] - y_head[prev_c]), axis=1)
+                    else:
+                        diff_c = np.abs(y_head[rem_cand] - y_head[prev_c])
+                        local_jump = np.where(np.any(np.isfinite(diff_c), axis=1), np.nanmax(np.where(np.isfinite(diff_c), diff_c, -1.0), axis=1), -1.0)
+                    strata_edges = np.linspace(0, len(rem_cand), need + 1, dtype=np.intp)
+                    s_starts = strata_edges[:-1]
+                    s_Lens = strata_edges[1:] - s_starts
+                    if np.all(s_Lens <= 1):
+                        picked_s = rem_cand[np.minimum(s_starts, len(rem_cand) - 1)]
+                    elif int(np.min(s_Lens)) == int(np.max(s_Lens)):
+                        w_s = int(s_Lens[0])
+                        picked_s = rem_cand[s_starts + np.argmax(local_jump[: need * w_s].reshape(need, w_s), axis=1)]
+                    else:
+                        # Vectorized padded argmax across uneven strata (0 Python loop)
+                        w_max = int(np.max(s_Lens))
+                        offs_2d = np.arange(w_max, dtype=np.intp)[None, :]
+                        valid_2d = offs_2d < s_Lens[:, None]
+                        idx_2d = np.minimum(s_starts[:, None] + offs_2d, len(local_jump) - 1)
+                        vals_2d = np.where(valid_2d, local_jump[idx_2d], -np.inf)
+                        picked_s = rem_cand[np.minimum(s_starts + np.argmax(vals_2d, axis=1), len(rem_cand) - 1)]
+                    idx_arr = np.unique(np.concatenate((mand, picked_s)))
+                else:
+                    idx_arr = np.unique(np.concatenate((mand, rem_cand)))
+        if tail_n > 0:
+            idx_arr = np.concatenate((idx_arr, np.arange(n_head, n, dtype=np.intp)))
+        out_v = y_2d[idx_arr, 0] if is_1d else y_2d[idx_arr]
+        return (t_np[idx_arr], out_v)
 
     @staticmethod
     def _slice_view_window(times_in, values_in, view_lim):
@@ -17637,7 +18072,440 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         i1 = min(len(t_v), int(fin_idx[f1]) + 1)
         return (t_v[i0:i1], y_v[i0:i1])
 
-    def _compute_mode_series(self, t_arr, q_arr, mode, model_verified=True, max_gap_s=0.015):
+    _MODE_DERIV_ORDER = {
+        "Góc": 0,
+        "Vận tốc": 1,
+        "Vận tốc góc": 1,
+        "Gia tốc": 2,
+        "Gia tốc góc": 2,
+        "XYZ": 0,
+        "Vận tốc XYZ": 1,
+        "Gia tốc XYZ": 2,
+        "RPY": 0,
+        "Vận tốc RPY": 1,
+        "Gia tốc RPY": 2,
+    }
+    _DEFAULT_GEAR_RATIOS = (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)
+
+    def _get_step_quanta_deg(self):
+        d = self.__dict__
+        entries = d.get("step_entry")
+        if entries:
+            try:
+                inv_vals = self._inv_scales(entries)
+                if len(inv_vals) >= 6:
+                    return tuple(round(max(1e-9, abs(float(x))), 9) for x in inv_vals[:6])
+            except Exception:
+                pass
+        return tuple(round(360.0 / (400.0 * r), 9) for r in self._DEFAULT_GEAR_RATIOS)
+
+    def _get_encoder_quanta_deg(self):
+        d = self.__dict__
+        entries = d.get("encoder_entry")
+        if entries:
+            try:
+                inv_vals = self._inv_scales(entries, signed=True)
+                if len(inv_vals) >= 6:
+                    return tuple(round(max(1e-9, abs(float(x))), 9) for x in inv_vals[:6])
+            except Exception:
+                pass
+        return tuple(round(360.0 / (4000.0 * r), 9) for r in self._DEFAULT_GEAR_RATIOS)
+
+    @classmethod
+    def _eval_pchip_1d(cls, tk_arr, yk_arr, t_eval):
+        n_k = len(tk_arr)
+        if n_k == 0:
+            return np.zeros_like(t_eval, dtype=np.float64)
+        if n_k == 1:
+            return np.full_like(t_eval, float(yk_arr[0]), dtype=np.float64)
+        q6 = np.zeros((n_k, 6), dtype=np.float64)
+        q6[:, 0] = yk_arr
+        m_tup = App._compute_pchip_tangents(tk_arr, q6)
+        mk = np.fromiter((row[0] for row in m_tup), dtype=np.float64, count=n_k)
+        idx = np.clip(np.searchsorted(tk_arr, t_eval, side="right") - 1, 0, n_k - 2)
+        t0 = tk_arr[idx]
+        t1 = tk_arr[idx + 1]
+        h = np.maximum(1e-12, t1 - t0)
+        s = np.clip((t_eval - t0) / h, 0.0, 1.0)
+        s2 = s * s
+        s3 = s2 * s
+        h00 = 2.0 * s3 - 3.0 * s2 + 1.0
+        h10 = s3 - 2.0 * s2 + s
+        h01 = -2.0 * s3 + 3.0 * s2
+        h11 = s3 - s2
+        return h00 * yk_arr[idx] + h10 * h * mk[idx] + h01 * yk_arr[idx + 1] + h11 * h * mk[idx + 1]
+
+    @classmethod
+    def _destaircase_plateau_midpoints_1d(cls, t, y, q_step):
+        n = len(t)
+        if n < 4 or float(np.ptp(y)) <= max(1e-11, 0.25 * q_step):
+            return y.copy()
+        chg = np.flatnonzero(np.abs(np.diff(y)) > 0.25 * q_step) + 1
+        if len(chg) == 0:
+            return y.copy()
+        n_p = len(chg) + 1
+        starts = np.empty(n_p, dtype=np.intp)
+        starts[0] = 0
+        starts[1:] = chg
+        ends = np.empty(n_p, dtype=np.intp)
+        ends[:-1] = chg - 1
+        ends[-1] = n - 1
+        lens = ends - starts + 1
+        dt_pos = np.diff(t)
+        dt_pos = dt_pos[dt_pos > 1e-9]
+        med_dt = float(np.median(dt_pos)) if len(dt_pos) > 0 else 0.02
+        hold_n = max(5, int(round(0.12 / max(1e-4, med_dt))))
+        tk_list = []
+        yk_list = []
+        tk_add = tk_list.append
+        yk_add = yk_list.append
+        for p in range(n_p):
+            s_i = int(starts[p])
+            e_i = int(ends[p])
+            L = int(lens[p])
+            val = float(y[s_i])
+            if p == 0:
+                tk_add(float(t[0]))
+                yk_add(val)
+                if L >= 2:
+                    tk_add(float(t[e_i] if L >= hold_n else 0.5 * (t[s_i] + t[e_i])))
+                    yk_add(val)
+            elif p == n_p - 1:
+                if L >= 2:
+                    tk_add(float(t[s_i] if L >= hold_n else 0.5 * (t[s_i] + t[e_i])))
+                    yk_add(val)
+                tk_add(float(t[-1]))
+                yk_add(val)
+            else:
+                if L == 1:
+                    tk_add(float(t[s_i]))
+                    yk_add(val)
+                elif L >= hold_n:
+                    tk_add(float(t[s_i]))
+                    yk_add(val)
+                    tk_add(float(t[e_i]))
+                    yk_add(val)
+                else:
+                    tk_add(0.5 * float(t[s_i] + t[e_i]))
+                    yk_add(val)
+        tk_arr = np.asarray(tk_list, dtype=np.float64)
+        yk_arr = np.asarray(yk_list, dtype=np.float64)
+        keep = np.ones(len(tk_arr), dtype=bool)
+        keep[1:] = np.diff(tk_arr) > 1e-9
+        tk_arr = tk_arr[keep]
+        yk_arr = yk_arr[keep]
+        if len(tk_arr) < 2:
+            return y.copy()
+        return cls._eval_pchip_1d(tk_arr, yk_arr, t)
+
+    @classmethod
+    def _reconstruct_coarse_step_midpoints_1d(cls, t, y, q_step):
+        n = len(t)
+        if n < 4 or float(np.ptp(y)) <= max(1e-11, 0.25 * q_step):
+            return y.copy()
+        dy_all = np.diff(y)
+        nz = np.flatnonzero(np.abs(dy_all) > 0.30 * q_step)
+        if len(nz) == 0:
+            return y.copy()
+        tm = 0.5 * (t[nz] + t[nz + 1])
+        ym = 0.5 * (y[nz] + y[nz + 1])
+        s_dir = np.sign(dy_all[nz])
+        hold_thr = max(0.35, min(1.20, 1.35 * q_step))
+        edge_hold = max(0.25, min(0.80, 0.90 * q_step))
+        tk_list = [float(t[0])]
+        yk_list = [float(y[0])]
+        tk_add = tk_list.append
+        yk_add = yk_list.append
+        if float(tm[0] - t[0]) > edge_hold:
+            tk_add(float(max(t[0] + 1e-4, tm[0] - 0.5 * edge_hold)))
+            yk_add(float(y[0]))
+        for m in range(len(nz)):
+            if m > 0:
+                gap = float(tm[m] - tm[m - 1])
+                y_plat = float(y[nz[m]])
+                if gap > hold_thr:
+                    pad = min(0.25 * gap, 0.35 * hold_thr)
+                    tk_add(float(tm[m - 1] + pad))
+                    yk_add(y_plat)
+                    tk_add(float(tm[m] - pad))
+                    yk_add(y_plat)
+                elif s_dir[m] * s_dir[m - 1] < 0.0 and gap > 0.04:
+                    tk_add(0.5 * float(tm[m - 1] + tm[m]))
+                    yk_add(y_plat)
+            tk_add(float(tm[m]))
+            yk_add(float(ym[m]))
+        if float(t[-1] - tm[-1]) > edge_hold:
+            tk_add(float(min(t[-1] - 1e-4, tm[-1] + 0.5 * edge_hold)))
+            yk_add(float(y[-1]))
+        tk_add(float(t[-1]))
+        yk_add(float(y[-1]))
+        tk_arr = np.asarray(tk_list, dtype=np.float64)
+        yk_arr = np.asarray(yk_list, dtype=np.float64)
+        keep = np.ones(len(tk_arr), dtype=bool)
+        keep[1:] = np.diff(tk_arr) > 1e-9
+        tk_arr = tk_arr[keep]
+        yk_arr = yk_arr[keep]
+        if len(tk_arr) < 2:
+            return y.copy()
+        return cls._eval_pchip_1d(tk_arr, yk_arr, t)
+
+    @staticmethod
+    def _sg2_nonuniform_deriv_batch(t, y_2d, order=1, hw=2, sigma_mult=0.0, med_dt=0.02):
+        n, cols = y_2d.shape
+        if n < 3:
+            return np.full((n, cols), np.nan, dtype=np.float64)
+        out = np.zeros((n, cols), dtype=np.float64)
+        active = np.ptp(y_2d, axis=0) > 1e-11
+        if not np.any(active):
+            return out
+        W = min(n, 2 * max(1, int(hw)) + 1)
+        if W < 3:
+            return np.full((n, cols), np.nan, dtype=np.float64)
+        hw_eff = (W - 1) // 2
+        W = 2 * hw_eff + 1
+        y_act = np.ascontiguousarray(y_2d[:, active], dtype=np.float64)
+        n_act = y_act.shape[1]
+        res_act = np.zeros_like(y_act)
+        inv_sig2 = (1.0 / max(1e-10, (float(sigma_mult) * max(1e-4, float(med_dt))) ** 2)) if float(sigma_mult) > 0.0 else 0.0
+        if W >= 3 and n >= W:
+            M = n - 2 * hw_eff
+            if M > 0:
+                tc = t[hw_eff : n - hw_eff]
+                s0 = np.zeros(M, dtype=np.float64)
+                s1 = np.zeros(M, dtype=np.float64)
+                s2 = np.zeros(M, dtype=np.float64)
+                s3 = np.zeros(M, dtype=np.float64)
+                s4 = np.zeros(M, dtype=np.float64)
+                r0 = np.zeros((M, n_act), dtype=np.float64)
+                r1 = np.zeros((M, n_act), dtype=np.float64)
+                r2 = np.zeros((M, n_act), dtype=np.float64)
+                ones_m = np.ones(M, dtype=np.float64) if inv_sig2 <= 0.0 else None
+                for k in range(W):
+                    dt_k = t[k : k + M] - tc
+                    dt2_k = dt_k * dt_k
+                    wk = np.exp(-0.5 * dt2_k * inv_sig2) if inv_sig2 > 0.0 else ones_m
+                    w_dt1 = wk * dt_k
+                    w_dt2 = wk * dt2_k
+                    s0 += wk
+                    s1 += w_dt1
+                    s2 += w_dt2
+                    s3 += w_dt2 * dt_k
+                    s4 += w_dt2 * dt2_k
+                    yk = y_act[k : k + M]
+                    r0 += wk[:, None] * yk
+                    r1 += w_dt1[:, None] * yk
+                    r2 += w_dt2[:, None] * yk
+                c00 = s2 * s4 - s3 * s3
+                c01 = -(s1 * s4 - s2 * s3)
+                c02 = s1 * s3 - s2 * s2
+                c11 = s0 * s4 - s2 * s2
+                c12 = -(s0 * s3 - s1 * s2)
+                c22 = s0 * s2 - s1 * s1
+                det = s0 * c00 + s1 * c01 + s2 * c02
+                safe = np.abs(det) > 1e-24
+                inv_det = np.where(safe, 1.0 / np.where(safe, det, 1.0), 0.0)
+                if order == 1:
+                    res_act[hw_eff : n - hw_eff] = (c01[:, None] * r0 + c11[:, None] * r1 + c12[:, None] * r2) * inv_det[:, None]
+                else:
+                    res_act[hw_eff : n - hw_eff] = 2.0 * (c02[:, None] * r0 + c12[:, None] * r1 + c22[:, None] * r2) * inv_det[:, None]
+            b_indices = tuple(range(hw_eff)) + tuple(range(max(hw_eff, n - hw_eff), n))
+            ones_w = np.ones(W, dtype=np.float64)
+            for idx in b_indices:
+                i0 = 0 if idx < hw_eff else (n - W)
+                dtb = t[i0 : i0 + W] - t[idx]
+                if inv_sig2 > 0.0:
+                    sw = np.sqrt(np.exp(-0.5 * (dtb * dtb) * inv_sig2))[:, None]
+                    A = np.column_stack((ones_w, dtb, dtb * dtb)) * sw
+                    coef, _, _, _ = np.linalg.lstsq(A, y_act[i0 : i0 + W] * sw, rcond=None)
+                else:
+                    A = np.column_stack((ones_w, dtb, dtb * dtb))
+                    coef, _, _, _ = np.linalg.lstsq(A, y_act[i0 : i0 + W], rcond=None)
+                res_act[idx] = coef[1] if order == 1 else (2.0 * coef[2])
+        out[:, active] = res_act
+        return out
+
+    @staticmethod
+    def _zero_phase_binom_post_2d(arr_2d, passes=3):
+        out = arr_2d.copy()
+        if len(out) < 3 or passes <= 0:
+            return out
+        for _ in range(int(passes)):
+            nxt = out.copy()
+            nxt[1:-1] = 0.25 * out[:-2] + 0.50 * out[1:-1] + 0.25 * out[2:]
+            nxt[0] = 0.75 * out[0] + 0.25 * out[1]
+            nxt[-1] = 0.75 * out[-1] + 0.25 * out[-2]
+            out = nxt
+        return out
+
+    def _compute_telemetry_mode_series_adaptive(self, t_arr, q_arr, mode, *, order, model_verified=True, max_gap_s=0.015, axis_quanta=None):
+        is_rpy = mode in ("RPY", "Vận tốc RPY", "Gia tốc RPY")
+        is_xyz = mode in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ")
+        if q_arr is None:
+            return None if is_rpy else np.empty((0, 3 if is_xyz else 6), dtype=np.float64)
+        q_np = np.asarray(q_arr, dtype=np.float64)
+        if q_np.ndim == 1:
+            if len(q_np) < 6:
+                return None if is_rpy else _rt_sym("quantities")(t_arr, q_arr, mode, model_verified=model_verified, max_gap_s=max_gap_s)
+            q_np = q_np[:6].reshape((1, 6))
+        elif q_np.ndim == 2 and q_np.shape[1] >= 6:
+            q_np = q_np[:, :6]
+        else:
+            return None if (is_rpy and not model_verified) else _rt_sym("quantities")(t_arr, q_arr, mode, model_verified=model_verified, max_gap_s=max_gap_s)
+        n = len(q_np)
+        out_cols = 3 if (is_rpy or is_xyz) else 6
+        if is_rpy and (not model_verified or n == 0):
+            return None
+        if (is_xyz and not model_verified) or t_arr is None or n < 3:
+            return np.full((n, out_cols), np.nan, dtype=np.float64)
+        t = np.asarray(t_arr, dtype=np.float64).reshape(-1)
+        if len(t) != n:
+            return np.full((n, out_cols), np.nan, dtype=np.float64)
+        fin_t = np.isfinite(t)
+        if np.count_nonzero(fin_t) < 3:
+            return np.full((n, out_cols), np.nan, dtype=np.float64)
+        t_fin_only = t[fin_t]
+        if np.any(np.diff(t_fin_only) < -1e-12):
+            return np.full((n, out_cols), np.nan, dtype=np.float64)
+        valid = fin_t & np.all(np.isfinite(q_np), axis=1)
+        if np.count_nonzero(valid) < 3:
+            return np.full((n, out_cols), np.nan, dtype=np.float64)
+        dt_fin = np.diff(t_fin_only)
+        pos_dt = dt_fin[dt_fin > 1e-9]
+        med_dt = float(np.median(pos_dt)) if len(pos_dt) > 0 else 0.02
+        eff_gap = max(float(max_gap_s), 2.5 * med_dt) if (max_gap_s is not None and float(max_gap_s) > 0.0) else max(0.045, 2.5 * med_dt)
+        quanta_tup = axis_quanta if (axis_quanta is not None and len(axis_quanta) >= 6) else self._get_step_quanta_deg()
+        quanta = np.asarray(quanta_tup[:6], dtype=np.float64)
+        fine_mask = quanta < 0.25
+        coarse_mask = ~fine_mask
+        has_fine = bool(np.any(fine_mask))
+        has_coarse = bool(np.any(coarse_mask))
+        fk_fn = _rt_sym("fk_tcp_batch") if is_xyz else None
+        rpy_fn = _rt_sym("extract_tcp_rpy_deg_from_joints") if is_rpy else None
+        result = np.full((n, out_cols), np.nan, dtype=np.float64)
+        dt_all = np.diff(t)
+        split_pts = np.flatnonzero((~fin_t[:-1]) | (~fin_t[1:]) | (dt_all > eff_gap)) + 1
+        for block in np.split(np.arange(n, dtype=np.intp), split_pts):
+            if len(block) < 3:
+                continue
+            v_blk = valid[block]
+            for seg in np.split(block, np.flatnonzero(~v_blk) + 1):
+                seg = seg[valid[seg]]
+                if len(seg) < 3:
+                    continue
+                t_seg = t[seg]
+                q_seg = q_np[seg]
+                if np.any(np.diff(t_seg) <= 1e-9):
+                    t_u, u_idx, inv_idx = np.unique(t_seg, return_index=True, return_inverse=True)
+                    if len(t_u) < 3:
+                        continue
+                    # Take latest sample for any duplicate timestamp
+                    last_idx = u_idx.copy()
+                    last_idx[:-1] = u_idx[1:] - 1
+                    last_idx[-1] = len(t_seg) - 1
+                    q_u = q_seg[last_idx]
+                else:
+                    t_u = t_seg
+                    q_u = q_seg
+                    inv_idx = None
+                dt_u = np.diff(t_u)
+                med_u = float(np.median(dt_u)) if len(dt_u) > 0 else med_dt
+                hw_fine = max(2, min(3, int(round(0.032 / max(1e-4, med_u)))))
+                hw_coarse_v = max(3, min(4, int(round(0.060 / max(1e-4, med_u)))))
+                q_clean = q_u.copy()
+                for j in range(6):
+                    col_j = q_u[:, j]
+                    if float(np.ptp(col_j)) <= 1e-11:
+                        continue
+                    dq_j = float(quanta[j])
+                    if dq_j >= 0.25:
+                        q_clean[:, j] = self._reconstruct_coarse_step_midpoints_1d(t_u, col_j, dq_j)
+                    elif dq_j >= 0.008:
+                        q_clean[:, j] = self._destaircase_plateau_midpoints_1d(t_u, col_j, dq_j)
+                if is_xyz:
+                    xyz_u = fk_fn(np.radians(q_clean))
+                    if order == 1:
+                        seg_out = self._sg2_nonuniform_deriv_batch(t_u, xyz_u, order=1, hw=hw_fine, sigma_mult=1.25, med_dt=med_u)
+                    else:
+                        dq_arm_max = float(np.max(quanta[:5]))
+                        tau_xyz = max(0.14, min(0.24, 0.68 * (max(0.02, dq_arm_max) ** 0.5)))
+                        hw_xyz_a = max(6, min(14, int(round(tau_xyz / max(1e-4, med_u)))))
+                        seg_out = self._sg2_nonuniform_deriv_batch(t_u, xyz_u, order=2, hw=hw_xyz_a, sigma_mult=1.50, med_dt=med_u)
+                        seg_out = self._zero_phase_binom_post_2d(seg_out, passes=3)
+                elif is_rpy:
+                    rpy_raw = rpy_fn(q_u, unwrap=True)
+                    if np.any(np.abs(np.cos(np.radians(rpy_raw[:, 1]))) < 0.05):
+                        quant_fn = _rt_sym("quantities")
+                        try:
+                            seg_out = quant_fn(t_u, q_clean, mode, model_verified=True, max_gap_s=eff_gap, smooth_quantized=False)[:, :3]
+                        except TypeError:
+                            seg_out = quant_fn(t_u, q_clean, mode, model_verified=True, max_gap_s=eff_gap)[:, :3]
+                        if order == 2:
+                            seg_out = self._zero_phase_binom_post_2d(seg_out, passes=3)
+                    else:
+                        q_rpy_eff = (
+                            float(quanta[3] + quanta[4]),
+                            float(quanta[1] + quanta[2] + quanta[4]),
+                            float(quanta[0] + quanta[5]),
+                        )
+                        rpy_clean = rpy_raw.copy()
+                        for c_r in range(3):
+                            col_r = rpy_raw[:, c_r]
+                            span_r = float(np.ptp(col_r))
+                            qr_c = q_rpy_eff[c_r]
+                            if span_r <= 1.05 * qr_c:
+                                rpy_clean[:, c_r] = float(col_r[0])
+                            elif qr_c >= 0.25:
+                                rpy_clean[:, c_r] = self._reconstruct_coarse_step_midpoints_1d(t_u, col_r, qr_c)
+                            elif qr_c >= 0.008:
+                                rpy_clean[:, c_r] = self._destaircase_plateau_midpoints_1d(t_u, col_r, qr_c)
+                        if order == 1:
+                            seg_out = self._sg2_nonuniform_deriv_batch(t_u, rpy_clean, order=1, hw=hw_fine, sigma_mult=1.15, med_dt=med_u)
+                            if float(quanta[5]) >= 0.25 and float(np.ptp(rpy_clean[:, 2])) > 1e-11:
+                                seg_out[:, 2:3] = self._sg2_nonuniform_deriv_batch(t_u, rpy_clean[:, 2:3], order=1, hw=hw_coarse_v)
+                        else:
+                            seg_out = np.zeros((len(t_u), 3), dtype=np.float64)
+                            for c_r in range(3):
+                                if float(np.ptp(rpy_clean[:, c_r])) <= 1e-11:
+                                    continue
+                                tau_r = max(0.12, min(0.42, 0.72 * (max(0.01, q_rpy_eff[c_r]) ** 0.5)))
+                                hw_r = max(5, min(20, int(round(tau_r / max(1e-4, med_u)))))
+                                col_ra = self._sg2_nonuniform_deriv_batch(t_u, rpy_clean[:, c_r : c_r + 1], order=2, hw=hw_r, sigma_mult=1.50, med_dt=med_u)
+                                seg_out[:, c_r : c_r + 1] = self._zero_phase_binom_post_2d(col_ra, passes=3)
+                else:
+                    seg_out = np.zeros((len(t_u), 6), dtype=np.float64)
+                    if order == 1:
+                        if has_fine:
+                            seg_out[:, fine_mask] = self._sg2_nonuniform_deriv_batch(t_u, q_clean[:, fine_mask], order=1, hw=hw_fine, sigma_mult=1.25, med_dt=med_u)
+                        if has_coarse:
+                            seg_out[:, coarse_mask] = self._sg2_nonuniform_deriv_batch(t_u, q_clean[:, coarse_mask], order=1, hw=hw_coarse_v)
+                    else:
+                        # Group active axes sharing the same hw_acc for batch SG2 evaluation
+                        hw_groups = {}
+                        for j_ax in range(6):
+                            if float(np.ptp(q_u[:, j_ax])) <= 1e-11:
+                                continue
+                            dq_ax = float(quanta[j_ax])
+                            tau_ax = max(0.12, min(0.45, 0.72 * (max(0.005, dq_ax) ** 0.5)))
+                            hw_ax = max(5, min(22, int(round(tau_ax / max(1e-4, med_u)))))
+                            hw_groups.setdefault(hw_ax, []).append(j_ax)
+                        for hw_ax, cols_idx in hw_groups.items():
+                            a_grp = self._sg2_nonuniform_deriv_batch(t_u, q_clean[:, cols_idx], order=2, hw=hw_ax, sigma_mult=1.50, med_dt=med_u)
+                            seg_out[:, cols_idx] = self._zero_phase_binom_post_2d(a_grp, passes=3)
+                result[seg] = seg_out[inv_idx] if inv_idx is not None else seg_out
+        return result
+
+    def _compute_mode_series(self, t_arr, q_arr, mode, model_verified=True, max_gap_s=0.015, *, is_telemetry=False, axis_quanta=None):
+        order = self._MODE_DERIV_ORDER.get(mode)
+        if order and is_telemetry:
+            return self._compute_telemetry_mode_series_adaptive(
+                t_arr,
+                q_arr,
+                mode,
+                order=order,
+                model_verified=model_verified,
+                max_gap_s=max_gap_s,
+                axis_quanta=axis_quanta,
+            )
         if mode in ("RPY", "Vận tốc RPY", "Gia tốc RPY"):
             if (not model_verified) or q_arr is None or len(q_arr) == 0:
                 return None
@@ -17650,16 +18518,22 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 q_np = q_np[:, :6]
             else:
                 return None
-            rpy_deg = _rt_sym("extract_tcp_rpy_deg_from_joints")(q_np, unwrap=True)
             if mode == "RPY":
-                return rpy_deg
-            if t_arr is None or len(t_arr) < 2:
-                return np.full_like(rpy_deg, np.nan)
-            q_pad = np.zeros((len(rpy_deg), 6), dtype=np.float64)
-            q_pad[:, :3] = rpy_deg
-            base_mode = "Vận tốc góc" if mode == "Vận tốc RPY" else "Gia tốc góc"
-            return _rt_sym("quantities")(t_arr, q_pad, base_mode, model_verified=True, max_gap_s=max_gap_s)[:, :3]
-        return _rt_sym("quantities")(t_arr, q_arr, mode, model_verified=model_verified, max_gap_s=max_gap_s)
+                return _rt_sym("extract_tcp_rpy_deg_from_joints")(q_np, unwrap=True)
+            if t_arr is None or len(t_arr) < 3:
+                return np.full((len(q_np), 3), np.nan, dtype=np.float64)
+            quant_fn = _rt_sym("quantities")
+            try:
+                return quant_fn(t_arr, q_np, mode, model_verified=True, max_gap_s=max_gap_s, smooth_quantized=False)[:, :3]
+            except TypeError:
+                return quant_fn(t_arr, q_np, mode, model_verified=True, max_gap_s=max_gap_s)[:, :3]
+        quant_fn = _rt_sym("quantities")
+        if order:
+            try:
+                return quant_fn(t_arr, q_arr, mode, model_verified=model_verified, max_gap_s=max_gap_s, smooth_quantized=False)
+            except TypeError:
+                pass
+        return quant_fn(t_arr, q_arr, mode, model_verified=model_verified, max_gap_s=max_gap_s)
 
     _CARTESIAN_TO_JOINT_MODE_MAP = {
         "XYZ": "Góc",
@@ -17725,8 +18599,12 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             width=16,
         )
         selector.pack(side="left", padx=2)
+        extra_joint_bar = ttk.Frame(controls_r1)
+        extra_spatial_bar = ttk.Frame(controls_r1)
+        extra_spatial_comb_var = tk.BooleanVar(master=win, value=False)
+        extra_spatial_idx = [None]
         joint_selector = ttk.Combobox(
-            controls_r1,
+            extra_joint_bar,
             textvariable=joint_var,
             state="readonly",
             values=("Tất cả 6 khớp", "Gộp 6 khớp", "Khớp 1", "Khớp 2", "Khớp 3", "Khớp 4", "Khớp 5", "Khớp 6"),
@@ -17746,30 +18624,83 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 joint_var.set("Tất cả 6 khớp")
             _rebuild_extra()
 
-        ttk.Checkbutton(controls_r1, text="Gộp 6 khớp", variable=comb_var, command=_on_extra_comb_check).pack(side="left", padx=3)
+        ttk.Checkbutton(extra_joint_bar, text="Gộp 6 khớp", variable=comb_var, command=_on_extra_comb_check).pack(side="left", padx=3)
         for _j_idx in range(6):
             ttk.Button(
-                controls_r1,
+                extra_joint_bar,
                 text=f"K{_j_idx + 1}",
                 width=3,
                 command=lambda j=_j_idx: _select_extra_joint(f"Khớp {j + 1}"),
             ).pack(side="left", padx=1)
         ttk.Button(
-            controls_r1,
+            extra_joint_bar,
             text="6 khớp",
             width=6,
             command=lambda: _select_extra_joint("Tất cả 6 khớp"),
         ).pack(side="left", padx=1)
+
+        def _select_extra_spatial(ax_idx):
+            extra_spatial_idx[0] = ax_idx
+            if ax_idx is not None:
+                extra_spatial_comb_var.set(False)
+            _rebuild_extra()
+
+        def _on_extra_spatial_comb():
+            if extra_spatial_comb_var.get():
+                extra_spatial_idx[0] = None
+            _rebuild_extra()
+
+        ttk.Checkbutton(extra_spatial_bar, text="Gộp 3 trục", variable=extra_spatial_comb_var, command=_on_extra_spatial_comb).pack(side="left", padx=3)
+        extra_sp_btns = []
+        for _s_idx in range(3):
+            _b_sp = ttk.Button(
+                extra_spatial_bar,
+                text=("X", "Y", "Z")[_s_idx],
+                width=5,
+                command=lambda si=_s_idx: _select_extra_spatial(si),
+            )
+            _b_sp.pack(side="left", padx=1)
+            extra_sp_btns.append(_b_sp)
+        btn_extra_sp_all = ttk.Button(
+            extra_spatial_bar,
+            text="3 trục XYZ",
+            width=10,
+            command=lambda: _select_extra_spatial(None),
+        )
+        btn_extra_sp_all.pack(side="left", padx=2)
         ttk.Button(controls_r2, text="Làm mới dữ liệu", command=lambda: _rebuild_extra()).pack(side="left", padx=2)
-        ttk.Button(
+        btn_extra_open_single_j = ttk.Button(
             controls_r2,
             text="+ Mở riêng Khớp ra bảng mới",
             command=lambda: self._open_extra_graph_window(
                 self._CARTESIAN_TO_JOINT_MODE_MAP.get(mode_var.get(), mode_var.get()),
                 joint_var.get() if str(joint_var.get()).startswith("Khớp ") else "Khớp 1",
             ),
-        ).pack(side="left", padx=2)
+        )
+        btn_extra_open_single_j.pack(side="left", padx=2)
         ttk.Button(controls_r2, text="+ Mở thêm đồ thị ở bảng mới", command=lambda: self._open_extra_graph_window(mode_var.get(), joint_var.get())).pack(side="left", padx=2)
+
+        def _sync_extra_axis_bar(m_cur):
+            is_sp = m_cur in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY")
+            is_rpy = m_cur in ("RPY", "Vận tốc RPY", "Gia tốc RPY")
+            if is_sp:
+                if extra_joint_bar.winfo_manager():
+                    extra_joint_bar.pack_forget()
+                names_sp = ("Roll", "Pitch", "Yaw") if is_rpy else ("X", "Y", "Z")
+                for idx_b, b_w in enumerate(extra_sp_btns):
+                    b_w.configure(text=names_sp[idx_b], width=6 if is_rpy else 4)
+                btn_extra_sp_all.configure(text="3 trục RPY" if is_rpy else "3 trục XYZ")
+                if not extra_spatial_bar.winfo_manager():
+                    extra_spatial_bar.pack(side="left", padx=2)
+                if btn_extra_open_single_j.winfo_manager():
+                    btn_extra_open_single_j.pack_forget()
+            else:
+                if extra_spatial_bar.winfo_manager():
+                    extra_spatial_bar.pack_forget()
+                if not extra_joint_bar.winfo_manager():
+                    extra_joint_bar.pack(side="left", padx=0)
+                if not btn_extra_open_single_j.winfo_manager():
+                    btn_extra_open_single_j.pack(side="left", padx=2)
         fig = Figure(figsize=(11.0, 6.0), dpi=100)
         canvas = FigureCanvasTkAgg(fig, master=win)
         extra_axes = []
@@ -17799,6 +18730,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             for ax in dict.fromkeys(extra_axes):
                 ax.relim(visible_only=True)
                 ax.autoscale(enable=True)
+                self._enforce_min_yspan_on_axis(ax, mode_var.get())
             if not extra_state.get("in_refresh", False):
                 _refresh_extra_data(force=True)
 
@@ -17868,6 +18800,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 _ax.relim(visible_only=True)
                 if not extra_state.get("view_locked", False):
                     _ax.autoscale(enable=True)
+                    self._enforce_min_yspan_on_axis(_ax, mode_var.get())
             canvas.draw_idle()
 
         def _on_extra_press(event):
@@ -17878,6 +18811,13 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 return
             m_now = mode_var.get()
             if m_now in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY"):
+                if extra_state.get("single_joint_idx") is not None:
+                    _select_extra_spatial(None)
+                elif len(dict.fromkeys(extra_axes)) == 3:
+                    try:
+                        _select_extra_spatial(extra_axes.index(ax))
+                    except ValueError:
+                        pass
                 return
             if extra_state.get("single_joint_idx") is not None:
                 _select_extra_joint("Tất cả 6 khớp")
@@ -17919,6 +18859,9 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 if view_locked_now
                 else None
             )
+            rep_quanta_ext = self._get_step_quanta_deg()
+            enc_quanta_ext = self._get_encoder_quanta_deg()
+            quanta_sig_ext = (rep_quanta_ext, enc_quanta_ext)
             if (
                 not force
                 and extra_state["last_synced_rev"] == rev
@@ -17930,6 +18873,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 and extra_state.get("last_planned_dur") == planned_dur_s
                 and extra_state.get("last_model_verified") == model_verified
                 and extra_state.get("last_xlim_key") == xlim_key
+                and extra_state.get("last_quanta_sig") == quanta_sig_ext
                 and extra_state["plan_cache"] is not None
             ):
                 return
@@ -17944,6 +18888,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 extra_state["last_planned_dur"] = planned_dur_s
                 extra_state["last_model_verified"] = model_verified
                 extra_state["last_xlim_key"] = xlim_key
+                extra_state["last_quanta_sig"] = quanta_sig_ext
                 p_key = (pts_sig, len(pts_obj) if pts_obj is not None else 0, m, model_verified)
                 p_cache = extra_state["plan_cache"]
                 if p_cache is None or p_cache[0] != p_key:
@@ -18027,8 +18972,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     dt_ext = np.diff(np.asarray(t_arr, dtype=np.float64))
                     pos_dt_ext = dt_ext[dt_ext > 1e-9]
                     eff_gap_ext = max(0.015, 2.5 * float(np.median(pos_dt_ext))) if len(pos_dt_ext) >= 2 else 0.015
-                    rep_q = self._compute_mode_series(t_arr, rep_arr, m, model_verified=model_verified, max_gap_s=eff_gap_ext) if rep_arr is not None else None
-                    enc_q = self._compute_mode_series(t_arr, enc_arr, m, model_verified=model_verified, max_gap_s=eff_gap_ext) if enc_arr is not None else None
+                    rep_q = self._compute_mode_series(t_arr, rep_arr, m, model_verified=model_verified, max_gap_s=eff_gap_ext, is_telemetry=True, axis_quanta=rep_quanta_ext) if rep_arr is not None else None
+                    enc_q = self._compute_mode_series(t_arr, enc_arr, m, model_verified=model_verified, max_gap_s=eff_gap_ext, is_telemetry=True, axis_quanta=enc_quanta_ext) if enc_arr is not None else None
                     bg_fn = _rt_sym("break_gaps")
                     if rep_q is not None:
                         try:
@@ -18069,22 +19014,24 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     cached_b = extra_view_cache.get(v_key)
                     if cached_b is not None:
                         return cached_b
+                    _plot_cap_ext = 12000
+                    _tail_raw_ext = 800
                     if plan_q_raw is not None and len(pt_raw) > 0:
                         p_t, p_v = slice_fn(pt_raw, plan_q_raw, v_key) if v_key is not None else (pt_raw, plan_q_raw)
-                        if p_v is not None and len(p_t) > 2000:
-                            p_t, p_v = dec_batch_fn(p_t, p_v, target_points=2000)
+                        if p_v is not None and len(p_t) > _plot_cap_ext:
+                            p_t, p_v = dec_batch_fn(p_t, p_v, target_points=_plot_cap_ext, raw_tail_points=_tail_raw_ext)
                     else:
                         p_t, p_v = ((), None)
                     if rep_q_raw is not None and len(rep_t_raw) > 0:
                         r_t, r_v = slice_fn(rep_t_raw, rep_q_raw, v_key) if v_key is not None else (rep_t_raw, rep_q_raw)
-                        if r_v is not None and len(r_t) > 2000:
-                            r_t, r_v = dec_batch_fn(r_t, r_v, target_points=2000)
+                        if r_v is not None and len(r_t) > _plot_cap_ext:
+                            r_t, r_v = dec_batch_fn(r_t, r_v, target_points=_plot_cap_ext, raw_tail_points=_tail_raw_ext)
                     else:
                         r_t, r_v = ((), None)
                     if enc_q_raw is not None and len(enc_t_raw) > 0:
                         e_t, e_v = slice_fn(enc_t_raw, enc_q_raw, v_key) if v_key is not None else (enc_t_raw, enc_q_raw)
-                        if e_v is not None and len(e_t) > 2000:
-                            e_t, e_v = dec_batch_fn(e_t, e_v, target_points=2000)
+                        if e_v is not None and len(e_t) > _plot_cap_ext:
+                            e_t, e_v = dec_batch_fn(e_t, e_v, target_points=_plot_cap_ext, raw_tail_points=_tail_raw_ext)
                     else:
                         e_t, e_v = ((), None)
                     res_b = (p_t, p_v, r_t, r_v, e_t, e_v)
@@ -18165,11 +19112,12 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     live_hyst_ext = bool(is_running and not frozen and run_end is None)
                     for ax in uniq_extra_axes:
                         if live_hyst_ext:
-                            self._apply_live_ylim_hysteresis(ax, ext_hyst, ext_hyst_sig)
+                            self._apply_live_ylim_hysteresis(ax, ext_hyst, ext_hyst_sig, mode=m)
                         else:
                             ext_hyst.pop(ax, None)
                             ax.relim(visible_only=True)
                             ax.autoscale(enable=True)
+                            self._enforce_min_yspan_on_axis(ax, m)
                         if eff_plan_end is not None and eff_plan_end > 0.0 and (run_end is not None or frozen or has_pt_full):
                             if is_running and has_hist_t and not frozen:
                                 xlim_max = self._quantize_live_xlim_max(float(t_arr[-1]), float(eff_plan_end))
@@ -18241,12 +19189,18 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             fig.clear()
             spatial = m in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY")
             rpy_mode = m in ("RPY", "Vận tốc RPY", "Gia tốc RPY")
+            if extra_state.get("last_spatial_family") != ("RPY" if rpy_mode else ("XYZ" if spatial else "JOINT")):
+                extra_state["last_spatial_family"] = "RPY" if rpy_mode else ("XYZ" if spatial else "JOINT")
+                extra_spatial_idx[0] = None
+            _sync_extra_axis_bar(m)
             if spatial:
-                single_joint_idx = None
+                single_joint_idx = extra_spatial_idx[0]
+                sp_title_lbl = (("Roll", "Pitch", "Yaw") if rpy_mode else ("X", "Y", "Z"))[single_joint_idx] if single_joint_idx is not None else ("Gộp 3 trục" if extra_spatial_comb_var.get() else ("3 trục RPY" if rpy_mode else "3 trục XYZ"))
+                win.title(f"Đồ thị độc lập · {m} · {sp_title_lbl}")
             extra_state["single_joint_idx"] = single_joint_idx
             cnt = 3 if spatial else 6
-            comb = bool(comb_var.get()) and (single_joint_idx is None or spatial)
-            if not spatial and single_joint_idx is not None:
+            comb = (bool(extra_spatial_comb_var.get()) if spatial else bool(comb_var.get())) and (single_joint_idx is None)
+            if single_joint_idx is not None:
                 axes_l = [fig.add_subplot(111)] * cnt
             elif comb:
                 axes_l = [fig.add_subplot(111)] * cnt
@@ -18263,8 +19217,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             labels = ("Kế hoạch (đường tính toán)", "Thực tế STM32 gửi lên", "Encoder đo trục")
             for i, ax in enumerate(axes_l):
                 name = ("Roll", "Pitch", "Yaw")[i] if rpy_mode else ("XYZ"[i] if spatial else f"Khớp {i + 1}")
-                is_active_single = (not spatial and single_joint_idx is not None and i == single_joint_idx)
-                is_hidden_single = (not spatial and single_joint_idx is not None and i != single_joint_idx)
+                is_active_single = (single_joint_idx is not None and i == single_joint_idx)
+                is_hidden_single = (single_joint_idx is not None and i != single_joint_idx)
                 if not is_hidden_single:
                     ax.set_title(
                         f"{name} · {m} ({unit})" if is_active_single else (f"{m} ({unit})" if comb else f"{name} ({unit})"),
@@ -18277,6 +19231,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                         ax.set_xlabel("")
                     ax.tick_params(axis="both", labelsize=8)
                     ax.grid(alpha=0.3)
+                    self._configure_2d_axis_plain_y(ax)
                 rows = []
                 ig_enc_now = bool(self.__dict__.get("ignore_encoder_hil", False))
                 for j, lbl in enumerate(labels):
@@ -18430,8 +19385,16 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             _graph_trace_handles.append((self.graph_selected_joint, _tid))
         except Exception:
             pass
+        joint_ctrl_bar = ttk.Frame(controls_r1)
+        joint_ctrl_bar.pack(side='left', padx=0)
+        self.graph_joint_ctrl_frame = joint_ctrl_bar
+        spatial_ctrl_bar = ttk.Frame(controls_r1)
+        self.graph_spatial_ctrl_frame = spatial_ctrl_bar
+        self._graph_spatial_axis_idx = None
+        self._graph_last_axis_family = None
+
         joint_selector = ttk.Combobox(
-            controls_r1,
+            joint_ctrl_bar,
             textvariable=self.graph_selected_joint,
             state='readonly',
             values=('Tất cả 6 khớp', 'Gộp 6 khớp', 'Khớp 1', 'Khớp 2', 'Khớp 3', 'Khớp 4', 'Khớp 5', 'Khớp 6'),
@@ -18463,11 +19426,11 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             self.graph_combined.set(choice == 'Gộp 6 khớp')
             self._rebuild_graph()
 
-        ttk.Checkbutton(controls_r1, text='Gộp 6 khớp', variable=self.graph_combined, command=_on_main_comb_toggle).pack(side='left', padx=2)
+        ttk.Checkbutton(joint_ctrl_bar, text='Gộp 6 khớp', variable=self.graph_combined, command=_on_main_comb_toggle).pack(side='left', padx=2)
         self.graph_joint_buttons = []
         for _j_idx in range(6):
             _btn_j = ttk.Button(
-                controls_r1,
+                joint_ctrl_bar,
                 text=f'K{_j_idx + 1}',
                 width=3,
                 command=lambda j=_j_idx: _select_main_joint(f'Khớp {j + 1}'),
@@ -18475,11 +19438,51 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             _btn_j.pack(side='left', padx=1)
             self.graph_joint_buttons.append(_btn_j)
         ttk.Button(
-            controls_r1,
+            joint_ctrl_bar,
             text='6 khớp',
             width=6,
             command=lambda: _select_main_joint('Tất cả 6 khớp'),
         ).pack(side='left', padx=1)
+
+        if d.get('graph_spatial_combined') is None:
+            self.graph_spatial_combined = tk.BooleanVar(master=self.root, value=False)
+        else:
+            self.graph_spatial_combined.set(False)
+
+        def _select_main_spatial_axis(ax_idx):
+            self._graph_spatial_axis_idx = ax_idx
+            if ax_idx is not None:
+                self.graph_spatial_combined.set(False)
+            self._rebuild_graph()
+
+        def _on_main_spatial_comb_toggle():
+            if self.graph_spatial_combined.get():
+                self._graph_spatial_axis_idx = None
+            self._rebuild_graph()
+
+        ttk.Checkbutton(
+            spatial_ctrl_bar,
+            text='Gộp 3 trục',
+            variable=self.graph_spatial_combined,
+            command=_on_main_spatial_comb_toggle,
+        ).pack(side='left', padx=2)
+        self.graph_spatial_buttons = []
+        for _sp_idx in range(3):
+            _btn_sp = ttk.Button(
+                spatial_ctrl_bar,
+                text=('X', 'Y', 'Z')[_sp_idx],
+                width=4,
+                command=lambda si=_sp_idx: _select_main_spatial_axis(si),
+            )
+            _btn_sp.pack(side='left', padx=1)
+            self.graph_spatial_buttons.append(_btn_sp)
+        self.btn_graph_spatial_all = ttk.Button(
+            spatial_ctrl_bar,
+            text='3 trục XYZ',
+            width=10,
+            command=lambda: _select_main_spatial_axis(None),
+        )
+        self.btn_graph_spatial_all.pack(side='left', padx=2)
         if d.get('graph_follow') is None:
             self.graph_follow = tk.BooleanVar(master=self.root, value=True)
         else:
@@ -18491,8 +19494,15 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             _graph_trace_handles.append((self.graph_follow, _tid))
         except Exception:
             pass
-        ttk.Checkbutton(controls_r2, text='Tự xem toàn bộ', variable=self.graph_follow).pack(side='left', padx=2)
-        ttk.Button(controls_r2, text='Xem toàn bộ', command=self._graph_all).pack(side='left', padx=2)
+        self.chk_graph_follow = ttk.Checkbutton(
+            controls_r2,
+            text='Tự xem toàn bộ',
+            variable=self.graph_follow,
+            command=lambda: self._graph_all() if self.graph_follow.get() else None,
+        )
+        self.chk_graph_follow.pack(side='left', padx=2)
+        self.btn_graph_all_view = ttk.Button(controls_r2, text='Xem toàn bộ', command=self._graph_all)
+        self.btn_graph_all_view.pack(side='left', padx=2)
         self.btn_open_single_joint_graph = ttk.Button(
             controls_r2,
             text='+ Mở riêng Khớp ra bảng mới',
@@ -18524,11 +19534,16 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         joint_selector.bind('<<ComboboxSelected>>', lambda event: _select_main_joint(self.graph_selected_joint.get()))
         fig = Figure(figsize=(11.2, 6.2), dpi=100)
         canvas = FigureCanvasTkAgg(fig, master=win)
+        def _on_main_graph_view_changed():
+            self._last_rendered_state = None
+            if self.__dict__.get('graph_follow') is not None:
+                self.graph_follow.set(False)
+
         self._attach_unified_plot_controls(
             win, fig, canvas,
             lambda: self.__dict__.get('_graph_unique_axes') or self.__dict__.get('graph_axes') or (),
             is_3d=False,
-            on_view_changed=lambda: self.graph_follow.set(False) if self.__dict__.get('graph_follow') is not None else None,
+            on_view_changed=_on_main_graph_view_changed,
         )
         self.graph_toolbar = NavigationToolbar2Tk(canvas, win, pack_toolbar=False)
         self.graph_toolbar.update()
@@ -18772,7 +19787,19 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             g_axes = d.get('graph_axes') or ()
             if ax is not None and ax in g_axes:
                 mode = d.get('_graph_mode_val') if d.get('graph_mode') is d.get('_graph_mode_traced') else (self.graph_mode.get() if d.get('graph_mode') is not None else 'Góc')
-                if mode not in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ', 'RPY', 'Vận tốc RPY', 'Gia tốc RPY'):
+                if mode in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ', 'RPY', 'Vận tốc RPY', 'Gia tốc RPY'):
+                    if d.get('_graph_single_joint_idx') is not None:
+                        self._graph_spatial_axis_idx = None
+                        self._rebuild_graph()
+                    elif len(dict.fromkeys(g_axes)) == 3:
+                        try:
+                            self._graph_spatial_axis_idx = list(g_axes).index(ax)
+                            if d.get('graph_spatial_combined') is not None:
+                                d['graph_spatial_combined'].set(False)
+                            self._rebuild_graph()
+                        except ValueError:
+                            pass
+                else:
                     gsj = d.get('graph_selected_joint')
                     gcomb = d.get('graph_combined')
                     if d.get('_graph_single_joint_idx') is not None:
@@ -18794,6 +19821,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
 
     def _graph_all(self):
         self._graph_auto_lims = None
+        self._graph_ylim_hysteresis = None
+        self._last_rendered_state = None
         gf = self.__dict__.get('graph_follow')
         if gf is not None:
             gf.set(True)
@@ -19117,6 +20146,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                         _fnjg(_mi_jg)
                                     except Exception:
                                         pass
+                        for _ax_jg in axes_seq:
+                            self._configure_2d_axis_plain_y(_ax_jg)
                         if saved_lims is not None:
                             for item_lim in saved_lims:
                                 if item_lim is not None:
@@ -19127,7 +20158,13 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             if c_obj is not None:
                                 c_obj.draw_idle()
                         else:
+                            _jg_modes = ('Góc', 'Vận tốc góc', 'Gia tốc góc')
+                            for _idx_jg, _ax_jg in enumerate(axes_seq):
+                                self._enforce_min_yspan_on_axis(_ax_jg, _jg_modes[_idx_jg] if _idx_jg < len(_jg_modes) else None)
                             view._auto_axes_lims = [(ax.get_xlim(), ax.get_ylim()) for ax in axes_seq]
+                            c_obj = vd.get('canvas')
+                            if c_obj is not None:
+                                c_obj.draw_idle()
                         view._last_synced_rev = rev
                         view._last_synced_end = eff_end
                 except Exception:
@@ -19195,6 +20232,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                             _fncg(_mi_cg)
                                         except Exception:
                                             pass
+                            for _ax_cg in axes_seq:
+                                self._configure_2d_axis_plain_y(_ax_cg)
                             if saved_lims is not None:
                                 for item_lim in saved_lims:
                                     if item_lim is not None:
@@ -19205,7 +20244,12 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                 if c_obj is not None:
                                     c_obj.draw_idle()
                             else:
+                                for _ax_cg in axes_seq:
+                                    self._enforce_min_yspan_on_axis(_ax_cg)
                                 view._auto_axes_lims = [(ax.get_xlim(), ax.get_ylim()) for ax in axes_seq]
+                                c_obj = vd.get('canvas')
+                                if c_obj is not None:
+                                    c_obj.draw_idle()
                             view._last_synced_rev = rev
                             view._last_synced_end = eff_end
             except Exception:
@@ -19349,6 +20393,43 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             return
         self._schedule_view_refresh(16)
 
+    def _sync_graph_axis_toolbar(self, mode):
+        d = self.__dict__
+        j_bar = d.get('graph_joint_ctrl_frame')
+        sp_bar = d.get('graph_spatial_ctrl_frame')
+        btn_single_j = d.get('btn_open_single_joint_graph')
+        btn_extra_g = d.get('btn_open_extra_graph')
+        if j_bar is None or sp_bar is None:
+            return
+        spatial = mode in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ', 'RPY', 'Vận tốc RPY', 'Gia tốc RPY')
+        rpy_mode = mode in ('RPY', 'Vận tốc RPY', 'Gia tốc RPY')
+        try:
+            if spatial:
+                if j_bar.winfo_manager():
+                    j_bar.pack_forget()
+                sp_names = ('Roll', 'Pitch', 'Yaw') if rpy_mode else ('X', 'Y', 'Z')
+                for idx_s, b_s in enumerate(d.get('graph_spatial_buttons') or ()):
+                    b_s.configure(text=sp_names[idx_s], width=6 if rpy_mode else 4)
+                btn_sp_all = d.get('btn_graph_spatial_all')
+                if btn_sp_all is not None:
+                    btn_sp_all.configure(text='3 trục RPY' if rpy_mode else '3 trục XYZ')
+                if not sp_bar.winfo_manager():
+                    sp_bar.pack(side='left', padx=2)
+                if btn_single_j is not None and btn_single_j.winfo_manager():
+                    btn_single_j.pack_forget()
+            else:
+                if sp_bar.winfo_manager():
+                    sp_bar.pack_forget()
+                if not j_bar.winfo_manager():
+                    j_bar.pack(side='left', padx=0)
+                if btn_single_j is not None and not btn_single_j.winfo_manager():
+                    if btn_extra_g is not None and btn_extra_g.winfo_manager():
+                        btn_single_j.pack(side='left', padx=3, before=btn_extra_g)
+                    else:
+                        btn_single_j.pack(side='left', padx=3)
+        except Exception:
+            pass
+
     def _rebuild_graph(self):
         d = self.__dict__
         self.graph_plan_cache = None
@@ -19375,23 +20456,34 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         mode = d.get('_graph_mode_val') if d.get('graph_mode') is d.get('_graph_mode_traced') else self.graph_mode.get()
         spatial = mode in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ', 'RPY', 'Vận tốc RPY', 'Gia tốc RPY')
         rpy_mode = mode in ('RPY', 'Vận tốc RPY', 'Gia tốc RPY')
+        axis_family = 'RPY' if rpy_mode else ('XYZ' if spatial else 'JOINT')
+        if d.get('_graph_last_axis_family') != axis_family:
+            self._graph_last_axis_family = axis_family
+            self._graph_spatial_axis_idx = None
+        self._sync_graph_axis_toolbar(mode)
         count = 3 if spatial else 6
-        j_choice = str(
-            d.get('_graph_selected_joint_val')
-            if d.get('graph_selected_joint') is d.get('_graph_selected_joint_traced') and d.get('graph_selected_joint') is not None
-            else (self.graph_selected_joint.get() if d.get('graph_selected_joint') is not None else 'Tất cả 6 khớp')
-        )
-        combined = bool(d.get('_graph_combined_val') if d.get('graph_combined') is d.get('_graph_combined_traced') else self.graph_combined.get())
-        if j_choice == 'Gộp 6 khớp':
-            combined = True
-        elif combined and j_choice.startswith('Khớp '):
-            combined = False
-        single_joint_idx = None
-        if not spatial and j_choice.startswith('Khớp '):
-            try:
-                single_joint_idx = max(0, min(5, int(j_choice.split()[-1]) - 1))
-            except Exception:
-                single_joint_idx = None
+        if spatial:
+            sp_idx = d.get('_graph_spatial_axis_idx')
+            single_joint_idx = int(sp_idx) if (sp_idx in (0, 1, 2)) else None
+            sp_comb_var = d.get('graph_spatial_combined')
+            combined = bool(sp_comb_var.get() if sp_comb_var is not None else False) and (single_joint_idx is None)
+        else:
+            j_choice = str(
+                d.get('_graph_selected_joint_val')
+                if d.get('graph_selected_joint') is d.get('_graph_selected_joint_traced') and d.get('graph_selected_joint') is not None
+                else (self.graph_selected_joint.get() if d.get('graph_selected_joint') is not None else 'Tất cả 6 khớp')
+            )
+            combined = bool(d.get('_graph_combined_val') if d.get('graph_combined') is d.get('_graph_combined_traced') else self.graph_combined.get())
+            if j_choice == 'Gộp 6 khớp':
+                combined = True
+            elif combined and j_choice.startswith('Khớp '):
+                combined = False
+            single_joint_idx = None
+            if j_choice.startswith('Khớp '):
+                try:
+                    single_joint_idx = max(0, min(5, int(j_choice.split()[-1]) - 1))
+                except Exception:
+                    single_joint_idx = None
         self._graph_single_joint_idx = single_joint_idx
         if single_joint_idx is not None:
             axes_list = [fig.add_subplot(111)] * count
@@ -19430,6 +20522,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     ax.set_xlabel('')
                 ax.tick_params(axis='both', labelsize=8)
                 ax.grid(alpha=0.3)
+                self._configure_2d_axis_plain_y(ax)
             rows = []
             rows_append = rows.append
             for j, label in enumerate(labels):
@@ -19494,10 +20587,14 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 gh.add(key)
         if ev_artist in legend_map:
             ev_artist.set_alpha(1 if new_vis else 0.25)
+        cur_m_tog = d.get('_graph_mode_val') if d.get('graph_mode') is d.get('_graph_mode_traced') else (self.graph_mode.get() if d.get('graph_mode') is not None else 'Góc')
+        follow_tog = bool(d.get('_graph_follow_val') if d.get('graph_follow') is d.get('_graph_follow_traced') else (self.graph_follow.get() if d.get('graph_follow') is not None else True))
         for _ax in d.get('_graph_unique_axes') or dict.fromkeys(d.get('graph_axes', ())):
             _ax.relim(visible_only=True)
             if hasattr(_ax, 'get_autoscaley_on') and _ax.get_autoscaley_on():
                 _ax.autoscale_view(scalex=False, scaley=True)
+                if follow_tog:
+                    self._enforce_min_yspan_on_axis(_ax, cur_m_tog)
         fb_cache = d.get('_fast_blit_cache_2d')
         if fb_cache is not None and hasattr(fb_cache, 'mark_dirty'):
             fb_cache.mark_dirty()
@@ -19629,8 +20726,88 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         step_free = 2.0 if ct >= 1.0 else 0.5
         return max(0.5, math.ceil((ct * 1.05) / step_free) * step_free)
 
+    _MIN_Y_SPAN_BY_MODE = {
+        "Góc": 2.0,
+        "RPY": 2.0,
+        "XYZ": 4.0,
+        "Vận tốc góc": 4.0,
+        "Vận tốc RPY": 4.0,
+        "Vận tốc XYZ": 4.0,
+        "Gia tốc góc": 20.0,
+        "Gia tốc RPY": 20.0,
+        "Gia tốc XYZ": 20.0,
+    }
+
     @staticmethod
-    def _apply_live_ylim_hysteresis(ax, hyst_map, state_sig, plan_bounds=None):
+    def _configure_2d_axis_plain_y(ax):
+        if ax is None or hasattr(ax, "get_zlim3d"):
+            return
+        try:
+            ax.ticklabel_format(axis="y", style="plain", useOffset=False)
+        except Exception:
+            try:
+                from matplotlib.ticker import ScalarFormatter
+                fmt = ScalarFormatter(useOffset=False)
+                fmt.set_scientific(False)
+                ax.yaxis.set_major_formatter(fmt)
+            except Exception:
+                pass
+
+    @classmethod
+    def _infer_2d_axis_min_yspan(cls, ax, mode=None):
+        if mode and mode in cls._MIN_Y_SPAN_BY_MODE:
+            return float(cls._MIN_Y_SPAN_BY_MODE[mode])
+        meta = f"{ax.get_title() if ax is not None else ''} {ax.get_ylabel() if ax is not None else ''}"
+        if ("/s²" in meta) or ("Gia tốc" in meta):
+            return 20.0
+        if ("/s" in meta) or ("Vận tốc" in meta):
+            return 4.0
+        if ("mm" in meta) or ("XYZ" in meta):
+            return 4.0
+        return 2.0
+
+    @classmethod
+    def _enforce_min_yspan_on_axis(cls, ax, mode=None):
+        if ax is None or hasattr(ax, "get_zlim3d"):
+            return
+        cls._configure_2d_axis_plain_y(ax)
+        min_span = cls._infer_2d_axis_min_yspan(ax, mode)
+        d_min = math.inf
+        d_max = -math.inf
+        for ln in ax.get_lines():
+            if not ln.get_visible():
+                continue
+            yd = ln.get_ydata(orig=False)
+            if yd is None or len(yd) == 0:
+                continue
+            arr = yd if (isinstance(yd, np.ndarray) and yd.dtype == np.float64) else np.asarray(yd, dtype=np.float64)
+            if arr.size == 0:
+                continue
+            try:
+                lo_v = float(np.nanmin(arr))
+                hi_v = float(np.nanmax(arr))
+            except ValueError:
+                continue
+            if math.isfinite(lo_v) and lo_v < d_min:
+                d_min = lo_v
+            if math.isfinite(hi_v) and hi_v > d_max:
+                d_max = hi_v
+        y_lo, y_hi = ax.get_ylim()
+        cur_span = float(y_hi - y_lo)
+        if math.isfinite(d_min) and math.isfinite(d_max):
+            if cur_span < min_span - 1e-9:
+                mid = 0.5 * (d_min + d_max)
+                half = 0.5 * min_span
+                ax.set_ylim(mid - half, mid + half)
+        elif math.isfinite(cur_span) and cur_span < min_span - 1e-9:
+            mid = 0.5 * (float(y_lo) + float(y_hi))
+            half = 0.5 * min_span
+            ax.set_ylim(mid - half, mid + half)
+
+    @classmethod
+    def _apply_live_ylim_hysteresis(cls, ax, hyst_map, state_sig, plan_bounds=None, mode=None):
+        cls._configure_2d_axis_plain_y(ax)
+        min_span = cls._infer_2d_axis_min_yspan(ax, mode)
         d_min = math.inf
         d_max = -math.inf
         if plan_bounds is not None:
@@ -19663,21 +20840,35 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         if prev is not None and prev[0] == state_sig:
             cur_lo, cur_hi = prev[1], prev[2]
             span = cur_hi - cur_lo
-            if span > 1e-9 and d_min >= (cur_lo + 0.04 * span) and d_max <= (cur_hi - 0.04 * span) and (d_max - d_min) >= 0.12 * span:
+            if span >= min_span - 1e-9 and d_min >= (cur_lo + 0.04 * span) and d_max <= (cur_hi - 0.04 * span) and (max(d_max - d_min, min_span * 0.5) >= 0.12 * span):
                 if ax.get_ylim() != (cur_lo, cur_hi):
                     ax.autoscale(enable=False)
                     ax.set_ylim(cur_lo, cur_hi)
                     return True
                 return False
-            data_span = max(d_max - d_min, 1.0)
-            pad = max(0.15 * data_span, 0.5)
-            new_lo = min(cur_lo, d_min - pad) if (d_max - d_min) >= 0.12 * span else (d_min - pad)
-            new_hi = max(cur_hi, d_max + pad) if (d_max - d_min) >= 0.12 * span else (d_max + pad)
+            raw_span = d_max - d_min
+            if raw_span * 1.30 < min_span:
+                mid = 0.5 * (d_min + d_max)
+                new_lo, new_hi = mid - 0.5 * min_span, mid + 0.5 * min_span
+            else:
+                pad = max(0.15 * raw_span, 0.5)
+                new_lo = min(cur_lo, d_min - pad) if raw_span >= 0.12 * span else (d_min - pad)
+                new_hi = max(cur_hi, d_max + pad) if raw_span >= 0.12 * span else (d_max + pad)
+                if (new_hi - new_lo) < min_span:
+                    mid = 0.5 * (new_lo + new_hi)
+                    new_lo, new_hi = mid - 0.5 * min_span, mid + 0.5 * min_span
         else:
-            data_span = max(d_max - d_min, 1.0)
-            pad = max(0.15 * data_span, 0.5)
-            new_lo = d_min - pad
-            new_hi = d_max + pad
+            raw_span = d_max - d_min
+            if raw_span * 1.30 < min_span:
+                mid = 0.5 * (d_min + d_max)
+                new_lo, new_hi = mid - 0.5 * min_span, mid + 0.5 * min_span
+            else:
+                pad = max(0.15 * raw_span, 0.5)
+                new_lo = d_min - pad
+                new_hi = d_max + pad
+                if (new_hi - new_lo) < min_span:
+                    mid = 0.5 * (new_lo + new_hi)
+                    new_lo, new_hi = mid - 0.5 * min_span, mid + 0.5 * min_span
         ax.autoscale(enable=False)
         ax.set_ylim(new_lo, new_hi)
         hyst_map[ax] = (state_sig, new_lo, new_hi)
@@ -19733,14 +20924,24 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         tb_obj = d.get('graph_toolbar')
         toolbar_busy = bool(tb_obj is not None and (tb_obj.__dict__.get('mode', '') if hasattr(tb_obj, '__dict__') else getattr(tb_obj, 'mode', '')))
         view_key = (
-            tuple((round(float(ax.get_xlim()[0]), 6), round(float(ax.get_xlim()[1]), 6)) for ax in unique_axes)
+            tuple(
+                (
+                    round(float(ax.get_xlim()[0]), 6),
+                    round(float(ax.get_xlim()[1]), 6),
+                    round(float(ax.get_ylim()[0]), 6),
+                    round(float(ax.get_ylim()[1]), 6),
+                )
+                for ax in unique_axes
+            )
             if (not follow or toolbar_busy)
             else None
         )
         pre_zvd_obj = d.get('_last_pre_zvd_points')
         zvd_flag_now = bool(d.get('use_zvd_var') is not None and d['use_zvd_var'].get())
         pz_sig_now = (zvd_flag_now, id(pre_zvd_obj), len(pre_zvd_obj) if pre_zvd_obj is not None else 0)
-        cache_state = (current_rev, hist_count, mode, follow, run_end, pts_sig, single_j, _planned_duration_s, _stream_plot_frozen, model_verified, view_key, pz_sig_now)
+        rep_quanta = self._get_step_quanta_deg()
+        enc_quanta = self._get_encoder_quanta_deg()
+        cache_state = (current_rev, hist_count, mode, follow, run_end, pts_sig, single_j, _planned_duration_s, _stream_plot_frozen, model_verified, view_key, pz_sig_now, rep_quanta, enc_quanta)
         if d.get('_last_rendered_state') == cache_state and hist_obj:
             return
         self._last_rendered_state = cache_state
@@ -19794,13 +20995,13 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             plan_cont_fo = plan_cont
             hist_len = len(history_t)
             hist_last_t = float(history_t[-1]) if hist_len else 0.0
-            hist_cache_key = (hist_len, hist_last_t, mode, model_verified, run_end, t_end_plan)
+            hist_cache_key = (hist_len, hist_last_t, mode, model_verified, run_end, t_end_plan, rep_quanta, enc_quanta)
             if d.get('_graph_telemetry_cache_key') == hist_cache_key:
                 reported, encoder = d['_graph_telemetry_cache']
             else:
                 if hist_len >= 2:
-                    reported = self._compute_mode_series(history_t, rep_cont, mode, model_verified=model_verified, max_gap_s=0.015)
-                    encoder = self._compute_mode_series(history_t, enc_cont, mode, model_verified=model_verified, max_gap_s=0.015)
+                    reported = self._compute_mode_series(history_t, rep_cont, mode, model_verified=model_verified, max_gap_s=0.015, is_telemetry=True, axis_quanta=rep_quanta)
+                    encoder = self._compute_mode_series(history_t, enc_cont, mode, model_verified=model_verified, max_gap_s=0.015, is_telemetry=True, axis_quanta=enc_quanta)
                 else:
                     reported = None
                     encoder = None
@@ -19832,7 +21033,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     idx = bisect.bisect_right(history, abs_cutoff + 1e-6, key=lambda item: item[0])
                     history = history[:idx]
             history_t = [item[0] - origin for item in history]
-            hist_cache_key = (len(history), history[-1][0] if history else 0, mode, model_verified, run_end, t_end_plan)
+            hist_cache_key = (len(history), history[-1][0] if history else 0, mode, model_verified, run_end, t_end_plan, rep_quanta, enc_quanta)
             if d.get('_graph_telemetry_cache_key') == hist_cache_key:
                 reported, encoder = d['_graph_telemetry_cache']
             else:
@@ -19847,8 +21048,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                         enc_in_append(h1 if h1 is not None else nan6)
                         h2 = h[2]
                         rep_in_append(h2 if h2 is not None else nan6)
-                    reported = self._compute_mode_series(history_t, rep_in, mode, model_verified=model_verified, max_gap_s=0.015)
-                    encoder = self._compute_mode_series(history_t, enc_in, mode, model_verified=model_verified, max_gap_s=0.015)
+                    reported = self._compute_mode_series(history_t, rep_in, mode, model_verified=model_verified, max_gap_s=0.015, is_telemetry=True, axis_quanta=rep_quanta)
+                    encoder = self._compute_mode_series(history_t, enc_in, mode, model_verified=model_verified, max_gap_s=0.015, is_telemetry=True, axis_quanta=enc_quanta)
                 else:
                     reported = None
                     encoder = None
@@ -19939,7 +21140,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         has_port = bool(ld.get('port'))
         dropped_cnt = ld.get('status_dropped', 0)
         hist_len_now = len(history_t)
-        mode_badge_txt = self._format_motion_mode_summary()
+        mode_badge_txt = self._format_graph_motion_mode_summary()
         status_key = (has_port, hist_len_now, round(float(history_t[-1]), 1) if has_hist_t else 0.0, dropped_cnt, avail_plan, avail_rep, avail_enc, mode, model_verified, mode_badge_txt)
         if d.get('_last_graph_status_key') != status_key:
             self._last_graph_status_key = status_key
@@ -19972,15 +21173,17 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             cached_v = view_batches_cache.get(v_lim_key)
             if cached_v is not None:
                 return cached_v
+            _plot_cap = 12000
+            _tail_raw = 800
             p_t, p_draw = slice_fn(pt, planned, v_lim_key) if planned is not None else ([], None)
             r_t, r_draw = slice_fn(rep_t, reported, v_lim_key) if (has_hist_t and reported is not None) else ([], None)
             e_t, e_draw = slice_fn(enc_t, encoder, v_lim_key) if (has_hist_t and encoder is not None) else ([], None)
-            p_bt, p_bv = dec_batch_fn(p_t, p_draw, target_points=2000) if p_draw is not None and (len(p_t) > 2000) else (p_t, p_draw)
-            r_bt, r_bv = dec_batch_fn(r_t, r_draw, target_points=2000) if has_hist_t and r_draw is not None and (len(r_t) > 2000) else (r_t, r_draw)
-            e_bt, e_bv = dec_batch_fn(e_t, e_draw, target_points=2000) if has_hist_t and e_draw is not None and (len(e_t) > 2000) else (e_t, e_draw)
-            p_sm = len(p_bt) <= 2000 if p_bv is not None else True
-            r_sm = len(r_bt) <= 2000 if r_bv is not None else True
-            e_sm = len(e_bt) <= 2000 if e_bv is not None else True
+            p_bt, p_bv = dec_batch_fn(p_t, p_draw, target_points=_plot_cap, raw_tail_points=_tail_raw) if p_draw is not None and (len(p_t) > _plot_cap) else (p_t, p_draw)
+            r_bt, r_bv = dec_batch_fn(r_t, r_draw, target_points=_plot_cap, raw_tail_points=_tail_raw) if has_hist_t and r_draw is not None and (len(r_t) > _plot_cap) else (r_t, r_draw)
+            e_bt, e_bv = dec_batch_fn(e_t, e_draw, target_points=_plot_cap, raw_tail_points=_tail_raw) if has_hist_t and e_draw is not None and (len(e_t) > _plot_cap) else (e_t, e_draw)
+            p_sm = len(p_bt) <= _plot_cap if p_bv is not None else True
+            r_sm = len(r_bt) <= _plot_cap if r_bv is not None else True
+            e_sm = len(e_bt) <= _plot_cap if e_bv is not None else True
             res_v = (p_bt, p_bv, p_sm, r_bt, r_bv, r_sm, e_bt, e_bv, e_sm)
             view_batches_cache[v_lim_key] = res_v
             return res_v
@@ -20098,11 +21301,12 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             ax_b_map = plan_ax_bounds[1] if (live_hyst_mode and plan_ax_bounds is not None) else {}
             for ax in unique_axes:
                 if live_hyst_mode:
-                    self._apply_live_ylim_hysteresis(ax, hyst_map, hyst_sig, plan_bounds=ax_b_map.get(ax))
+                    self._apply_live_ylim_hysteresis(ax, hyst_map, hyst_sig, plan_bounds=ax_b_map.get(ax), mode=mode)
                 else:
                     hyst_map.pop(ax, None)
                     ax.relim(visible_only=True)
                     ax.autoscale(enable=True)
+                    self._enforce_min_yspan_on_axis(ax, mode)
                 if eff_plan_t_end is not None and eff_plan_t_end > 0.0 and (run_end is not None or frozen_now or has_pt):
                     if is_running and has_hist_t and not frozen_now:
                         xlim_max = self._quantize_live_xlim_max(float(history_t[-1]), float(eff_plan_t_end))
@@ -20634,6 +21838,905 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 pass
         return (cleaned_tmp, cleaned_old)
 
+    @staticmethod
+    def _write_demo_status_json(json_path, payload):
+        if not json_path:
+            return
+        import json, tempfile
+        abs_p = os.path.abspath(os.fspath(json_path))
+        parent_d = os.path.dirname(abs_p) or "."
+        os.makedirs(parent_d, exist_ok=True)
+        fd, tmp_p = tempfile.mkstemp(prefix="demo_status_", suffix=".tmp", dir=parent_d)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_p, abs_p)
+        except Exception:
+            if os.path.exists(tmp_p):
+                try:
+                    os.remove(tmp_p)
+                except Exception:
+                    pass
+
+    def _count_demo_timeout_events(self):
+        log_w = self.__dict__.get("log")
+        if log_w is None:
+            return 0
+        try:
+            txt = log_w.get("1.0", "end-1c")
+        except Exception:
+            return 0
+        cnt = 0
+        for ln in txt.splitlines():
+            if ("Timeout ACK" in ln) or ("Timeout lệnh" in ln) or ("Timeout không có tiến triển" in ln):
+                cnt += 1
+        return cnt
+
+    def _extract_latest_raw_encoder6(self):
+        pkt = self.__dict__.get("last_status_packet")
+        if not isinstance(pkt, tuple) or len(pkt) < 4:
+            return None
+        payload, stamp = pkt[2], pkt[3]
+        try:
+            parsed = self._parse_status_burst_or_single(payload, stamp)
+            if isinstance(parsed, dict):
+                enc = parsed.get("encoder")
+                if enc is None:
+                    return None
+                if parsed.get("count") and hasattr(enc, "ndim") and getattr(enc, "ndim", 1) == 2:
+                    return tuple(int(x) for x in enc[-1][:6])
+                if len(enc) >= 6:
+                    return tuple(int(x) for x in enc[:6])
+            elif isinstance(parsed, (list, tuple)) and parsed:
+                last_s = parsed[-1]
+                if isinstance(last_s, dict) and last_s.get("encoder") is not None:
+                    return tuple(int(x) for x in last_s["encoder"][:6])
+        except Exception:
+            return None
+        return None
+
+    def _is_demo_power_all_green(self):
+        d = self.__dict__
+        if not (
+            bool(d.get("_brake_released_state", False))
+            and bool(d.get("on", False))
+            and tuple(d.get("driver_states") or ()) == (True,) * 6
+            and d.get("brake_pending") is None
+            and d.get("on_pending_seq") is None
+            and d.get("driver_pending") is None
+        ):
+            return False
+        try:
+            btn_br = d.get("btn_brake")
+            btn_on = d.get("btn_on_toggle")
+            drv_btns = d.get("driver_buttons") or ()
+            if btn_br is not None and str(btn_br.cget("bg")).lower() != "#15803d":
+                return False
+            if btn_on is not None and str(btn_on.cget("bg")).lower() != "#15803d":
+                return False
+            if len(drv_btns) == 6 and any(str(b.cget("bg")).lower() != "#15803d" for b in drv_btns):
+                return False
+        except Exception:
+            pass
+        return True
+
+    def _enhance_demo_tcp_3d_window(self, win_3d, xlsx_path=None):
+        if win_3d is None or not hasattr(win_3d, "winfo_exists") or not win_3d.winfo_exists():
+            return
+        try:
+            fname = os.path.basename(str(xlsx_path or self.__dict__.get("excel_path") or "toi_yeu_viet_nam.xlsx"))
+            win_3d.title(f"Xem điểm và đường TCP 3D (mm) · {fname}")
+            ax = getattr(win_3d, "ax", None)
+            fig = getattr(win_3d, "fig", None)
+            canvas = getattr(win_3d, "canvas", None)
+            raw_pts = self.__dict__.get("raw_d2_points")
+            if ax is None or raw_pts is None or len(raw_pts) < 4:
+                return
+            p_arr = np.asarray(raw_pts, dtype=np.float64)[:, :3]
+            if not np.all(np.isfinite(p_arr)):
+                return
+            z_vals = p_arr[:, 2]
+            z_min = float(np.min(z_vals))
+            z_max = float(np.max(z_vals))
+            z_span = max(0.0, z_max - z_min)
+            if z_span > 1.0:
+                z_pen_thr = z_min + 0.32 * z_span
+                pen_down = z_vals <= z_pen_thr
+            else:
+                z_pen_thr = z_max + 1.0
+                pen_down = np.ones(len(p_arr), dtype=bool)
+            p_min = p_arr.min(axis=0)
+            p_max = p_arr.max(axis=0)
+            mid = 0.5 * (p_min + p_max)
+            span_x = max(18.0, float(p_max[0] - p_min[0]) * 1.14)
+            span_y = max(18.0, float(p_max[1] - p_min[1]) * 1.18)
+            span_z = max(24.0, z_span * 2.5, 0.28 * max(span_x, span_y))
+            xlim_d2 = (float(mid[0] - 0.5 * span_x), float(mid[0] + 0.5 * span_x))
+            ylim_d2 = (float(mid[1] - 0.5 * span_y), float(mid[1] + 0.5 * span_y))
+            zlim_d2 = (float(z_min - 0.20 * span_z), float(z_min + 0.80 * span_z))
+            for _ln3 in list(ax.lines):
+                try:
+                    _lbl3 = str(_ln3.get_label() or "")
+                    _mk3 = str(_ln3.get_marker() or "None")
+                    _xd, _yd, _zd = _ln3.get_data_3d()
+                    _xa = np.asarray(_xd, dtype=np.float64)
+                    _ya = np.asarray(_yd, dtype=np.float64)
+                    _za = np.asarray(_zd, dtype=np.float64)
+                    if _mk3 == "o" and _ln3.get_linestyle() in ("None", "none", ""):
+                        _keep_m = _za <= (z_pen_thr + 0.25)
+                        _ln3.set_data_3d(_xa[_keep_m], _ya[_keep_m], _za[_keep_m])
+                        _ln3.set_markersize(1.8)
+                        _ln3.set_alpha(0.55)
+                    elif "Đường TCP kế hoạch" in _lbl3:
+                        _out_box = (
+                            (_za > zlim_d2[1])
+                            | (_za < zlim_d2[0])
+                            | (_xa < xlim_d2[0])
+                            | (_xa > xlim_d2[1])
+                            | (_ya < ylim_d2[0])
+                            | (_ya > ylim_d2[1])
+                        )
+                        if np.any(_out_box):
+                            _xc, _yc, _zc = _xa.copy(), _ya.copy(), _za.copy()
+                            _xc[_out_box] = np.nan
+                            _yc[_out_box] = np.nan
+                            _zc[_out_box] = np.nan
+                            _ln3.set_data_3d(_xc, _yc, _zc)
+                        _ln3.set_linestyle("--")
+                        _ln3.set_linewidth(0.85)
+                        _ln3.set_alpha(0.24)
+                except Exception:
+                    pass
+            stroke_rows = []
+            nan_row = (np.nan, np.nan, np.nan)
+            prev_pt = None
+            for idx_p in range(len(p_arr)):
+                if pen_down[idx_p]:
+                    cur_pt = (float(p_arr[idx_p, 0]), float(p_arr[idx_p, 1]), float(p_arr[idx_p, 2]))
+                    if prev_pt is not None:
+                        jump_xy = math.hypot(cur_pt[0] - prev_pt[0], cur_pt[1] - prev_pt[1])
+                        if jump_xy > 15.0:
+                            stroke_rows.append(nan_row)
+                    stroke_rows.append(cur_pt)
+                    prev_pt = cur_pt
+                else:
+                    if prev_pt is not None:
+                        stroke_rows.append(nan_row)
+                        prev_pt = None
+            if len(stroke_rows) >= 2:
+                st_np = np.asarray(stroke_rows, dtype=np.float64)
+                ax.plot(
+                    st_np[:, 0], st_np[:, 1], st_np[:, 2],
+                    color="#dc2626", lw=2.4, alpha=0.98, zorder=12,
+                    label="Nét viết chữ hạ bút (TCP)",
+                )
+                ax.legend(fontsize=8, loc="upper right")
+            ax.set(xlim=xlim_d2, ylim=ylim_d2, zlim=zlim_d2)
+            max_xy = max(span_x, span_y, 1.0)
+            ax.set_box_aspect((
+                max(0.32, span_x / max_xy),
+                max(0.32, span_y / max_xy),
+                max(0.36, min(0.55, span_z / max_xy)),
+            ))
+            try:
+                from matplotlib.ticker import MaxNLocator
+                ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
+                ax.yaxis.set_major_locator(MaxNLocator(nbins=5))
+                ax.zaxis.set_major_locator(MaxNLocator(nbins=4))
+                ax.xaxis.labelpad = 10
+                ax.yaxis.labelpad = 13
+                ax.zaxis.labelpad = 10
+                ax.tick_params(axis="x", pad=4, labelsize=8.5)
+                ax.tick_params(axis="y", pad=5, labelsize=8.5)
+                ax.tick_params(axis="z", pad=5, labelsize=8.5)
+            except Exception:
+                pass
+            k_slice = max(4, min(40, len(p_arr) // 8))
+            p_down_arr = p_arr[pen_down] if np.count_nonzero(pen_down) >= 8 else p_arr
+            k_sl = max(4, min(40, len(p_down_arr) // 8))
+            c_start = np.median(p_down_arr[:k_sl, :2], axis=0)
+            c_end = np.median(p_down_arr[-k_sl:, :2], axis=0)
+            dx_lr = float(c_end[0] - c_start[0])
+            dy_lr = float(c_end[1] - c_start[1])
+            if math.hypot(dx_lr, dy_lr) > 5.0:
+                azim_opt = math.degrees(math.atan2(-dx_lr, dy_lr))
+            else:
+                azim_opt = -90.0 if span_x >= span_y else 180.0
+            elev_opt = 64.0
+            ax.view_init(elev=elev_opt, azim=azim_opt)
+            if fig is not None:
+                fig.suptitle(f"QUỸ ĐẠO TCP 3D THỰC TẾ · {fname} ({len(p_arr)} điểm D2)", fontsize=11, fontweight="bold")
+            def _reset_demo_3d():
+                ax.set(xlim=xlim_d2, ylim=ylim_d2, zlim=zlim_d2)
+                ax.view_init(elev=elev_opt, azim=azim_opt)
+                if canvas is not None:
+                    canvas.draw_idle()
+            win_3d.reset_view = _reset_demo_3d
+            if canvas is not None:
+                canvas.draw_idle()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _capture_tk_window_png(win, out_path, fallback_fig=None):
+        if not out_path or win is None:
+            return False
+        try:
+            if hasattr(win, "winfo_exists") and not win.winfo_exists():
+                return False
+            abs_out = os.path.abspath(os.fspath(out_path))
+            os.makedirs(os.path.dirname(abs_out) or ".", exist_ok=True)
+            win.update_idletasks()
+            win.update()
+            if os.name == "nt":
+                import ctypes
+                from ctypes import wintypes
+                from PIL import Image
+                user32 = ctypes.windll.user32
+                gdi32 = ctypes.windll.gdi32
+                hwnd = user32.GetAncestor(win.winfo_id(), 2) or win.winfo_id()
+                rect = wintypes.RECT()
+                if user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
+                    w = max(1, int(rect.right - rect.left))
+                    h = max(1, int(rect.bottom - rect.top))
+                    hwnd_dc = user32.GetWindowDC(wintypes.HWND(hwnd))
+                    if hwnd_dc:
+                        mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
+                        bmp = gdi32.CreateCompatibleBitmap(hwnd_dc, w, h)
+                        old_bmp = gdi32.SelectObject(mem_dc, bmp)
+                        try:
+                            ok = user32.PrintWindow(wintypes.HWND(hwnd), mem_dc, 2)
+                            if not ok:
+                                ok = user32.PrintWindow(wintypes.HWND(hwnd), mem_dc, 0)
+                            class _BMIH(ctypes.Structure):
+                                _fields_ = [
+                                    ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+                                    ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD),
+                                ]
+                            bmi = _BMIH()
+                            bmi.biSize = ctypes.sizeof(_BMIH)
+                            bmi.biWidth = w
+                            bmi.biHeight = -h
+                            bmi.biPlanes = 1
+                            bmi.biBitCount = 32
+                            bmi.biCompression = 0
+                            buf = ctypes.create_string_buffer(w * h * 4)
+                            lines = gdi32.GetDIBits(mem_dc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
+                        finally:
+                            gdi32.SelectObject(mem_dc, old_bmp)
+                            gdi32.DeleteObject(bmp)
+                            gdi32.DeleteDC(mem_dc)
+                            user32.ReleaseDC(wintypes.HWND(hwnd), hwnd_dc)
+                        if ok and lines > 0:
+                            img = Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
+                            try:
+                                dwm_rect = wintypes.RECT()
+                                hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+                                    wintypes.HWND(hwnd), ctypes.c_uint(9),
+                                    ctypes.byref(dwm_rect), ctypes.sizeof(dwm_rect),
+                                )
+                                if hr == 0 and dwm_rect.right > dwm_rect.left and dwm_rect.bottom > dwm_rect.top:
+                                    c_l = max(0, int(dwm_rect.left - rect.left))
+                                    c_t = max(0, int(dwm_rect.top - rect.top))
+                                    c_r = min(w, int(dwm_rect.right - rect.left))
+                                    c_b = min(h, int(dwm_rect.bottom - rect.top))
+                                    if (c_r - c_l) >= 100 and (c_b - c_t) >= 80:
+                                        img = img.crop((c_l, c_t, c_r, c_b))
+                            except Exception:
+                                pass
+                            ext = img.getextrema()
+                            if ext != ((0, 0), (0, 0), (0, 0)):
+                                img.save(abs_out, format="PNG")
+                                return True
+            try:
+                from PIL import ImageGrab
+                x0 = int(win.winfo_rootx())
+                y0 = int(win.winfo_rooty())
+                x1 = x0 + max(1, int(win.winfo_width()))
+                y1 = y0 + max(1, int(win.winfo_height()))
+                img_g = ImageGrab.grab(bbox=(x0, y0, x1, y1), all_screens=True)
+                img_g.save(abs_out, format="PNG")
+                return True
+            except Exception:
+                pass
+            if fallback_fig is not None and hasattr(fallback_fig, "savefig"):
+                fallback_fig.savefig(abs_out, dpi=150)
+                return True
+        except Exception:
+            if fallback_fig is not None and hasattr(fallback_fig, "savefig"):
+                try:
+                    fallback_fig.savefig(os.path.abspath(os.fspath(out_path)), dpi=150)
+                    return True
+                except Exception:
+                    pass
+        return False
+
+    def start_auto_demo_keep_open(
+        self,
+        excel_path="auto",
+        port="COM5",
+        baud=460800,
+        status_json_path=None,
+        screenshot_dir=None,
+        motor_ppr=None,
+        k6_ppr="3200",
+    ):
+        """Non-blocking root.after(...) live hardware demo runner (Mục 16.3 & 17.4): keeps all GUI windows open after 100% completion."""
+        d = self.__dict__
+        root = d.get("root") or self.root
+        clean_xlsx = str(excel_path or "auto").strip().strip('"').strip("'")
+        clean_port = str(port or "COM5").strip() or "COM5"
+        clean_baud = int(baud or 460800)
+        try:
+            if motor_ppr is not None:
+                self.set_motor_ppr(motor_ppr, k6_ppr=k6_ppr)
+            elif k6_ppr is not None:
+                self.set_k6_motor_ppr(k6_ppr)
+        except Exception:
+            pass
+        demo_axis_pprs = self._get_axis_pprs()
+        state = {
+            "phase": "CONNECT",
+            "deadline": time.monotonic() + 12.0,
+            "excel_arg": clean_xlsx,
+            "resolved_xlsx": None,
+            "port": clean_port,
+            "baud": clean_baud,
+            "status_json_path": status_json_path,
+            "screenshot_dir": screenshot_dir,
+            "arm_retried": False,
+            "home_retried": False,
+            "last_ping_poke": 0.0,
+            "done_settle_ticks": 0,
+            "segments_total": 0,
+            "segments_acked": 0,
+            "base_host_bad": 0,
+            "base_mcu_bad": 0,
+            "base_nack": 0,
+            "base_timeouts": 0,
+            "tcp_3d_win": None,
+            "shots_saved": {},
+        }
+        self._auto_demo_state = state
+
+        try:
+            root.deiconify()
+            root.state("zoomed")
+            root.lift()
+            root.update_idletasks()
+        except Exception:
+            pass
+
+        def _emit_status(st_code, extra=None):
+            payload = {
+                "status": st_code,
+                "phase": state.get("phase"),
+                "pid": int(os.getpid()),
+                "port": clean_port,
+                "baud": clean_baud,
+                "axis_pprs": [int(x) for x in self._get_axis_pprs()],
+                "xlsx_path": state.get("resolved_xlsx") or clean_xlsx,
+                "timestamp": time.time(),
+            }
+            if isinstance(extra, dict):
+                payload.update(extra)
+            self._write_demo_status_json(status_json_path, payload)
+
+        def _fail_keep_open(reason):
+            state["phase"] = "ERROR_KEEP_OPEN"
+            self._note_src(f"[AUTO-DEMO] Tạm dừng tự động (vẫn giữ mở giao diện để kiểm tra): {reason}", "HỆ THỐNG")
+            _emit_status("ERROR_KEEP_OPEN", {"error": str(reason)})
+
+        _emit_status("STARTING")
+
+        def _step():
+            if not hasattr(root, "winfo_exists") or not root.winfo_exists():
+                return
+            now = time.monotonic()
+            ph = state["phase"]
+            link = d.get("link") or self.link
+
+            try:
+                if ph == "CONNECT":
+                    p_var = d.get("port_name")
+                    if p_var is not None:
+                        p_var.set(clean_port)
+                    ports_cb = d.get("ports")
+                    if ports_cb is not None:
+                        try:
+                            vals = list(ports_cb["values"] or ())
+                            if clean_port not in vals:
+                                ports_cb["values"] = tuple([clean_port] + vals)
+                        except Exception:
+                            pass
+                    b_var = d.get("baud_rate")
+                    if b_var is not None:
+                        b_var.set(str(clean_baud))
+                    self._note_src(f"[AUTO-DEMO Mục 16] Bắt đầu kết nối {clean_port} @ {clean_baud} bps...", "HỆ THỐNG")
+                    self._connect()
+                    state["phase"] = "WAIT_CONNECTED"
+                    state["deadline"] = now + 10.0
+                    _emit_status("CONNECTING")
+                    root.after(45, _step)
+                    return
+
+                if ph == "WAIT_CONNECTED":
+                    is_open = bool(link is not None and link.is_open)
+                    app_ver = d.get("app_version")
+                    has_st = float(d.get("last_status", 0.0) or 0.0) > 0.0
+                    rtt_now = float(d.get("ping_rtt_ms") or getattr(link, "last_ping_rtt_ms", 0.0) or 0.0)
+                    two_way = bool(d.get("two_way_verified", False) or getattr(link, "two_way_verified", False))
+                    if is_open and app_ver is not None and rtt_now <= 0.0 and (now - state["last_ping_poke"]) >= 0.12:
+                        state["last_ping_poke"] = now
+                        try:
+                            self._send(PING)
+                        except Exception:
+                            pass
+                    if is_open and app_ver is not None and has_st and two_way and rtt_now > 0.0:
+                        state["phase"] = "CHECK_BYPASS_AND_ENCODER"
+                        state["deadline"] = now + 4.0
+                        root.after(35, _step)
+                        return
+                    if now > state["deadline"]:
+                        _fail_keep_open(
+                            f"Quá hạn đợi handshake {clean_port} (open={is_open}, ver={app_ver}, status={has_st}, rtt={rtt_now:.2f} ms)"
+                        )
+                        return
+                    root.after(45, _step)
+                    return
+
+                if ph == "CHECK_BYPASS_AND_ENCODER":
+                    enc6 = self._extract_latest_raw_encoder6()
+                    if enc6 is not None and all(int(v) == 0 for v in enc6):
+                        if not bool(d.get("ignore_encoder_hil", False)):
+                            self.set_ignore_encoder_mode(True)
+                    estop_now = bool(d.get("estop_tripped", False))
+                    faults_now = int(d.get("faults", 0) or 0)
+                    if (estop_now or faults_now != 0) and not bool(d.get("bypass_warnings", False)):
+                        self._toggle_bypass_warnings()
+                        state["phase"] = "WAIT_BYPASS_ACK"
+                        state["deadline"] = now + 3.0
+                        root.after(45, _step)
+                        return
+                    state["phase"] = "ARM_POWER"
+                    state["deadline"] = now + 5.0
+                    root.after(30, _step)
+                    return
+
+                if ph == "WAIT_BYPASS_ACK":
+                    bp_done = (
+                        d.get("bypass_pending") is None
+                        and bool(d.get("bypass_warnings", False))
+                        and (int(d.get("faults", 0) or 0) & ~63) == 0
+                    )
+                    if bp_done:
+                        state["phase"] = "ARM_POWER"
+                        state["deadline"] = now + 5.0
+                        root.after(35, _step)
+                        return
+                    if now > state["deadline"]:
+                        _fail_keep_open("STM32 chưa xác nhận Bỏ qua ALARM (BYPASS) để xóa cờ E-STOP bo rời")
+                        return
+                    root.after(40, _step)
+                    return
+
+                if ph == "ARM_POWER":
+                    _emit_status("ARMING_AND_HOMING")
+                    self.quick_arm_all()
+                    state["arm_sent_at"] = now
+                    state["phase"] = "WAIT_POWER_GREEN"
+                    state["deadline"] = now + 5.0
+                    root.after(50, _step)
+                    return
+
+                if ph == "WAIT_POWER_GREEN":
+                    if self._is_demo_power_all_green():
+                        btn_sh = d.get("btn_set_home")
+                        if btn_sh is not None:
+                            self._motion_button_click(btn_sh, self._home)
+                        else:
+                            self._home()
+                        state["home_sent_at"] = now
+                        state["phase"] = "WAIT_SET_HOME"
+                        state["deadline"] = now + 4.0
+                        root.after(45, _step)
+                        return
+                    if (
+                        not state["arm_retried"]
+                        and (now - float(state.get("arm_sent_at", now))) >= 0.85
+                        and d.get("brake_pending") is None
+                        and d.get("on_pending_seq") is None
+                        and d.get("driver_pending") is None
+                    ):
+                        state["arm_retried"] = True
+                        self.quick_arm_all()
+                    if now > state["deadline"]:
+                        _fail_keep_open(
+                            f"Chưa bật xanh đủ Phanh+6ENA+ON (brake={d.get('_brake_released_state')}, on={d.get('on')}, drv={d.get('driver_states')})"
+                        )
+                        return
+                    root.after(45, _step)
+                    return
+
+                if ph == "WAIT_SET_HOME":
+                    scales = self._scales(d.get("step_entry") or self.step_entry)
+                    home_steps = tuple(round(HOME_ANGLE[i] * scales[i]) for i in range(6))
+                    cmd_now = d.get("commanded") or self.commanded
+                    cmd_at_home = bool(
+                        cmd_now is not None
+                        and len(cmd_now) >= 6
+                        and all(abs(int(cmd_now[i]) - home_steps[i]) <= 1 for i in range(6))
+                    )
+                    if d.get("set_home_seq") is None and bool(d.get("homed", False)) and cmd_at_home:
+                        state["phase"] = "LOAD_TRAJECTORY"
+                        state["deadline"] = now + 8.0
+                        root.after(35, _step)
+                        return
+                    if (
+                        not state["home_retried"]
+                        and (now - float(state.get("home_sent_at", now))) >= 0.85
+                        and d.get("set_home_seq") is None
+                    ):
+                        state["home_retried"] = True
+                        self._home()
+                    if now > state["deadline"]:
+                        _fail_keep_open(f"STM32 chưa xác nhận Set gốc Home (homed={d.get('homed')}, cmd={cmd_now})")
+                        return
+                    root.after(40, _step)
+                    return
+
+                if ph == "LOAD_TRAJECTORY":
+                    _emit_status("PLANNING_TRAJECTORY")
+                    ex_arg = state["excel_arg"]
+                    if not ex_arg or ex_arg.lower() in ("auto", "latest"):
+                        pref_tyvn = os.path.join(DEFAULT_MERGED_CHAR_EXCEL_DIR, "toi_yeu_viet_nam.xlsx")
+                        resolved = pref_tyvn if os.path.isfile(pref_tyvn) else self.resolve_latest_merged_char_excel(ex_arg)
+                    else:
+                        cand_abs = os.path.abspath(ex_arg)
+                        resolved = cand_abs if os.path.isfile(cand_abs) else None
+                    if not resolved or not os.path.isfile(resolved):
+                        if now <= state["deadline"]:
+                            root.after(150, _step)
+                            return
+                        _fail_keep_open(f"Không tìm thấy tệp quỹ đạo Excel: {ex_arg}")
+                        return
+                    try:
+                        self._trajectory_limits()
+                        t_ent_chk = d.get("timing_entries") or {}
+                        sp_chk = float(t_ent_chk["Bước d1 mm"].get())
+                        if not math.isfinite(sp_chk) or sp_chk <= 0:
+                            raise ValueError("d")
+                    except Exception:
+                        self._reset_all_trajectory_defaults()
+                        try:
+                            self.set_motor_ppr(demo_axis_pprs)
+                        except Exception:
+                            pass
+                    state["resolved_xlsx"] = resolved
+                    raw = self._parse_and_validate_excel_d2(resolved)
+                    in_p = raw.get("input_P")
+                    if in_p is None or len(in_p) < 2:
+                        _fail_keep_open(f"Tệp Excel không đủ điểm XYZ hợp lệ: {resolved}")
+                        return
+                    self.load_generation = int(d.get("load_generation", 0) or 0) + 1
+                    self.validation_busy = False
+                    self.raw_d2 = raw
+                    self.excel_path = resolved
+                    self.d2_path = resolved
+                    self.raw_d2_path = resolved
+                    self.raw_d2_points = in_p
+                    self.raw_d2_rpy = raw.get("input_RPY")
+                    self.raw_d2_rows = raw.get("input_rows")
+                    is_6d_d2, orient_summary = self._format_d2_orientation_summary(raw)
+                    self.raw_d2_info = {
+                        "worksheet": raw.get("worksheet"),
+                        "xyz_columns": raw.get("xyz_columns"),
+                        "rpy_columns": raw.get("rpy_columns"),
+                        "orientation_summary": orient_summary,
+                    }
+                    fname = os.path.basename(resolved)
+                    p0, pn = in_p[0], in_p[-1]
+                    if "d2_info_text" in d:
+                        mode_tag = "6D RPY" if is_6d_d2 else "3D XYZ"
+                        self._set_var_if_dirty(
+                            "d2_info_text",
+                            f"D2 [{mode_tag}]: {fname} ({len(in_p)} điểm) | P0=({p0[0]:.1f}, {p0[1]:.1f}, {p0[2]:.1f}) → Pn=({pn[0]:.1f}, {pn[1]:.1f}, {pn[2]:.1f}) mm",
+                        )
+                    self._update_trajectory_badge("loaded")
+                    self._note(
+                        f"Nhập quỹ đạo D2 thành công từ '{fname}': Sheet '{raw.get('worksheet')}', {len(in_p)} điểm gốc · {orient_summary}.",
+                        source="QUỸ ĐẠO",
+                    )
+                    self._validate()
+                    state["phase"] = "WAIT_VALIDATE_D2"
+                    state["val_started_at"] = now
+                    state["deadline"] = now + 15.0
+                    root.after(40, _step)
+                    return
+
+                if ph == "WAIT_VALIDATE_D2":
+                    if (not bool(d.get("validation_busy", False))) or ((now - float(state.get("val_started_at", now))) >= 4.0):
+                        if bool(d.get("validation_busy", False)):
+                            self.load_generation = int(d.get("load_generation", 0) or 0) + 1
+                            self.validation_busy = False
+                            if d.get("btn_validate") is not None:
+                                try:
+                                    d["btn_validate"].config(text="Kiểm tra quỹ đạo", state="normal")
+                                except Exception:
+                                    pass
+                        self.calc_time_click_state = 0
+                        self._calculate_trajectory_time()
+                        pts_ready = d.get("points")
+                        segs_ready = d.get("pvt_segments") or d.get("segments")
+                        if not pts_ready or not segs_ready:
+                            _fail_keep_open("Tính thời gian không sinh được quỹ đạo hợp lệ")
+                            return
+                        state["phase"] = "OPEN_VISUAL_WINDOWS"
+                        state["deadline"] = now + 5.0
+                        root.after(40, _step)
+                        return
+                    if now > state["deadline"]:
+                        _fail_keep_open("Quá thời gian đợi Kiểm tra quỹ đạo D2/IK")
+                        return
+                    root.after(45, _step)
+                    return
+
+                if ph == "OPEN_VISUAL_WINDOWS":
+                    self._open_graph()
+                    gwin = d.get("graph_window")
+                    if gwin is not None and gwin.winfo_exists():
+                        try:
+                            gwin.deiconify()
+                            gwin.geometry("950x670+16+305")
+                            gwin.lift()
+                        except Exception:
+                            pass
+                        if d.get("graph_follow") is not None:
+                            try:
+                                self.graph_follow.set(True)
+                            except Exception:
+                                pass
+                        try:
+                            self._refresh_graph()
+                        except Exception:
+                            pass
+                    win_3d = self._show_path()
+                    state["tcp_3d_win"] = win_3d
+                    self._demo_tcp_3d_window = win_3d
+                    if win_3d is not None and hasattr(win_3d, "winfo_exists") and win_3d.winfo_exists():
+                        self._enhance_demo_tcp_3d_window(win_3d, state["resolved_xlsx"])
+                        try:
+                            win_3d.deiconify()
+                            win_3d.geometry("915x670+980+305")
+                            win_3d.lift()
+                        except Exception:
+                            pass
+                    state["phase"] = "START_RUN_QD"
+                    root.after(180, _step)
+                    return
+
+                if ph == "START_RUN_QD":
+                    diag0 = d.get("last_diagnostic")
+                    state["base_host_bad"] = int(getattr(link, "bad_frames", 0) or 0)
+                    state["base_mcu_bad"] = int(diag0.get("decoder_bad", 0) or 0) if isinstance(diag0, dict) else 0
+                    state["base_nack"] = (
+                        int(getattr(link, "stream_nack_retries", 0) or 0)
+                        + int(d.get("out_of_order_retries", 0) or 0)
+                        + int(d.get("queue_full_retries", 0) or 0)
+                    )
+                    state["base_timeouts"] = self._count_demo_timeout_events()
+                    self._run_trajectory_command()
+                    _emit_status("STREAMING_MOTION")
+                    state["phase"] = "WAIT_RUN_STARTED"
+                    state["deadline"] = now + 5.0
+                    root.after(45, _step)
+                    return
+
+                if ph == "WAIT_RUN_STARTED":
+                    s_segs = getattr(link, "stream_segments", None)
+                    acked_now = int(getattr(link, "stream_acked_segments", 0) or 0)
+                    if bool(d.get("running", False)) or s_segs is not None or acked_now > 0:
+                        if s_segs is not None:
+                            state["segments_total"] = len(s_segs)
+                        else:
+                            act_s = d.get("_active_stream_pvt_segments") or d.get("pvt_segments") or d.get("segments") or ()
+                            state["segments_total"] = len(act_s)
+                        t_plan = float(d["points"][-1][0]) if d.get("points") else 60.0
+                        state["phase"] = "WAIT_RUN_COMPLETED"
+                        state["deadline"] = now + max(45.0, t_plan * 2.5 + 20.0)
+                        root.after(60, _step)
+                        return
+                    if now > state["deadline"]:
+                        _fail_keep_open("Lệnh Chạy QĐ (run_qd) không khởi động được luồng phát xung")
+                        return
+                    root.after(45, _step)
+                    return
+
+                if ph == "WAIT_RUN_COMPLETED":
+                    s_segs = getattr(link, "stream_segments", None)
+                    if s_segs is not None and len(s_segs) > 0:
+                        state["segments_total"] = len(s_segs)
+                    acked_now = int(getattr(link, "stream_acked_segments", 0) or 0)
+                    if acked_now > state["segments_acked"]:
+                        state["segments_acked"] = acked_now
+                    s_err = getattr(link, "stream_error", None)
+                    if s_err:
+                        _fail_keep_open(f"Lỗi luồng phát xung: {s_err}")
+                        return
+                    stream_done = bool(getattr(link, "stream_done", False))
+                    not_running = not bool(d.get("running", False))
+                    mcu_idle = (not bool(d.get("firmware_moving", False))) and (int(d.get("queue_estimate", 0) or 0) == 0)
+                    if not_running and stream_done and mcu_idle:
+                        state["done_settle_ticks"] = int(state.get("done_settle_ticks", 0)) + 1
+                        if state["done_settle_ticks"] >= 3:
+                            pts_end = d.get("points")
+                            if pts_end:
+                                self.graph_run_end = float(pts_end[-1][0])
+                                self._graph_run_end_is_relative = True
+                            self._trajectory_plot_completed = True
+                            if d.get("graph_follow") is not None:
+                                try:
+                                    self.graph_follow.set(True)
+                                except Exception:
+                                    pass
+                            try:
+                                self._refresh_graph()
+                                if d.get("graph_canvas") is not None:
+                                    d["graph_canvas"].draw()
+                            except Exception:
+                                pass
+                            state["phase"] = "SCREENSHOT_MAIN" if screenshot_dir else "FINALIZE_KEEP_OPEN"
+                            root.after(140, _step)
+                            return
+                    else:
+                        state["done_settle_ticks"] = 0
+                    if now > state["deadline"]:
+                        _fail_keep_open("Quá hạn chờ STM32 chạy hoàn tất 100% quỹ đạo")
+                        return
+                    root.after(80, _step)
+                    return
+
+                if ph == "SCREENSHOT_MAIN":
+                    _emit_status("CAPTURING_SCREENSHOTS")
+                    try:
+                        root.deiconify()
+                        root.state("zoomed")
+                        root.lift()
+                        root.update()
+                    except Exception:
+                        pass
+                    state["phase"] = "DO_SCREENSHOT_MAIN"
+                    root.after(160, _step)
+                    return
+
+                if ph == "DO_SCREENSHOT_MAIN":
+                    p_main = os.path.join(os.fspath(screenshot_dir), "live_tyvn_main.png")
+                    state["shots_saved"]["main"] = self._capture_tk_window_png(root, p_main)
+                    gwin = d.get("graph_window")
+                    if gwin is not None and gwin.winfo_exists():
+                        try:
+                            gwin.deiconify()
+                            gwin.geometry("1360x860+40+30")
+                            gwin.lift()
+                            self._refresh_graph()
+                            if d.get("graph_canvas") is not None:
+                                d["graph_canvas"].draw()
+                            gwin.update()
+                        except Exception:
+                            pass
+                    state["phase"] = "DO_SCREENSHOT_PLOT"
+                    root.after(180, _step)
+                    return
+
+                if ph == "DO_SCREENSHOT_PLOT":
+                    gwin = d.get("graph_window")
+                    p_plot = os.path.join(os.fspath(screenshot_dir), "live_tyvn_plot.png")
+                    state["shots_saved"]["plot"] = self._capture_tk_window_png(
+                        gwin, p_plot, fallback_fig=d.get("graph_fig")
+                    )
+                    w3d = state.get("tcp_3d_win")
+                    if w3d is not None and hasattr(w3d, "winfo_exists") and w3d.winfo_exists():
+                        try:
+                            w3d.deiconify()
+                            w3d.geometry("1280x860+70+30")
+                            w3d.lift()
+                            if getattr(w3d, "canvas", None) is not None:
+                                w3d.canvas.draw()
+                            w3d.update()
+                        except Exception:
+                            pass
+                    state["phase"] = "DO_SCREENSHOT_3D"
+                    root.after(180, _step)
+                    return
+
+                if ph == "DO_SCREENSHOT_3D":
+                    w3d = state.get("tcp_3d_win")
+                    p_3d = os.path.join(os.fspath(screenshot_dir), "live_tyvn_3d.png")
+                    state["shots_saved"]["tcp_3d"] = self._capture_tk_window_png(
+                        w3d, p_3d, fallback_fig=getattr(w3d, "fig", None)
+                    )
+                    state["phase"] = "FINALIZE_KEEP_OPEN"
+                    root.after(80, _step)
+                    return
+
+                if ph == "FINALIZE_KEEP_OPEN":
+                    try:
+                        root.deiconify()
+                        root.state("zoomed")
+                        root.lift()
+                        gwin = d.get("graph_window")
+                        if gwin is not None and gwin.winfo_exists():
+                            gwin.deiconify()
+                            gwin.geometry("950x670+16+305")
+                            gwin.lift()
+                            if d.get("graph_canvas") is not None:
+                                d["graph_canvas"].draw_idle()
+                        w3d = state.get("tcp_3d_win")
+                        if w3d is not None and hasattr(w3d, "winfo_exists") and w3d.winfo_exists():
+                            w3d.deiconify()
+                            w3d.geometry("915x670+980+305")
+                            w3d.lift()
+                            if getattr(w3d, "canvas", None) is not None:
+                                w3d.canvas.draw_idle()
+                        root.update_idletasks()
+                    except Exception:
+                        pass
+
+                    pts_end = d.get("points")
+                    t_end_s = round(float(pts_end[-1][0]), 5) if (pts_end and len(pts_end) > 0) else 0.0
+                    rtt_ms = round(float(d.get("ping_rtt_ms") or getattr(link, "last_ping_rtt_ms", 0.0) or 0.0), 3)
+                    diag_end = d.get("last_diagnostic")
+                    isr_pct = round(float(diag_end.get("isr_cpu_pct", 0.0) or 0.0), 3) if isinstance(diag_end, dict) else 0.0
+                    s_segs_end = getattr(link, "stream_segments", None)
+                    segs_total = int(len(s_segs_end)) if s_segs_end is not None else int(state.get("segments_total", 0))
+                    segs_acked = max(int(getattr(link, "stream_acked_segments", 0) or 0), int(state.get("segments_acked", 0)))
+                    timeout_acks = max(0, int(self._count_demo_timeout_events() - int(state.get("base_timeouts", 0))))
+                    cur_nack = (
+                        int(getattr(link, "stream_nack_retries", 0) or 0)
+                        + int(d.get("out_of_order_retries", 0) or 0)
+                        + int(d.get("queue_full_retries", 0) or 0)
+                    )
+                    nack_count = max(0, cur_nack - int(state.get("base_nack", 0)))
+                    cur_host_bad = int(getattr(link, "bad_frames", 0) or 0)
+                    cur_mcu_bad = int(diag_end.get("decoder_bad", state["base_mcu_bad"]) or 0) if isinstance(diag_end, dict) else state["base_mcu_bad"]
+                    bad_crc = max(0, cur_host_bad - int(state["base_host_bad"])) + max(0, cur_mcu_bad - int(state["base_mcu_bad"]))
+                    power_green = bool(self._is_demo_power_all_green())
+                    scales = self._scales(d.get("step_entry") or self.step_entry)
+                    cmd_fin = d.get("commanded") or self.commanded or (0,) * 6
+                    final_step_deg = [round(float(cmd_fin[i]) / float(scales[i]), 4) for i in range(6)]
+
+                    state["phase"] = "COMPLETED_KEEP_OPEN"
+                    _emit_status(
+                        "COMPLETED_KEEP_OPEN",
+                        {
+                            "segments_acked": segs_acked,
+                            "segments_total": segs_total,
+                            "t_end_s": t_end_s,
+                            "rtt_ms": rtt_ms,
+                            "isr_cpu_pct": isr_pct,
+                            "timeout_acks": timeout_acks,
+                            "nack_count": nack_count,
+                            "bad_crc": bad_crc,
+                            "power_green": power_green,
+                            "final_step_deg": final_step_deg,
+                            "screenshots": dict(state.get("shots_saved") or {}),
+                        },
+                    )
+                    self._note_src(
+                        f"[AUTO-DEMO Mục 16] ĐÃ CHẠY XONG 100% ({segs_acked}/{segs_total} đoạn, T={t_end_s:.2f}s, RTT={rtt_ms:.2f}ms, ISR={isr_pct:.2f}%) — "
+                        "GIỮ NGUYÊN CỬA SỔ SỐNG TRÊN MÀN HÌNH ĐỂ NGƯỜI DÙNG TRỰC TIẾP KIỂM TRA ĐỒ THỊ & 3D!",
+                        "HỆ THỐNG",
+                    )
+                    return
+            except Exception as exc:
+                _fail_keep_open(f"{type(exc).__name__}: {exc}")
+                return
+
+        root.after(80, _step)
+        return state
+
     def _close(self):
         self._cancel_all_after_batch()
         d = self.__dict__
@@ -20745,12 +22848,57 @@ def _run_cli():
     parser.add_argument("--port", default=None)
     parser.add_argument("--prepare-only", action="store_true", default=False)
     parser.add_argument("--connect-hardware", action="store_true", default=False)
+    parser.add_argument("--auto-demo-keep-open", nargs="?", const="auto", default=None)
+    parser.add_argument("--demo-port", default="COM5")
+    parser.add_argument("--demo-baud", type=int, default=460800)
+    parser.add_argument("--demo-status-json", default=None)
+    parser.add_argument("--demo-screenshot-dir", default=None)
+    parser.add_argument("--motor-ppr", default=None)
+    parser.add_argument("--k6-ppr", default=None)
     args, _ = parser.parse_known_args()
     root = create_root()
-    if args.auto_hil_excel is not None and args.prepare_only:
+    if args.auto_hil_excel is not None and args.prepare_only and args.auto_demo_keep_open is None:
         root.withdraw()
+    elif args.auto_demo_keep_open is not None:
+        try:
+            root.deiconify()
+            root.state("zoomed")
+            root.lift()
+            root.update_idletasks()
+        except Exception:
+            pass
     app = App(root)
-    if args.auto_hil_excel is not None:
+    if args.motor_ppr is not None or args.k6_ppr is not None:
+        try:
+            if args.motor_ppr is not None:
+                app.set_motor_ppr(args.motor_ppr, k6_ppr=args.k6_ppr)
+            elif args.k6_ppr is not None:
+                app.set_k6_motor_ppr(args.k6_ppr)
+        except Exception as exc_ppr:
+            app._note_src(f"Bỏ qua tham số CLI --motor-ppr/--k6-ppr không hợp lệ: {exc_ppr}", "HỆ THỐNG")
+    if args.auto_demo_keep_open is not None:
+        try:
+            root.deiconify()
+            root.state("zoomed")
+            root.lift()
+            root.update_idletasks()
+        except Exception:
+            pass
+        eff_demo_port = args.port or args.demo_port or "COM5"
+        eff_demo_k6 = args.k6_ppr if args.k6_ppr is not None else ("Theo chung" if args.motor_ppr is not None else "3200")
+        root.after(
+            120,
+            lambda: app.start_auto_demo_keep_open(
+                excel_path=args.auto_demo_keep_open,
+                port=eff_demo_port,
+                baud=args.demo_baud,
+                status_json_path=args.demo_status_json,
+                screenshot_dir=args.demo_screenshot_dir,
+                motor_ppr=args.motor_ppr,
+                k6_ppr=eff_demo_k6,
+            ),
+        )
+    elif args.auto_hil_excel is not None:
         connect_hw = bool(args.connect_hardware and not args.prepare_only)
         res = app.run_auto_hil_excel_sequence(
             excel_path=args.auto_hil_excel,

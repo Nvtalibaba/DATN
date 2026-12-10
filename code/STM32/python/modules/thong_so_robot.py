@@ -36,6 +36,7 @@ MANUAL_GRID_US = round(MANUAL_GRID_DT_S * 1000000)
 MANUAL_GRID_FREQ_HZ = 1.0 / MANUAL_GRID_DT_S
 INV_MANUAL_GRID_DT_S = MANUAL_GRID_FREQ_HZ
 FIRMWARE_MAX_STEP_HZ = 50000.0
+STEP_LIMIT_HZ = FIRMWARE_MAX_STEP_HZ
 FIRMWARE_MAX_ACCEL_HZ_S = 20000.0
 MOTOR_PULSES_PER_REV = 400.0
 INV_MOTOR_PULSES_PER_REV = 1.0 / MOTOR_PULSES_PER_REV
@@ -43,6 +44,7 @@ FIRMWARE_MAX_MOTOR_RPS = FIRMWARE_MAX_STEP_HZ / MOTOR_PULSES_PER_REV
 FIRMWARE_MAX_MOTOR_ACCEL_RPS2 = FIRMWARE_MAX_ACCEL_HZ_S / MOTOR_PULSES_PER_REV
 GEAR_RATIOS = (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)
 SUPPORTED_MOTOR_PPR = (400.0, 4000.0)
+FINE_MICROSTEP_PPR = (400, 800, 1000, 1600, 3200, 4000, 6400)
 # Phân biệt rạch ròi 3 khái niệm xung (CẤM nhầm lẫn 1000 vs 4000 vs 400):
 # - Đĩa quang encoder gắn đuôi motor 57HSE2.2N/57HSE3N: 1,000 vạch/vòng -> mỗi pha EA+ hoặc EB+ xuất 1,000 xung vuông/vòng motor.
 # - Timer Quadrature x4 (TI12) STM32H723: đếm 4 cạnh (A↑, B↑, A↓, B↓) -> 4,000 counts/vòng motor (cố định phần cứng).
@@ -68,13 +70,65 @@ PVT_MIN_DT_S = 0.002
 PVT_FAST_DT_S = 0.005
 
 
+def normalize_motor_ppr(motor_ppr=MOTOR_PULSES_PER_REV, *, name="motor_ppr"):
+    """Chuẩn hóa motor_ppr dạng vô hướng hoặc chuỗi 6 phần tử thành tuple 6 float dương hữu hạn."""
+    if motor_ppr is None:
+        val = float(MOTOR_PULSES_PER_REV)
+        return (val, val, val, val, val, val)
+    if isinstance(motor_ppr, bool):
+        raise ValueError(f"{name} phải là số dương hữu hạn hoặc chuỗi 6 phần tử, nhận được {motor_ppr!r}")
+    if isinstance(motor_ppr, (int, float, str)):
+        try:
+            val = float(motor_ppr)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} phải là số dương hữu hạn hoặc chuỗi 6 phần tử, nhận được {motor_ppr!r}") from exc
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError(f"{name} phải là số dương hữu hạn, nhận được {motor_ppr!r}")
+        return (val, val, val, val, val, val)
+    try:
+        items = list(motor_ppr)
+    except TypeError:
+        try:
+            val = float(motor_ppr)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} phải là số dương hữu hạn hoặc chuỗi 6 phần tử, nhận được {motor_ppr!r}") from exc
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError(f"{name} phải là số dương hữu hạn, nhận được {motor_ppr!r}")
+        return (val, val, val, val, val, val)
+    if len(items) != 6:
+        raise ValueError(f"{name} dạng chuỗi phải có đúng 6 phần tử cho 6 trục, nhận được {len(items)} phần tử")
+    out = []
+    for ax, item in enumerate(items, 1):
+        if isinstance(item, bool):
+            raise ValueError(f"{name} trục {ax} phải là số dương hữu hạn, nhận được {item!r}")
+        try:
+            val = float(item)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} trục {ax} phải là số dương hữu hạn, nhận được {item!r}") from exc
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError(f"{name} trục {ax} phải là số dương hữu hạn, nhận được {item!r}")
+        out.append(val)
+    return tuple(out)
+
+
 def steps_per_degree_for_ppr(ppr=MOTOR_PULSES_PER_REV):
-    """Trả về bộ 6 hệ số STEP/độ theo độ phân giải vi bước STEP trên Driver HBS57 (mặc định 400; hỗ trợ 400, 1000, 4000 PPR; khác với encoder 1000 PPR -> x4 = 4000 counts/vòng)."""
-    ppr_val = float(ppr)
-    if not math.isfinite(ppr_val) or ppr_val <= 0.0:
-        raise ValueError(f"ppr phải là số dương hữu hạn, nhận được {ppr!r}")
-    factor = ppr_val / 360.0
-    return tuple(ratio * factor for ratio in GEAR_RATIOS)
+    """Trả về bộ 6 hệ số STEP/độ theo vi bước Driver HBS57 (vô hướng hoặc 6 trục riêng biệt, vd. 400..6400 PPR)."""
+    ppr_vec = normalize_motor_ppr(ppr, name="ppr")
+    inv_360 = 1.0 / 360.0
+    return tuple(float(ratio) * ppr_i * inv_360 for ratio, ppr_i in zip(GEAR_RATIOS, ppr_vec))
+
+
+def step_scales(motor_ppr=MOTOR_PULSES_PER_REV, *, ppr=None):
+    """Trả về bộ 6 hệ số STEP/độ cho motor_ppr vô hướng (int) hoặc bộ 6 trục riêng biệt."""
+    return steps_per_degree_for_ppr(motor_ppr if ppr is None else ppr)
+
+
+def clamp_motor_rps_for_ppr(v_max_rps, motor_ppr=MOTOR_PULSES_PER_REV, *, max_step_hz=STEP_LIMIT_HZ):
+    """Kẹp trần vận tốc vòng/s theo trần phát xung từng trục: v_eff[i] = min(v_max[i], max_step_hz[i] / ppr_i)."""
+    ppr_vec = normalize_motor_ppr(motor_ppr, name="motor_ppr")
+    v_vec = normalize_motor_ppr(v_max_rps, name="v_max_rps")
+    hz_vec = normalize_motor_ppr(max_step_hz, name="max_step_hz")
+    return tuple(min(v_i, hz_i / ppr_i) for v_i, hz_i, ppr_i in zip(v_vec, hz_vec, ppr_vec))
 
 
 def encoder_counts_per_degree(optical_ppr=MOTOR_ENCODER_OPTICAL_PPR, quadrature=ENCODER_QUADRATURE_MULT):

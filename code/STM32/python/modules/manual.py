@@ -13,6 +13,9 @@ from .thong_so_robot import (
     FIRMWARE_MAX_ACCEL_HZ_S,
     GEAR_RATIOS as _MAN_GEAR_RATIOS,
     MOTOR_PULSES_PER_REV,
+    STEP_LIMIT_HZ,
+    normalize_motor_ppr,
+    step_scales,
 )
 
 
@@ -152,27 +155,40 @@ def _scurve_cruise_ratio_fast(t, duration, ta, td=None, _max=max, _min=min, _flo
 _trapezoid_ratio_fast = _scurve_cruise_ratio_fast
 
 
-def _infer_manual_ppr_from_scales(scales, fallback_ppr=MOTOR_PULSES_PER_REV):
-    """Suy ra PPR STEP của Driver HBS57 từ mảng 6 hệ số STEP/độ (hỗ trợ 400, 1000, 4000... PPR)."""
+def _infer_manual_ppr_vec_from_scales(scales, fallback_ppr=MOTOR_PULSES_PER_REV):
+    """Suy ra bộ 6 giá trị PPR STEP của Driver từ mảng 6 hệ số STEP/độ."""
+    fb_tup = normalize_motor_ppr(fallback_ppr, name='fallback_ppr')
     try:
         vals = [float(x) for x in scales]
     except (TypeError, ValueError):
-        return float(fallback_ppr)
+        return fb_tup
     if len(vals) != 6 or any((not math.isfinite(x)) or x <= 0.0 for x in vals):
-        return float(fallback_ppr)
-    pprs = sorted(v * 360.0 / float(gr) for v, gr in zip(vals, _MAN_GEAR_RATIOS))
+        return fb_tup
+    return tuple(round(v * 360.0 / float(gr), 6) for v, gr in zip(vals, _MAN_GEAR_RATIOS))
+
+
+def _infer_manual_ppr_from_scales(scales, fallback_ppr=MOTOR_PULSES_PER_REV):
+    """Suy ra PPR STEP vô hướng của Driver HBS57 từ mảng 6 hệ số STEP/độ (hỗ trợ 400..6400 PPR)."""
+    pprs = sorted(_infer_manual_ppr_vec_from_scales(scales, fallback_ppr))
     med = pprs[2]
     if max(abs(p - med) for p in pprs) <= max(1e-3, 1e-3 * med):
         return float(round(med, 6))
-    return float(fallback_ppr)
+    fb = normalize_motor_ppr(fallback_ppr, name='fallback_ppr')
+    return float(fb[0])
 
 
-def plan_manual(current, target, scales, vmax, amax, *, motor_rate_steps=50000, motor_accel_steps=20000, pulses_per_rev=None, allow_above_hardware=False, fine_pvt_grid=False, _trap_ratio=_scurve_cruise_ratio_fast, _len=len, _int=int, _float=float, _max=max, _min=min, _round=round, _tuple=tuple, _list=list, _zip=zip, _any_py=any, _isinstance=isinstance, _bool=bool, _range=range, _reject_types=_RAW_REJECT_TYPES, _six_tup=_SIX_TUPLE, _inv_09=_INV_09, _inv_009=_INV_009, _inv_089=_INV_089, _inv_0088=_INV_0088):
+def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0, 60.0), amax=(120.0, 120.0, 120.0, 180.0, 180.0, 240.0), *, motor_rate_steps=50000, motor_accel_steps=20000, pulses_per_rev=None, motor_ppr=None, allow_above_hardware=False, fine_pvt_grid=False, _trap_ratio=_scurve_cruise_ratio_fast, _len=len, _int=int, _float=float, _max=max, _min=min, _round=round, _tuple=tuple, _list=list, _zip=zip, _any_py=any, _isinstance=isinstance, _bool=bool, _range=range, _reject_types=_RAW_REJECT_TYPES, _six_tup=_SIX_TUPLE, _inv_09=_INV_09, _inv_009=_INV_009, _inv_089=_INV_089, _inv_0088=_INV_0088):
     """Plan bounded 6-axis manual motion on a 20 ms grid with micro-jog safety and 0 pulse drift."""
     _asarray, _f64, _isfinite, _flatnonzero, _broadcast_to, _clip, _abs, _rint, _int64, _maximum, _minimum, _floor, _where, _sqrt, _sign, _any, _arange, _array_equal, _diff, _multiply, _sum = (
         np.asarray, np.float64, np.isfinite, np.flatnonzero, np.broadcast_to, np.clip, np.abs, np.rint, np.int64, np.maximum, np.minimum, np.floor, np.where, np.sqrt, np.sign, np.any, np.arange, np.array_equal, np.diff, np.multiply, np.sum
     )
     _q_min_arr, _q_max_arr, _q_min_tol, _q_max_tol = _get_manual_limit_arrays()
+    if scales is None:
+        scales = step_scales(motor_ppr if motor_ppr is not None else pulses_per_rev)
+    if _isinstance(vmax, (int, float)) and not _isinstance(vmax, _bool):
+        vmax = (_float(vmax),) * 6
+    if _isinstance(amax, (int, float)) and not _isinstance(amax, _bool):
+        amax = (_float(amax),) * 6
     raw_inputs = (current, target, scales, vmax, amax)
     if _any_py(v is None or _isinstance(v, _reject_types) for v in raw_inputs):
         raise ValueError('Chạy tay cần 6 giá trị hữu hạn cho mỗi tham số')
@@ -222,38 +238,39 @@ def plan_manual(current, target, scales, vmax, amax, *, motor_rate_steps=50000, 
         raise ValueError('Giới hạn motor chạy tay phải là số dương hữu hạn') from exc
     if not (_isfinite(rate_limits).all() and _isfinite(accel_limits).all()) or _any(rate_limits <= 0.0) or _any(accel_limits <= 0.0):
         raise ValueError('Giới hạn motor chạy tay phải hữu hạn')
-    if pulses_per_rev is None:
-        ppr_val = _infer_manual_ppr_from_scales(scales, MOTOR_PULSES_PER_REV)
-    elif _isinstance(pulses_per_rev, _bool):
-        raise ValueError('pulses_per_rev chạy tay phải là số dương hữu hạn')
+    if motor_ppr is not None:
+        ppr_vec = normalize_motor_ppr(motor_ppr, name='motor_ppr chạy tay')
+    elif pulses_per_rev is None:
+        ppr_vec = _infer_manual_ppr_vec_from_scales(scales, MOTOR_PULSES_PER_REV)
     else:
-        try:
-            ppr_val = _float(pulses_per_rev)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError('pulses_per_rev chạy tay phải là số dương hữu hạn') from exc
-        if not _bool(_isfinite(ppr_val)) or ppr_val <= 0.0:
-            raise ValueError('pulses_per_rev chạy tay phải là số dương hữu hạn')
-    inv_ppr = 1.0 / ppr_val
+        ppr_vec = normalize_motor_ppr(pulses_per_rev, name='pulses_per_rev chạy tay')
+    ppr_arr = _asarray(ppr_vec, dtype=_f64)
+    inv_ppr_arr = 1.0 / ppr_arr
     if allow_above_hardware:
         hw_max_rate = 200000.0
         hw_max_accel = 200000.0
-        hw_rate_desc = f'trần PVT {ppr_val:g} PPR ({hw_max_rate * inv_ppr:.6g} vòng/s, {hw_max_rate:.0f} STEP/s)'
-        hw_accel_desc = f'trần PVT {ppr_val:g} PPR ({hw_max_accel * inv_ppr:.6g} vòng/s², {hw_max_accel:.0f} STEP/s²)'
     else:
         hw_max_rate = _float(FIRMWARE_MAX_STEP_HZ)
         hw_max_accel = _float(FIRMWARE_MAX_ACCEL_HZ_S)
-        hw_rate_desc = f'trần firmware {hw_max_rate * inv_ppr:.6g} vòng/s ({hw_max_rate:.0f} STEP/s)'
-        hw_accel_desc = f'trần firmware {hw_max_accel * inv_ppr:.6g} vòng/s² ({hw_max_accel:.0f} STEP/s²)'
+    if motor_ppr is not None:
+        rate_limits = _minimum(rate_limits, hw_max_rate)
+        accel_limits = _minimum(accel_limits, hw_max_accel)
     bad_rate_cap = _flatnonzero(rate_limits > hw_max_rate)
     if _len(bad_rate_cap):
         ax_r = _int(bad_rate_cap[0])
         val_r = _float(rate_limits[ax_r])
-        raise ValueError(f'Trục {ax_r + 1}: giới hạn vận tốc nhập {val_r * inv_ppr:.6g} vòng/s ({val_r:.6g} STEP/s) vượt {hw_rate_desc} (Firmware v31 limits); không lập lịch hoặc gửi quỹ đạo. Trần này là giới hạn phần mềm, chưa phải giới hạn driver đã đo.')
+        p_r = _float(ppr_arr[ax_r])
+        ip_r = _float(inv_ppr_arr[ax_r])
+        desc_r = f'trần PVT {p_r:g} PPR ({hw_max_rate * ip_r:.6g} vòng/s, {hw_max_rate:.0f} STEP/s)' if allow_above_hardware else f'trần firmware {hw_max_rate * ip_r:.6g} vòng/s ({hw_max_rate:.0f} STEP/s)'
+        raise ValueError(f'Trục {ax_r + 1}: giới hạn vận tốc nhập {val_r * ip_r:.6g} vòng/s ({val_r:.6g} STEP/s) vượt {desc_r} (Firmware v31 limits); không lập lịch hoặc gửi quỹ đạo. Trần này là giới hạn phần mềm, chưa phải giới hạn driver đã đo.')
     bad_acc_cap = _flatnonzero(accel_limits > hw_max_accel)
     if _len(bad_acc_cap):
         ax_a = _int(bad_acc_cap[0])
         val_a = _float(accel_limits[ax_a])
-        raise ValueError(f'Trục {ax_a + 1}: giới hạn gia tốc nhập {val_a * inv_ppr:.6g} vòng/s² ({val_a:.6g} STEP/s²) vượt {hw_accel_desc} (Firmware v31 limits); không lập lịch hoặc gửi quỹ đạo. Trần này là giới hạn phần mềm, chưa phải giới hạn driver đã đo.')
+        p_a = _float(ppr_arr[ax_a])
+        ip_a = _float(inv_ppr_arr[ax_a])
+        desc_a = f'trần PVT {p_a:g} PPR ({hw_max_accel * ip_a:.6g} vòng/s², {hw_max_accel:.0f} STEP/s²)' if allow_above_hardware else f'trần firmware {hw_max_accel * ip_a:.6g} vòng/s² ({hw_max_accel:.0f} STEP/s²)'
+        raise ValueError(f'Trục {ax_a + 1}: giới hạn gia tốc nhập {val_a * ip_a:.6g} vòng/s² ({val_a:.6g} STEP/s²) vượt {desc_a} (Firmware v31 limits); không lập lịch hoặc gửi quỹ đạo. Trần này là giới hạn phần mềm, chưa phải giới hạn driver đã đo.')
     q_start_quant = _clip(start_steps.astype(_f64) / scales, _q_min_arr, _q_max_arr)
     q_end_quant = _clip(end_steps.astype(_f64) / scales, _q_min_arr, _q_max_arr)
     use_fine_pvt = _bool(fine_pvt_grid)
@@ -502,13 +519,14 @@ def plan_manual(current, target, scales, vmax, amax, *, motor_rate_steps=50000, 
 def plan_manual_pvt(
     current,
     target,
-    scales,
-    vmax,
-    amax,
+    scales=None,
+    vmax=(30.0, 30.0, 30.0, 45.0, 45.0, 60.0),
+    amax=(120.0, 120.0, 120.0, 180.0, 180.0, 240.0),
     *,
     motor_rate_steps=200000,
     motor_accel_steps=200000,
     pulses_per_rev=None,
+    motor_ppr=None,
     dt_s=0.010,
     allow_above_hardware=True,
     enable_zvd=False,
@@ -521,6 +539,9 @@ def plan_manual_pvt(
     """Lập lịch Chạy tay / Jog / Về Home trực tiếp ra (points, pvt_segs) với đạo hàm C2 giải tích & gom đoạn PVT."""
     from . import trajectory as _tr
     from .thong_so_robot import PVT_SLOT_US as _TS_PVT_SLOT_US, PVT_VEL_SCALE as _TS_PVT_VEL_SCALE
+
+    if scales is None:
+        scales = step_scales(motor_ppr if motor_ppr is not None else pulses_per_rev)
 
     dt_val = float(dt_s)
     if not math.isfinite(dt_val) or not (0.002 - 1e-12 <= dt_val <= 0.060 + 1e-12) or abs((dt_val * 1000000.0) % 10.0) > 1e-3:
@@ -564,15 +585,17 @@ def plan_manual_pvt(
     accel_limits = a_arr if a_arr.shape == (6,) else np.broadcast_to(a_arr, (6,)).copy()
     if not bool(np.isfinite(rate_limits).all() and np.isfinite(accel_limits).all()) or bool(np.any(rate_limits <= 0.0)) or bool(np.any(accel_limits <= 0.0)):
         raise ValueError('Giới hạn motor chạy tay PVT phải dương hữu hạn')
-    if pulses_per_rev is None:
-        ppr_val = _infer_manual_ppr_from_scales(sc_a, MOTOR_PULSES_PER_REV)
-    elif isinstance(pulses_per_rev, bool):
-        raise ValueError('pulses_per_rev chạy tay PVT phải dương hữu hạn')
+    if motor_ppr is not None:
+        _ppr_vec_pvt = normalize_motor_ppr(motor_ppr, name='motor_ppr chạy tay PVT')
+    elif pulses_per_rev is None:
+        _ppr_vec_pvt = _infer_manual_ppr_vec_from_scales(sc_a, MOTOR_PULSES_PER_REV)
     else:
-        ppr_val = float(pulses_per_rev)
-    if not math.isfinite(ppr_val) or ppr_val <= 0.0:
-        raise ValueError('pulses_per_rev chạy tay PVT phải dương hữu hạn')
+        _ppr_vec_pvt = normalize_motor_ppr(pulses_per_rev, name='pulses_per_rev chạy tay PVT')
+    _ = _ppr_vec_pvt
     if not allow_above_hardware:
+        if motor_ppr is not None:
+            rate_limits = np.minimum(rate_limits, float(FIRMWARE_MAX_STEP_HZ))
+            accel_limits = np.minimum(accel_limits, float(FIRMWARE_MAX_ACCEL_HZ_S))
         bad_r = np.flatnonzero(rate_limits > float(FIRMWARE_MAX_STEP_HZ))
         if len(bad_r):
             raise ValueError(f'Trục {int(bad_r[0]) + 1}: vượt trần vận tốc firmware')
@@ -793,18 +816,22 @@ def plan_cartesian_jog(
     delta_xyz_mm=(0.0, 0.0, 0.0),
     delta_rpy_deg=(0.0, 0.0, 0.0),
     *,
-    scales,
+    scales=None,
     vmax_deg_s=(30.0, 30.0, 30.0, 45.0, 45.0, 60.0),
     amax_deg_s2=(120.0, 120.0, 120.0, 180.0, 180.0, 240.0),
     motor_rate_steps=200000.0,
     motor_accel_steps=200000.0,
     pulses_per_rev=None,
+    motor_ppr=None,
     allow_above_hardware=True,
     fine_pvt_grid=True,
 ):
     """Open-loop Cartesian & Brush-Tilt (XYZ/RPY) micro-jog planner via analytical/DLS IK + C2 S-Curve."""
     import numpy as np
     from . import dh_nghich, dh_thuan
+
+    if scales is None:
+        scales = step_scales(motor_ppr if motor_ppr is not None else pulses_per_rev)
 
     q0_deg = [float(x) for x in current_q_deg]
     if len(q0_deg) != 6:
@@ -842,6 +869,7 @@ def plan_cartesian_jog(
         motor_rate_steps=motor_rate_steps,
         motor_accel_steps=motor_accel_steps,
         pulses_per_rev=pulses_per_rev,
+        motor_ppr=motor_ppr,
         allow_above_hardware=allow_above_hardware,
         fine_pvt_grid=fine_pvt_grid,
     )

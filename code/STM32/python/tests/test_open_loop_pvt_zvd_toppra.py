@@ -729,9 +729,15 @@ def test_realtime_headless_controls_ppr_nema23_zvd_toppra_lag_baud(headless_app)
     from modules import thong_so_robot as ts
 
     app = headless_app
-    # Defaults & widget existence
+    # Defaults & widget existence (Mục 17.4: HBS57 400..6400 + K6 riêng)
     assert app.motor_ppr_var.get() == "400"
-    assert tuple(app.motor_ppr_selector.cget("values")) == ("400", "4000")
+    assert app.k6_ppr_var.get() == "Theo chung"
+    assert tuple(app.motor_ppr_selector.cget("values")) == (
+        "400", "800", "1000", "1600", "3200", "4000", "6400"
+    )
+    assert tuple(app.k6_ppr_selector.cget("values")) == (
+        "Theo chung", "400", "800", "1000", "1600", "3200", "4000", "6400"
+    )
     assert app.use_pvt_var.get() is True
     assert app.use_host_q46_var.get() is True
     assert app.use_adaptive_pvt_var.get() is True
@@ -753,11 +759,18 @@ def test_realtime_headless_controls_ppr_nema23_zvd_toppra_lag_baud(headless_app)
     for idx, sv in enumerate(app.step_entry):
         assert float(sv.get()) == pytest.approx(spd_4000[idx], abs=1e-5)
 
+    spd_1600 = app.set_motor_ppr("1600")
+    assert app.motor_ppr_var.get() == "1600"
+    assert spd_1600 == pytest.approx(ts.steps_per_degree_for_ppr(1600.0), rel=1e-9)
+
     spd_400 = app.set_motor_ppr("400")
     assert app.motor_ppr_var.get() == "400"
     assert spd_400 == pytest.approx(ts.steps_per_degree_for_ppr(400.0), rel=1e-9)
+    app.set_k6_motor_ppr("3200")
+    assert app._get_axis_pprs() == (400.0, 400.0, 400.0, 400.0, 400.0, 3200.0)
+    app.set_k6_motor_ppr("Theo chung")
     with pytest.raises(ValueError):
-        app.set_motor_ppr("1600")
+        app.set_motor_ppr("1500")
 
     # NEMA23 45V preset fills Vmax & Amax entries
     v_lim, a_lim = app.apply_safe_nema23_45v_limits(validate_now=False)

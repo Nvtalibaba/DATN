@@ -33,7 +33,7 @@ PFR1_MAGIC, PFR2_MAGIC = 0x31524650, 0x32524650
 HEADER, _CRC_STRUCT = _S("<BBH"), _S("<H")
 _VALID_FRAME_LENS = (None, (0,), (1,), (0, 24), (16, 28), (0,), (56, 57), (0,), (0, 1), (0,), (120,), (1,), (0,), (2,), (1,), (0, 24), (0,), (0,), (1,), (1,))
 _HEADER_STRUCT = HEADER
-_FMTS = {"PAUSE_CAPS_STRUCT": "<6I", "_BYTE_STRUCT": "<B", "MOVE_STRUCT": "<I6i", "PVT_STRUCT": "<I6i6h6h", "PVT_BATCH_STRUCT": "<HH6h6h6h", "PVT_Q46_STRUCT": "<HH6h6h6I6h6I6h6i", "SET_BAUD_STRUCT": "<I", "FEED_OVERRIDE_STRUCT": "<H", "APP_VERSION_STRUCT": "<H", "STATUS_STRUCT": "<IBB6i6iHB", "LEGACY_STATUS_STRUCT": "<IBB6i6iH", "RX_DIAG_STRUCT": "<10I16s16I"}
+_FMTS = {"HOME_STRUCT": "<6i", "PAUSE_CAPS_STRUCT": "<6I", "_BYTE_STRUCT": "<B", "MOVE_STRUCT": "<I6i", "PVT_STRUCT": "<I6i6h6h", "PVT_BATCH_STRUCT": "<HH6h6h6h", "PVT_Q46_STRUCT": "<HH6h6h6I6h6I6h6i", "SET_BAUD_STRUCT": "<I", "FEED_OVERRIDE_STRUCT": "<H", "APP_VERSION_STRUCT": "<H", "STATUS_STRUCT": "<IBB6i6iHB", "LEGACY_STATUS_STRUCT": "<IBB6i6iH", "RX_DIAG_STRUCT": "<10I16s16I"}
 def crc16(d): return _ch(d, 0xFFFF)
 def pack_frame_into(buf, off, kind, seq, payload=b""):
     p = len(payload)
@@ -141,6 +141,18 @@ def decode_nack_reason(x):
     except (TypeError, ValueError): return f"NACK ({x!r})"
     m = __getattr__("NACK_REASON_MESSAGES").get(c)
     return f"Mã {c} — {m}" if m else f"Mã NACK ({c})"
+def home_payload(origin_steps=None):
+    if origin_steps is None: return b""
+    if len(origin_steps) != 6: raise ValueError("HOME")
+    vals = []
+    for x in origin_steps:
+        fx = float(x)
+        if not _isf(fx): raise ValueError("HOME")
+        iv = int(round(fx))
+        if iv < -2147483648 or iv > 2147483647: raise ValueError("HOME")
+        vals.append(iv)
+    return _st("<6i").pack(*vals)
+def pack_home(seq=0, origin_steps=None): return frame(HOME, int(seq) & 0xFF, home_payload(origin_steps))
 def pause_payload(a):
     if len(a) != 6 or any(not 1 <= v <= 200000 for v in a): raise ValueError("PAUSE")
     return _st("<6I").pack(*(int(v) for v in a))

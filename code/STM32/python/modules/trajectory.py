@@ -11,6 +11,9 @@ from .thong_so_robot import (
     Q_MAX_DO as _TS_Q_MAX_DO,
     Q_HOME_DO as _TS_Q_HOME_DO,
     GEAR_RATIOS as _TS_GEAR_RATIOS,
+    MOTOR_PULSES_PER_REV as _TS_MOTOR_PULSES_PER_REV,
+    DEFAULT_MOTOR_RPS as _TS_DEFAULT_MOTOR_RPS,
+    DEFAULT_MOTOR_ACCEL_RPS2 as _TS_DEFAULT_MOTOR_ACCEL_RPS2,
     SAFE_MOTOR_RPS_45V as _TS_SAFE_MOTOR_RPS_45V,
     SAFE_MOTOR_ACCEL_RPS2_45V as _TS_SAFE_MOTOR_ACCEL_RPS2_45V,
     JOINT_REF_INERTIA_KGM2 as _TS_JOINT_REF_INERTIA_KGM2,
@@ -22,9 +25,12 @@ from .thong_so_robot import (
     PVT_VEL_SCALE as _TS_PVT_VEL_SCALE,
     STEP_LIMIT_HZ,
     clamp_motor_rps_for_ppr,
+    copy_k1_limits,
+    get_limit_preset,
     normalize_motor_ppr,
     step_scales,
     steps_per_degree_for_ppr,
+    TRAJ_LIMIT_PRESETS,
 )
 
 
@@ -99,7 +105,7 @@ class MotionLimitError(ValueError):
   phase_tag = f', đoạn {phase}' if phase else ''
   super().__init__(f'{prefix}Trục {axis}{phase_tag}, t={stamp:.3f} s: {label} {actual:.0f} {unit} vượt mức {limit:.0f}. Kiểm tra giới hạn motor đã nhập và bước lấy mẫu d1.')
 PLANNING_ACCEL_LIMIT = 20000
-MOTOR_STEP_PULSES_PER_REV = 400.0
+MOTOR_STEP_PULSES_PER_REV = float(_TS_MOTOR_PULSES_PER_REV)
 _INV_MOTOR_STEP_PULSES_PER_REV = 1.0 / MOTOR_STEP_PULSES_PER_REV
 MAX_MOTOR_RPS = 50000.0 * _INV_MOTOR_STEP_PULSES_PER_REV
 MAX_MOTOR_ACCEL_RPS2 = PLANNING_ACCEL_LIMIT * _INV_MOTOR_STEP_PULSES_PER_REV
@@ -107,10 +113,10 @@ def _check_firmware_caps(rate_limits, accel_limits, _inv_pulses=_INV_MOTOR_STEP_
  """Reject requests the MOVE firmware cannot"""
  for axis, value in enumerate(rate_limits, 1):
   if value > 50000.0:
-   raise ValueError(f'Trục {axis}: giới hạn vận tốc nhập {value * _inv_pulses:.6g} vòng/s ({value:.6g} STEP/s) vượt trần firmware 125 vòng/s (50000 STEP/s) (Firmware v31 limits); không lập lịch hoặc gửi quỹ đạo. Trần này là giới hạn phần mềm, chưa phải giới hạn driver đã đo.')
+   raise ValueError(f'Trục {axis}: giới hạn vận tốc nhập {value * _inv_pulses:.6g} vòng/s ({value:.6g} STEP/s) vượt trần firmware {50000.0 * _inv_pulses:.6g} vòng/s (50000 STEP/s) (Firmware v31 limits); không lập lịch hoặc gửi quỹ đạo. Trần này là giới hạn phần mềm, chưa phải giới hạn driver đã đo.')
  for axis, value in enumerate(accel_limits, 1):
   if value > _accel_lim:
-   raise ValueError(f'Trục {axis}: giới hạn gia tốc nhập {value * _inv_pulses:.6g} vòng/s² ({value:.6g} STEP/s²) vượt trần firmware 50 vòng/s² ({_accel_lim} STEP/s²) (Firmware v31 limits); không lập lịch hoặc gửi quỹ đạo. Trần này là giới hạn phần mềm, chưa phải giới hạn driver đã đo.')
+   raise ValueError(f'Trục {axis}: giới hạn gia tốc nhập {value * _inv_pulses:.6g} vòng/s² ({value:.6g} STEP/s²) vượt trần firmware {_accel_lim * _inv_pulses:.6g} vòng/s² ({_accel_lim} STEP/s²) (Firmware v31 limits); không lập lịch hoặc gửi quỹ đạo. Trần này là giới hạn phần mềm, chưa phải giới hạn driver đã đo.')
 def _axis_limits(values, name):
  _f64 = np.float64
  limits = values if isinstance(values, np.ndarray) and values.dtype == _f64 else np.asarray(values, dtype=_f64)
@@ -1282,7 +1288,7 @@ def _resolve_effective_limits_and_ppr(
   elif not allow_above_hardware:
    cap_rate = np.full(6, float(STEP_LIMIT_HZ), dtype=np.float64)
   else:
-   cap_rate = np.array([float(_TS_PVT_MAX_STEP_HZ)] * 3 + [float(STEP_LIMIT_HZ)] * 3, dtype=np.float64)
+   cap_rate = np.full(6, float(_TS_PVT_MAX_STEP_HZ), dtype=np.float64)
   v_rps_in = raw_rates / ppr_arr
   v_eff_rps = np.minimum(v_rps_in, cap_rate / ppr_arr)
   rates = np.minimum(raw_rates, v_eff_rps * ppr_arr)
@@ -1348,10 +1354,10 @@ def compute_gravity_torque_nm_batch(q_deg, *, payload_mass_kg=0.50, g_m_s2=9.806
  z3x, z3y = (c1_g * s23_g, s1_g * s23_g)
  z4x = c4_g * s1_g - s4_g * (c1_g * c23_g)
  z4y = -c4_g * c1_g - s4_g * (s1_g * c23_g)
- # Khối lượng từng khâu từ SolidWorks CAD SSOT:
- # [0]=Đế/Vai quay (4.777 kg), [1]=Thân cánh tay trên (1.084 kg tại trung điểm o1..o2),
- # [2]=Cụm hộp số sóng + động cơ khuỷu (4.962 kg tại o2), [3]=Ống cẳng tay (2.450 kg tại trung điểm o2..o4),
- # [4]=Cụm cổ tay cầu (1.089 kg tại o4), [5]=Mặt bích + gá bút/tải (0.085 + payload_mass_kg tại trung điểm o4..o6)
+ # Khối lượng từng khâu theo bảng new5.json (Đế tĩnh Link 0 = 1.2641 kg; Link 1..6 = 16.7291 kg; Tổng = 17.9933 kg):
+ # [0]=Đế/Vai quay (7.5041 kg), [1]=Thân cánh tay trên (1.0470 kg tại trung điểm o1..o2),
+ # [2]=Cụm hộp số sóng + động cơ khuỷu (4.7463 kg tại o2), [3]=Ống cẳng tay (2.3141 kg tại trung điểm o2..o4),
+ # [4]=Cụm cổ tay cầu (1.0767 kg tại o4), [5]=Mặt bích + gá bút/tải (0.0409 + payload_mass_kg tại trung điểm o4..o6)
  masses = _ts.CAD_LINK_MASSES_KG
  m_u = float(masses[1])
  m_e = float(masses[2])
@@ -1474,7 +1480,7 @@ def apply_openloop_torsional_compliance_ff(
  return q_out
 
 
-def compute_trajectory_safe_feed_override_max_pct(pts, *, pulses_per_rev=400.0, motor_ppr=None, max_pct=150.0):
+def compute_trajectory_safe_feed_override_max_pct(pts, *, pulses_per_rev=MOTOR_STEP_PULSES_PER_REV, motor_ppr=None, max_pct=150.0):
  """Tính ngưỡng Feed Override (%) tối đa không vượt trần vận tốc (v_cap/v_pk) lẫn trần gia tốc bậc hai sqrt(a_cap/a_pk) @ 45V."""
  arr = np.asarray(pts, dtype=np.float64)
  if arr.ndim != 2 or arr.shape[1] < 7 or len(arr) < 3:
@@ -1609,8 +1615,10 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=
   max_rate, max_accel, scales=steps_per_degree, pulses_per_rev=pulses_per_rev, motor_ppr=motor_ppr,
   allow_above_hardware=allow_above_hardware, v_max_rps=v_max_rps, a_max_rps2=a_max_rps2, max_step_hz=max_step_hz,
  )
- eff_v_rps_max = max(float(v_max_rps) if v_max_rps is not None else 0.0, float(np.max(rates / ppr_arr)))
- eff_a_rps2_max = max(float(a_max_rps2) if a_max_rps2 is not None else 0.0, float(np.max(accels / ppr_arr)))
+ _v_max_in = max(normalize_motor_ppr(v_max_rps, name='v_max_rps')) if v_max_rps is not None else 0.0
+ _a_max_in = max(normalize_motor_ppr(a_max_rps2, name='a_max_rps2')) if a_max_rps2 is not None else 0.0
+ eff_v_rps_max = max(float(_v_max_in), float(np.max(rates / ppr_arr)))
+ eff_a_rps2_max = max(float(_a_max_in), float(np.max(accels / ppr_arr)))
  use_comfort_c23 = (not bool(enable_toppra)) and (eff_v_rps_max <= 60.0 + 1e-06) and (eff_a_rps2_max <= 20.0 + 1e-06)
  if raw_data is not None and (isinstance(raw_data, dict) and ('csv_points' in raw_data or 'points' in raw_data) or ((isinstance(raw_data, (list, tuple, np.ndarray)) or hasattr(raw_data, '__array__') or type(raw_data).__name__ == 'TrajectoryPoints') and hasattr(raw_data, '__len__') and (len(raw_data) > 0) and hasattr(raw_data[0], '__len__') and (len(raw_data[0]) >= 7))):
   pts = raw_data.get('csv_points', raw_data.get('points')) if isinstance(raw_data, dict) else raw_data
@@ -5641,6 +5649,490 @@ def encode_pvt_stream(points_or_q, steps_per_degree=None, *, dt_frame=0.010, app
    crc = _crc_hqx(memoryview(body)[2:], 0xFFFF)
    frames.append(body + pack_crc(crc))
  return {'pvt_segments': pvt_segments, 'frames': frames, 'points': pts_checked}
+
+
+def validate_excel_trajectory(
+    path_or_raw,
+    spacing_mm: float = 2.0,
+    *,
+    q_home_deg=None,
+    check_workspace: bool = True,
+    check_clearance: bool = True,
+) -> dict:
+    """Kiểm tra file Excel/CSV hoặc dữ liệu D2 trong RAM: giải IK, kiểm tra giới hạn khớp & bước nội suy d (mm)."""
+    from . import trajectory_legacy as old
+    from . import dh_nghich as dhn
+    from . import dh_thuan as dht
+
+    d_val = float(spacing_mm.strip().replace(',', '.')) if isinstance(spacing_mm, str) else float(spacing_mm)
+    if not math.isfinite(d_val) or d_val <= 0.0:
+        raise ValueError(f'Bước nội suy d (mm) phải là số dương hữu hạn, nhận được {spacing_mm!r}')
+
+    q_home_use = _TS_Q_HOME_DO if q_home_deg is None else tuple(float(x) for x in q_home_deg)
+    if len(q_home_use) != 6 or not all(math.isfinite(x) for x in q_home_use):
+        raise ValueError(f'q_home_deg phải gồm 6 góc hữu hạn, nhận được {q_home_deg!r}')
+
+    if isinstance(path_or_raw, dict) and 'input_P' in path_or_raw and 'input_RPY' in path_or_raw:
+        raw = dict(path_or_raw)
+        if 'input_rows' not in raw:
+            raw['input_rows'] = list(range(2, 2 + len(raw['input_P'])))
+        if 'worksheet' not in raw:
+            raw['worksheet'] = 'RAM_D2'
+    elif isinstance(path_or_raw, dict) and ('csv_points' in path_or_raw or 'points' in path_or_raw):
+        pts_csv = path_or_raw.get('csv_points', path_or_raw.get('points'))
+        raw = old._csv_points_to_raw(pts_csv)
+    elif path_or_raw and str(path_or_raw).lower().endswith('.csv'):
+        pts_csv = load_csv(path_or_raw)
+        raw = old._csv_points_to_raw(pts_csv)
+    else:
+        raw = old.doc_d1_realtime_excel(path_or_raw)
+
+    raw_p = np.ascontiguousarray(raw['input_P'], dtype=np.float64)
+    raw_rpy = np.ascontiguousarray(raw['input_RPY'], dtype=np.float64)
+    raw_rows = list(raw['input_rows'])
+    if raw_p.ndim != 2 or raw_p.shape[1] != 3 or raw_rpy.shape != raw_p.shape or len(raw_p) < 2:
+        raise ValueError('Quỹ đạo D2 cần ít nhất 2 điểm XYZ/RPY hợp lệ')
+
+    _, raw_errs, _ = old.giai_ik(raw_p, raw_rpy, q_home_use)
+    old._bao_loi_ik(None, raw_p, raw_errs, [])
+
+    d1_res = old.tao_d1_theo_buoc(raw_p, raw_rpy, raw_rows, d_val)
+    q_rad, errors, jumps = old.giai_ik(d1_res['P'], d1_res['RPY'], q_home_use)
+    old._bao_loi_ik(None, d1_res['P'], errors, jumps)
+
+    q_deg = np.degrees(q_rad)
+    if not np.all(np.isfinite(q_deg)):
+        raise ValueError('Nghiệm IK chứa giá trị không hữu hạn')
+    _, _, q_min_tol, q_max_tol = _get_q_limit_arrays()
+    over_mask = (q_deg < q_min_tol[None, :]) | (q_deg > q_max_tol[None, :])
+    if np.any(over_mask):
+        bad_pt, bad_ax = np.argwhere(over_mask)[0]
+        raise ValueError(
+            f'Điểm {int(bad_pt) + 1} vượt giới hạn khớp K{int(bad_ax) + 1}: {float(q_deg[bad_pt, bad_ax]):.2f}°'
+        )
+
+    warnings = []
+    if check_workspace:
+        try:
+            ws_res = dht.check_workspace_and_self_collision_batch(q_rad)
+            if not ws_res.get('all_in_workspace', True):
+                warnings.append('Điểm quỹ đạo tiếp cận biên vùng làm việc')
+            if not ws_res.get('all_no_self_collision', True):
+                warnings.append('Cấu hình góc khớp gần khoảng cách tối thiểu liên đốt')
+        except Exception:
+            pass
+
+    w_min = None
+    try:
+        w_arr = dhn.compute_manipulability_batch(q_rad)
+        if w_arr is not None and len(w_arr) > 0:
+            w_min = float(np.min(w_arr))
+    except Exception:
+        w_min = None
+
+    wc_res = None
+    if check_clearance:
+        try:
+            wc_res = check_trajectory_workspace_clearance(q_deg)
+            if isinstance(wc_res, dict) and not wc_res.get('ok', True):
+                warnings.append(
+                    f"Khoảng sáng sàn/đế thấp (Z_min={wc_res.get('min_tcp_z_mm', 0.0):.1f} mm, "
+                    f"Hở đế={wc_res.get('min_base_clearance_mm', 0.0):.1f} mm)"
+                )
+        except Exception:
+            wc_res = None
+
+    t_prev = np.asarray(d1_res['t'], dtype=np.float64)
+    checked_pts = list(zip(t_prev.tolist(), *q_deg.T.tolist()))
+    s_mm = d1_res.get('s_mm')
+    d2_len = float(s_mm[-1]) if (s_mm is not None and len(s_mm) > 0) else 0.0
+    max_jump = float(np.max(np.linalg.norm(np.diff(raw_p, axis=0), axis=1))) if len(raw_p) >= 2 else 0.0
+    return {
+        'ok': True,
+        'points': checked_pts,
+        'raw_data': raw,
+        'worksheet': raw.get('worksheet', 'POINTS_XYZ_MM'),
+        'input_points': int(len(raw_p)),
+        'num_points': int(len(checked_pts)),
+        'spacing_mm': float(d_val),
+        'length_mm': d2_len,
+        'max_jump_mm': max_jump,
+        'min_manipulability': w_min,
+        'clearance': wc_res,
+        'warnings': warnings,
+    }
+
+
+def normalize_advanced_ui_config(cfg=None) -> dict:
+    """Chuẩn hóa dict cấu hình nâng cao UI gọn (Mục 21.3) thành từ điển tham số hợp lệ 100%."""
+    if cfg is not None and not isinstance(cfg, dict):
+        raise ValueError(f'cfg phải là dict hoặc None, nhận được {type(cfg).__name__}')
+    raw = dict(cfg) if cfg else {}
+
+    def _to_bool(val, default):
+        if val is None:
+            return bool(default)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        low = str(val).strip().lower()
+        if low in ('1', 'true', 'yes', 'on', 'bat', 'bật', 'có'):
+            return True
+        if low in ('0', 'false', 'no', 'off', 'tat', 'tắt', 'không', 'khong', ''):
+            return False
+        return bool(val)
+
+    ppr_raw = raw.get('ppr', 400.0)
+    if isinstance(ppr_raw, str):
+        tok_ppr = ppr_raw.strip().replace(',', '.').split()
+        ppr_raw = float(tok_ppr[0]) if tok_ppr else 400.0
+    ppr_vec = normalize_motor_ppr(ppr_raw, name='ppr')
+    ppr_out = float(ppr_vec[0]) if len(set(ppr_vec)) == 1 else ppr_vec
+
+    k6_raw = raw.get('k6_ppr', None)
+    k6_val = None
+    if k6_raw is not None:
+        if isinstance(k6_raw, bool):
+            raise ValueError(f'k6_ppr không hợp lệ: {k6_raw!r}')
+        if isinstance(k6_raw, (int, float)):
+            fv6 = float(k6_raw)
+            if not math.isfinite(fv6) or fv6 <= 0.0:
+                raise ValueError(f'k6_ppr phải > 0, nhận được {k6_raw!r}')
+            k6_val = fv6
+        else:
+            low6 = str(k6_raw).strip().lower()
+            if low6 not in ('', 'none', 'theo chung', 'chung', 'auto', 'mặc định', 'mac dinh'):
+                fv6 = float(low6.replace(',', '.').split()[0])
+                if not math.isfinite(fv6) or fv6 <= 0.0:
+                    raise ValueError(f'k6_ppr phải > 0, nhận được {k6_raw!r}')
+                k6_val = fv6
+    axis_pprs = tuple(ppr_vec[:5]) + (float(k6_val) if k6_val is not None else float(ppr_vec[5]),)
+
+    pen_delay_raw = raw.get('pen_delay_mm', raw.get('brush_lag_mm', 0.0))
+    if pen_delay_raw is None or (isinstance(pen_delay_raw, str) and not pen_delay_raw.strip()):
+        pen_delay_mm = 0.0
+    else:
+        if isinstance(pen_delay_raw, bool):
+            raise ValueError(f'pen_delay_mm không hợp lệ: {pen_delay_raw!r}')
+        pen_delay_mm = float(str(pen_delay_raw).strip().replace(',', '.')) if isinstance(pen_delay_raw, str) else float(pen_delay_raw)
+    if not math.isfinite(pen_delay_mm) or pen_delay_mm < 0.0 or pen_delay_mm > 6.0:
+        raise ValueError(f'pen_delay_mm phải trong [0.0, 6.0] mm, nhận được {pen_delay_raw!r}')
+
+    use_pvt_0x26 = _to_bool(raw.get('use_pvt_0x26', raw.get('use_pvt', True)), True)
+    merge_pvt = _to_bool(raw.get('merge_pvt', raw.get('adaptive_coalesce', True)), True)
+    precompute_q46_0x2a = _to_bool(raw.get('precompute_q46_0x2a', raw.get('use_host_q46', True)), True)
+    topp_ra_45v = _to_bool(raw.get('topp_ra_45v', raw.get('enable_toppra', False)), False)
+
+    pm_raw = raw.get('pvt_period_mode', 'Tự động (Auto)')
+    dt_s = None
+    pvt_period_mode = 'Tự động (Auto)'
+    if pm_raw is not None:
+        if isinstance(pm_raw, (int, float)) and not isinstance(pm_raw, bool):
+            fv_p = float(pm_raw)
+            if 0.002 <= fv_p <= 0.060:
+                dt_s = fv_p
+            elif 2.0 <= fv_p <= 60.0:
+                dt_s = fv_p * 1e-3
+            else:
+                raise ValueError(f'pvt_period_mode ngoài [2..60 ms], nhận được {pm_raw!r}')
+        else:
+            s_pm = str(pm_raw).strip().lower()
+            if not s_pm or ('auto' in s_pm) or ('tự' in s_pm) or ('tu dong' in s_pm):
+                dt_s = None
+            elif '250 hz' in s_pm or '0.004' in s_pm or s_pm in ('4', '4ms', '4 ms') or s_pm.startswith(('4 ', '4ms')):
+                dt_s = 0.004
+            elif '200 hz' in s_pm or '0.005' in s_pm or s_pm in ('5', '5ms', '5 ms') or s_pm.startswith(('5 ', '5ms')):
+                dt_s = 0.005
+            elif '100 hz' in s_pm or '0.01' in s_pm or s_pm in ('10', '10ms', '10 ms') or s_pm.startswith(('10 ', '10ms')):
+                dt_s = 0.010
+            elif '50 hz' in s_pm or '0.02' in s_pm or s_pm in ('20', '20ms', '20 ms') or s_pm.startswith(('20 ', '20ms')):
+                dt_s = 0.020
+            else:
+                tok_pm = s_pm.replace('(', ' ').replace(')', ' ').replace('ms', ' ').replace(',', '.').split()
+                if not tok_pm:
+                    raise ValueError(f'pvt_period_mode không hợp lệ: {pm_raw!r}')
+                fv_p = float(tok_pm[0])
+                dt_s = fv_p if 0.002 <= fv_p <= 0.060 else (fv_p * 1e-3 if 2.0 <= fv_p <= 60.0 else None)
+                if dt_s is None:
+                    raise ValueError(f'pvt_period_mode ngoài [2..60 ms], nhận được {pm_raw!r}')
+    if dt_s is not None:
+        if abs(dt_s - 0.004) < 1e-6:
+            pvt_period_mode = '4 ms (250 Hz)'
+        elif abs(dt_s - 0.005) < 1e-6:
+            pvt_period_mode = '5 ms (200 Hz)'
+        elif abs(dt_s - 0.010) < 1e-6:
+            pvt_period_mode = '10 ms (100 Hz)'
+        elif abs(dt_s - 0.020) < 1e-6:
+            pvt_period_mode = '20 ms (50 Hz)'
+        else:
+            pvt_period_mode = f'{dt_s * 1000.0:g} ms ({int(round(1.0 / dt_s))} Hz)'
+
+    sh_raw = raw.get('input_shaper', raw.get('shaper_mode', 'OFF'))
+    if sh_raw is None or sh_raw is False:
+        shaper_mode = 'OFF'
+    elif sh_raw is True:
+        shaper_mode = 'ZVD'
+    else:
+        s_sh = str(sh_raw).strip().lower()
+        if s_sh in ('', '0', 'off', 'none', 'false', 'tat', 'tắt'):
+            shaper_mode = 'OFF'
+        elif 'ei' in s_sh or 'extra' in s_sh or '28%' in s_sh:
+            shaper_mode = 'EI'
+        elif 'zvd' in s_sh or '16.6' in s_sh or s_sh in ('1', 'true', 'on', 'bat', 'bật'):
+            shaper_mode = 'ZVD'
+        else:
+            raise ValueError(f'input_shaper không hợp lệ: {sh_raw!r}')
+
+    cb_raw = raw.get('corner_blend_g2_mm', raw.get('corner_blend_mm', 0.0))
+    if cb_raw is None or cb_raw is False:
+        corner_blend_g2_mm = 0.0
+    elif isinstance(cb_raw, (int, float)):
+        corner_blend_g2_mm = float(cb_raw)
+    else:
+        s_cb = str(cb_raw).strip().lower()
+        if s_cb in ('', '0', '0.0', 'off', 'none', 'tat', 'tắt', 'gốc', 'goc'):
+            corner_blend_g2_mm = 0.0
+        else:
+            toks_cb = s_cb.replace('(', ' ').replace(')', ' ').replace('gốc', ' ').replace('goc', ' ').replace('mm', ' ').replace(',', '.').split()
+            corner_blend_g2_mm = float(toks_cb[0]) if toks_cb else 0.0
+    if not math.isfinite(corner_blend_g2_mm) or corner_blend_g2_mm < 0.0 or corner_blend_g2_mm > 5.0:
+        raise ValueError(f'corner_blend_g2_mm phải trong [0.0, 5.0] mm, nhận được {cb_raw!r}')
+
+    cc_raw = raw.get('compliance_comp', raw.get('compliance_ff_scale', 0.0))
+    if cc_raw is None or cc_raw is False:
+        compliance_comp = 0.0
+    elif isinstance(cc_raw, (int, float)):
+        fv_cc = float(cc_raw)
+        if not math.isfinite(fv_cc) or fv_cc < 0.0:
+            raise ValueError(f'compliance_comp không hợp lệ: {cc_raw!r}')
+        compliance_comp = fv_cc / 100.0 if fv_cc > 2.5 else fv_cc
+    else:
+        s_cc = str(cc_raw).strip().lower()
+        if s_cc in ('', '0', '0.0', '0%', 'off', 'none', 'tat', 'tắt', 'tắt (0%)', 'tat (0%)'):
+            compliance_comp = 0.0
+        else:
+            has_pct = '%' in s_cc
+            toks_cc = [t for t in s_cc.replace('chuẩn', ' ').replace('chuan', ' ').replace('tắt', ' ').replace('tat', ' ').replace('(', ' ').replace(')', ' ').replace('%', ' ').replace(',', '.').split() if t]
+            fv_cc = float(toks_cc[0]) if toks_cc else 0.0
+            compliance_comp = (fv_cc * 0.01) if (has_pct or fv_cc > 2.5) else fv_cc
+    if not math.isfinite(compliance_comp) or compliance_comp < 0.0 or compliance_comp > 2.0:
+        raise ValueError(f'compliance_comp phải trong [0.0, 2.0], nhận được {cc_raw!r}')
+
+    d6_raw = raw.get('pen_d6_mm', raw.get('dh_profile', None))
+    pen_d6_mm = None
+    dh_profile = None
+    if d6_raw is not None:
+        if isinstance(d6_raw, bool):
+            raise ValueError(f'pen_d6_mm không hợp lệ: {d6_raw!r}')
+        if isinstance(d6_raw, (int, float)):
+            fv_d6 = float(d6_raw)
+            if not math.isfinite(fv_d6) or fv_d6 <= 0.0 or fv_d6 > 600.0:
+                raise ValueError(f'pen_d6_mm phải trong (0, 600] mm, nhận được {d6_raw!r}')
+            pen_d6_mm = fv_d6
+            dh_profile = 'standard_136' if abs(fv_d6 - 136.0) < 1e-6 else ('solidworks_2024_brush_258' if abs(fv_d6 - 258.6148) < 0.02 else f'custom_d6_{fv_d6:g}')
+        else:
+            s_d6 = str(d6_raw).strip().lower()
+            if s_d6 in ('', 'none', 'active', 'hiện hành', 'mặc định'):
+                pen_d6_mm = None
+            elif '136' in s_d6 or 'standard' in s_d6 or 'flange' in s_d6 or 'chuẩn' in s_d6:
+                pen_d6_mm = 136.0
+                dh_profile = 'standard_136'
+            elif '258' in s_d6 or 'cad' in s_d6 or 'solidworks' in s_d6 or 'brush' in s_d6:
+                pen_d6_mm = 258.6148
+                dh_profile = 'solidworks_2024_brush_258'
+            else:
+                tok_d6 = s_d6.replace('mm', ' ').replace(',', '.').split()
+                fv_d6 = float(tok_d6[0])
+                if not math.isfinite(fv_d6) or fv_d6 <= 0.0 or fv_d6 > 600.0:
+                    raise ValueError(f'pen_d6_mm phải trong (0, 600] mm, nhận được {d6_raw!r}')
+                pen_d6_mm = fv_d6
+                dh_profile = f'custom_d6_{fv_d6:g}'
+
+    return {
+        'ppr': ppr_out,
+        'k6_ppr': k6_val,
+        'pen_delay_mm': float(pen_delay_mm),
+        'use_pvt_0x26': bool(use_pvt_0x26),
+        'merge_pvt': bool(merge_pvt),
+        'precompute_q46_0x2a': bool(precompute_q46_0x2a),
+        'pvt_period_mode': pvt_period_mode,
+        'input_shaper': shaper_mode,
+        'corner_blend_g2_mm': float(corner_blend_g2_mm),
+        'compliance_comp': float(compliance_comp),
+        'pen_d6_mm': pen_d6_mm,
+        'topp_ra_45v': bool(topp_ra_45v),
+        'axis_pprs': axis_pprs,
+        'dt_s': dt_s,
+        'shaper_mode': shaper_mode,
+        'enable_zvd': shaper_mode in ('ZVD', 'EI'),
+        'dh_profile': dh_profile,
+    }
+
+
+def plan_trajectory_for_ui(
+    path_or_raw,
+    *,
+    spacing_mm: float = 2.0,
+    v_max_rps=_TS_DEFAULT_MOTOR_RPS,
+    a_max_rps2=_TS_DEFAULT_MOTOR_ACCEL_RPS2,
+    motor_ppr=MOTOR_STEP_PULSES_PER_REV,
+    manual_timing: bool = False,
+    phase_durations=None,
+    use_pvt: bool = True,
+    dt_s: float | None = None,
+    shaper_mode: str = 'OFF',
+    enable_zvd: bool | None = None,
+    corner_blend_mm: float = 0.0,
+    brush_lag_mm: float = 0.0,
+    compliance_ff_scale: float = 0.0,
+    adv_cfg=None,
+) -> dict:
+    """Lập lịch quỹ đạo 3 đoạn (d1, d2, d3) chuẩn cho UI gọn: tự tính T hoặc nhập tay từng đoạn (để trống = tự tính)."""
+    d_val = float(spacing_mm.strip().replace(',', '.')) if isinstance(spacing_mm, str) else float(spacing_mm)
+    if not math.isfinite(d_val) or d_val <= 0.0:
+        raise ValueError(f'Bước nội suy d (mm) phải là số dương hữu hạn, nhận được {spacing_mm!r}')
+
+    adv_norm = normalize_advanced_ui_config(adv_cfg) if adv_cfg is not None else None
+    if adv_norm is not None:
+        motor_ppr = adv_norm['axis_pprs']
+        use_pvt = adv_norm['use_pvt_0x26']
+        if dt_s is None and adv_norm['dt_s'] is not None:
+            dt_s = adv_norm['dt_s']
+        shaper_mode = adv_norm['shaper_mode']
+        enable_zvd = adv_norm['enable_zvd']
+        corner_blend_mm = adv_norm['corner_blend_g2_mm']
+        brush_lag_mm = adv_norm['pen_delay_mm']
+        compliance_ff_scale = adv_norm['compliance_comp']
+        eff_toppra = adv_norm['topp_ra_45v']
+        eff_merge_pvt = adv_norm['merge_pvt']
+    else:
+        eff_toppra = False
+        eff_merge_pvt = False
+
+    v_vec = normalize_motor_ppr(v_max_rps, name='v_max_rps')
+    a_vec = normalize_motor_ppr(a_max_rps2, name='a_max_rps2')
+    ppr_vec = normalize_motor_ppr(motor_ppr, name='motor_ppr')
+    scales = step_scales(ppr_vec)
+    rates = tuple(float(v) * float(p) for v, p in zip(v_vec, ppr_vec))
+    accels = tuple(float(a) * float(p) for a, p in zip(a_vec, ppr_vec))
+    allow_hw = bool(use_pvt) or (max(ppr_vec) > 400.0 + 1e-6)
+    dt_use = (0.010 if use_pvt else 0.030) if dt_s is None else float(dt_s)
+    ppr_arg = float(ppr_vec[0]) if len(set(ppr_vec)) == 1 else ppr_vec
+
+    raw_data = path_or_raw if isinstance(path_or_raw, dict) else None
+    ex_path = '' if raw_data is not None else path_or_raw
+    info = {}
+    base_points = excel_cycle(
+        ex_path,
+        spacing_mm=d_val,
+        dt_s=dt_use,
+        steps_per_degree=scales,
+        info=info,
+        max_rate=rates,
+        max_accel=accels,
+        allow_above_hardware=allow_hw,
+        raw_data=raw_data,
+        enable_toppra=eff_toppra,
+        enable_zvd=enable_zvd,
+        shaper_mode=shaper_mode,
+        brush_lag_mm=brush_lag_mm,
+        motor_ppr=ppr_arg,
+        v_max_rps=v_vec,
+        a_max_rps2=a_vec,
+        corner_blend_mm=corner_blend_mm,
+        compliance_ff_scale=compliance_ff_scale,
+    )
+    base_durations = tuple(float(x) for x in info['optimized_durations'])
+    base_segments = list(info.get('segments') or [])
+
+    final_points = base_points
+    final_segments = base_segments
+    final_durations = base_durations
+    final_info = dict(info)
+    manual_flags = [False, False, False]
+
+    if manual_timing:
+        req_seq = (None, None, None) if phase_durations is None else tuple(phase_durations)
+        if len(req_seq) != 3:
+            raise ValueError(f'phase_durations phải có đúng 3 phần tử (d1, d2, d3), nhận được {len(req_seq)}')
+        resolved_req = []
+        for idx_p, (req_raw, auto_d) in enumerate(zip(req_seq, base_durations), 1):
+            is_blank = req_raw is None or (isinstance(req_raw, str) and not req_raw.strip())
+            if is_blank:
+                resolved_req.append(round(float(auto_d) * 100000.0) * 1e-5)
+            else:
+                try:
+                    t_val = float(req_raw.strip().replace(',', '.')) if isinstance(req_raw, str) else float(req_raw)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(f'Thời gian đoạn d{idx_p} không hợp lệ: {req_raw!r}') from exc
+                if not math.isfinite(t_val) or t_val <= 0.0:
+                    raise ValueError(f'Thời gian đoạn d{idx_p} phải > 0, nhận được {req_raw!r}')
+                resolved_req.append(t_val)
+                manual_flags[idx_p - 1] = True
+
+        if any(manual_flags) and any(abs(r - a) > 1e-6 for r, a in zip(resolved_req, base_durations)):
+            retime_info = {}
+            pre_zvd_7 = info.get('pre_zvd_points')
+            final_points, final_segments, _ = retime_phases(
+                base_points,
+                base_durations,
+                tuple(resolved_req),
+                scales,
+                rates,
+                accels,
+                allow_above_hardware=allow_hw,
+                motor_ppr=ppr_arg,
+                pre_zvd_points=pre_zvd_7 if info.get('zvd_enabled') else None,
+                enable_zvd=bool(info.get('zvd_enabled', False)),
+                zvd_f_hz=float(info.get('zvd_f_hz', _TS_HARMONIC_F_NOM_HZ)),
+                zvd_zeta=float(info.get('zvd_zeta', _TS_HARMONIC_ZETA)),
+                dt_s=dt_use if use_pvt else None,
+                info=retime_info,
+                shaper_mode=info.get('shaper_mode', shaper_mode),
+            )
+            final_durations = tuple(float(x) for x in resolved_req)
+            final_info.update(retime_info)
+
+    if not final_segments:
+        final_segments = list(
+            to_segments(final_points, scales, max_rate=rates, max_accel=accels, allow_above_hardware=allow_hw)
+        )
+
+    pvt_segments = None
+    if use_pvt:
+        pvt_segments = list(
+            to_pvt_segments(
+                final_points,
+                scales,
+                max_rate=rates,
+                slot_us=_TS_PVT_SLOT_US,
+                vel_scale=1.0,
+                adaptive_coalesce=eff_merge_pvt,
+            )
+        )
+
+    total_time_s = float(final_points[-1][0]) if final_points else 0.0
+    out_dict = {
+        'points': final_points,
+        'segments': final_segments,
+        'pvt_segments': pvt_segments,
+        'durations': final_durations,
+        'auto_durations': base_durations,
+        'total_time_s': total_time_s,
+        'manual_timing': bool(manual_timing),
+        'manual_phases': tuple(manual_flags),
+        'v_rps': v_vec,
+        'a_rps2': a_vec,
+        'motor_ppr': ppr_vec,
+        'spacing_mm': float(d_val),
+        'info': final_info,
+    }
+    if adv_norm is not None:
+        out_dict['adv_cfg'] = adv_norm
+    return out_dict
+
+
 def __getattr__(name):
  if name == 'MOVE_STRUCT_DTYPE':
   val = _get_move_struct_dtype()

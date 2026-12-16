@@ -202,14 +202,30 @@ class FastBlitAxisCache:
         try:
             if self.is_dirty or self.bg_cache is None:
                 vis_states = [bool(getattr(a, 'get_visible', lambda: True)()) for a in arts]
+                pinned_arts = list(getattr(self.ax, '_pinned_cursor_artists', ()) or ())
+                pinned_vis = [bool(getattr(p, 'get_visible', lambda: False)()) for p in pinned_arts]
+                hover_arts = list(getattr(self.ax, '_hover_cursor_artists', ()) or ())
+                hover_vis = [bool(getattr(h, 'get_visible', lambda: False)()) for h in hover_arts]
                 for a in arts:
                     if hasattr(a, 'set_visible'):
                         a.set_visible(False)
+                for p in pinned_arts:
+                    if hasattr(p, 'set_visible'):
+                        p.set_visible(False)
+                for h in hover_arts:
+                    if hasattr(h, 'set_visible'):
+                        h.set_visible(False)
                 self.canvas.draw()
                 self.bg_cache = self.canvas.copy_from_bbox(self.ax.bbox)
                 for a, v in zip(arts, vis_states):
                     if hasattr(a, 'set_visible'):
                         a.set_visible(v)
+                for p, pv in zip(pinned_arts, pinned_vis):
+                    if hasattr(p, 'set_visible'):
+                        p.set_visible(pv)
+                for h, hv in zip(hover_arts, hover_vis):
+                    if hasattr(h, 'set_visible'):
+                        h.set_visible(hv)
                 self.is_dirty = False
             self.canvas.restore_region(self.bg_cache)
             proj_cache = self._col_proj_cache
@@ -222,6 +238,12 @@ class FastBlitAxisCache:
                             if p_key[1] is not None:
                                 proj_cache[id(a)] = p_key
                     self.ax.draw_artist(a)
+            for p in (getattr(self.ax, '_pinned_cursor_artists', ()) or ()):
+                if getattr(p, 'get_visible', lambda: False)():
+                    self.ax.draw_artist(p)
+            for h in (getattr(self.ax, '_hover_cursor_artists', ()) or ()):
+                if getattr(h, 'get_visible', lambda: False)():
+                    self.ax.draw_artist(h)
             self.canvas.blit(self.ax.bbox)
             return True
         except Exception:
@@ -250,16 +272,28 @@ class FastCursorScrubber:
             self.marker_artist.set_data(self._pt_x, self._pt_y)
     def scrub_to(self, index, current_pos=None):
         if current_pos is not None:
-            if len(current_pos) >= 3:
+            try:
+                n_pos = len(current_pos)
+            except TypeError:
+                n_pos = 0
+            if n_pos >= 3:
                 self.update_point_fast(current_pos[0], current_pos[1], current_pos[2])
-            else:
+            elif n_pos >= 2:
                 self.update_point_fast(current_pos[0], current_pos[1])
         if self.trail_artist is not None and self.sample_indexes is not None and self.path_points is not None:
+            pts = np.asarray(self.path_points)
+            if pts.ndim != 2 or pts.shape[0] == 0 or pts.shape[1] < 2:
+                return
             count = int(self.sample_indexes.searchsorted(index, side="right"))
             if count != self.last_reached_count:
                 self.last_reached_count = count
-                sub = self.path_points[:count]
-                if self._trail_has_3d:
+                sub = pts[:count]
+                if len(sub) == 0:
+                    if self._trail_has_3d:
+                        self.trail_artist.set_data_3d([], [], [])
+                    else:
+                        self.trail_artist.set_data([], [])
+                elif self._trail_has_3d and pts.shape[1] >= 3:
                     self.trail_artist.set_data_3d(sub[:, 0], sub[:, 1], sub[:, 2])
                 else:
                     self.trail_artist.set_data(sub[:, 0], sub[:, 1])
@@ -1444,16 +1478,19 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     )
     win = tk.Toplevel(root)
     win.title(title)
-    win.geometry("1200x760+20+20")
-    top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 4))
+    win.geometry(_compute_dpi_safe_geometry(root, 1180, 740, 20, 20))
+    top_ctrl = ttk.Frame(win, padding=(10, 4, 10, 2))
     top_ctrl.pack(fill="x")
     top_ctrl_row1 = ttk.Frame(top_ctrl)
     top_ctrl_row1.pack(fill="x", pady=(0, 2))
     top_ctrl_row2 = ttk.Frame(top_ctrl)
-    top_ctrl_row2.pack(fill="x")
+    top_ctrl_row2.pack(fill="x", pady=(0, 2))
+    top_ctrl_row3 = ttk.Frame(top_ctrl)
+    top_ctrl_row3.pack(fill="x")
     win.top_ctrl = top_ctrl
     win.top_ctrl_row1 = top_ctrl_row1
     win.top_ctrl_row2 = top_ctrl_row2
+    win.top_ctrl_row3 = top_ctrl_row3
     show_calc = tk.BooleanVar(value=True)
     show_stm = tk.BooleanVar(value=True)
     show_enc = tk.BooleanVar(value=True)
@@ -1474,15 +1511,15 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     show_ellipsoid = tk.BooleanVar(value=False)
     ttk.Checkbutton(top_ctrl_row2, text="Elip linh hoạt", variable=show_ellipsoid, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_curvature = tk.BooleanVar(value=False)
-    ttk.Checkbutton(top_ctrl_row2, text="Độ cong (Heatmap)", variable=show_curvature, command=_on_toggle_visibility).pack(side="left", padx=3)
+    ttk.Checkbutton(top_ctrl_row3, text="Độ cong (Heatmap)", variable=show_curvature, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_speed_heatmap = tk.BooleanVar(value=False)
-    ttk.Checkbutton(top_ctrl_row2, text="Tốc độ TCP (Heatmap)", variable=show_speed_heatmap, command=_on_toggle_visibility).pack(side="left", padx=3)
+    ttk.Checkbutton(top_ctrl_row3, text="Tốc độ TCP (Heatmap)", variable=show_speed_heatmap, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_error_hud = tk.BooleanVar(value=True)
-    ttk.Checkbutton(top_ctrl_row2, text="Bảng sai lệch (HUD)", variable=show_error_hud, command=_on_toggle_visibility).pack(side="left", padx=3)
+    ttk.Checkbutton(top_ctrl_row3, text="Bảng sai lệch (HUD)", variable=show_error_hud, command=_on_toggle_visibility).pack(side="left", padx=3)
     show_tcp_frame = tk.BooleanVar(value=False)
-    ttk.Checkbutton(top_ctrl_row2, text="Tam diện TCP", variable=show_tcp_frame, command=_on_toggle_visibility).pack(side="left", padx=3)
+    ttk.Checkbutton(top_ctrl_row3, text="Tam diện TCP", variable=show_tcp_frame, command=_on_toggle_visibility).pack(side="left", padx=3)
     robot3d_mode_badge_var = tk.StringVar(master=win, value="")
-    ttk.Label(top_ctrl_row2, textvariable=robot3d_mode_badge_var, foreground="#0f766e").pack(side="left", padx=6)
+    ttk.Label(top_ctrl_row3, textvariable=robot3d_mode_badge_var, foreground="#0f766e").pack(side="left", padx=6)
     _ellip_t_arr = np.linspace(0.0, 2.0 * 3.141592653589793, 36)
     _ellip_cos_t = np.cos(_ellip_t_arr)
     _ellip_sin_t = np.sin(_ellip_t_arr)
@@ -2166,7 +2203,7 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         for _tg, _fv, _ta in (("calc", show_calc, trail_calc), ("stm", show_stm, trail_stm), ("enc", show_enc, trail_enc)):
             _last_trail_draw_sig_w.pop(_tg, None)
             _tr_p = _saved_trails.get(_tg, [])
-            if bool(_fv.get()) and bool(show_trail.get()) and len(_tr_p) > 0:
+            if bool(_fv.get()) and bool(show_tcp.get()) and len(_tr_p) > 0:
                 _arr_p = _tr_p if (isinstance(_tr_p, np.ndarray) and _tr_p.dtype == np.float64) else np.asarray(_tr_p, dtype=np.float64)
                 if _arr_p.size > 0 and not (float(np.sum(_arr_p)) * 0.0 == 0.0):
                     _arr_p = _arr_p[np.all(np.isfinite(_arr_p), axis=1)]
@@ -2661,6 +2698,813 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     win.get_tcp_orientation = get_tcp_orientation
     win.get_tcp_pose = get_tcp_pose
     return win
+def _extract_times(payload):
+    if isinstance(payload, dict):
+        for k in ("times", "t_plan", "t_calc", "calc_times", "t_stm", "stm_times", "t_enc", "enc_times"):
+            v = payload.get(k)
+            if v is not None:
+                return v
+        return None
+    if isinstance(payload, (tuple, list)) and len(payload) > 0:
+        return payload[0]
+    return None
+def _compute_dpi_safe_geometry(root, base_w=1180, base_h=780, off_x=32, off_y=28):
+    try:
+        dpi_val = float(root.winfo_fpixels("1i"))
+        dpi_scale = max(1.0, min(1.5, dpi_val / 96.0)) if (math.isfinite(dpi_val) and dpi_val > 0.0) else 1.0
+    except Exception:
+        dpi_scale = 1.0
+    try:
+        sw = max(800, int(root.winfo_screenwidth()))
+        sh = max(600, int(root.winfo_screenheight()))
+    except Exception:
+        sw, sh = 1366, 768
+    w = min(sw - 36, int(round(base_w * dpi_scale)))
+    h = min(sh - 64, int(round(base_h * dpi_scale)))
+    x = min(off_x, max(4, sw - w - 16))
+    y = min(off_y, max(4, sh - h - 40))
+    return f"{w}x{h}+{x}+{y}"
+def _is_shift_event(event):
+    if "shift" in str(getattr(event, "key", "") or "").lower():
+        return True
+    gui_ev = getattr(event, "guiEvent", None)
+    try:
+        return bool(int(getattr(gui_ev, "state", 0) or 0) & 0x0001)
+    except Exception:
+        return False
+def _attach_matlab_data_cursor(win, dothi, *, is_cartesian=False, status_var=None, enabled_var=None, pan_state=None):
+    canvas = getattr(dothi, "canvas", None)
+    if canvas is None:
+        return None
+    if is_cartesian:
+        sub_items = list(dothi.axes.items())
+    else:
+        sub_items = [(i, dothi.axes[i]) for i in range(len(dothi.axes))]
+    ax_to_key = {ax: key for key, ax in sub_items}
+    hint_default = "Di chuột lên đường vẽ để bắt điểm  |  Shift+Click hoặc Chuột phải: Ghim điểm  |  Cuộn: Zoom  |  Kéo trái: Pan  |  Double-click / R: Reset"
+    if status_var is not None:
+        try:
+            status_var.set(hint_default)
+        except Exception:
+            pass
+    hover_pool = {}
+    def _cur_fs(ax_ref):
+        try:
+            fig_r = ax_ref.figure
+            return max(0.58, min(1.0, float(fig_r.get_figwidth()) / 11.4, float(fig_r.get_figheight()) / 5.6))
+        except Exception:
+            return 1.0
+    for _, ax in sub_items:
+        fs_h = _cur_fs(ax)
+        vl = ax.axvline(0.0, color="#64748B", ls=":", lw=0.9, alpha=0.80, zorder=15, visible=False, animated=True)
+        hl = ax.axhline(0.0, color="#64748B", ls=":", lw=0.9, alpha=0.80, zorder=15, visible=False, animated=True)
+        mk, = ax.plot([], [], marker="o", markersize=6.0 * fs_h + 0.5, markerfacecolor="#2563EB", markeredgecolor="#FFFFFF", markeredgewidth=1.4, linestyle="None", zorder=16, visible=False, scalex=False, scaley=False, animated=True)
+        try:
+            ax.ignore_existing_data_limits = True
+        except Exception:
+            pass
+        ann = ax.annotate(
+            "", xy=(0.0, 0.0), xytext=(12, 12), textcoords="offset points",
+            fontsize=7.6 * fs_h, fontfamily="Segoe UI", color="#FFFFFF",
+            bbox=dict(boxstyle="round,pad=0.32", facecolor="#0F172A", edgecolor="#2563EB", linewidth=1.1, alpha=0.94),
+            zorder=17, visible=False, animated=True,
+        )
+        ax._hover_cursor_artists = (vl, hl, mk, ann)
+        ax._pinned_cursor_artists = []
+        hover_pool[ax] = (vl, hl, mk, ann)
+    pinned_records = []
+    pinned_artists = []
+    win._pinned_records = pinned_records
+    win._pinned_artists = pinned_artists
+    _last_hover = {"t": 0.0, "active_ax": None, "snap": None}
+    def _get_y_unit(sub_key):
+        if is_cartesian:
+            is_rpy = str(getattr(dothi, "display_space", "xyz")).strip().lower() == "rpy"
+            if is_rpy:
+                return {"vi_tri": "°", "van_toc": "°/s", "gia_toc": "°/s²"}.get(sub_key, "°")
+            return {"vi_tri": "mm", "van_toc": "mm/s", "gia_toc": "mm/s²"}.get(sub_key, "mm")
+        m = str(getattr(dothi, "che_do", "vi_tri") or "vi_tri").strip().lower()
+        return {"vi_tri": "°", "van_toc": "°/s", "gia_toc": "°/s²"}.get(m, "°")
+    def _iter_candidate_lines(ax, sub_key):
+        if is_cartesian:
+            is_rpy = str(getattr(dothi, "display_space", "xyz")).strip().lower() == "rpy"
+            comp_names = (
+                {"vi_tri": {"x": "Roll", "y": "Pitch", "z": "Yaw", "tangential": "Tổng góc"},
+                 "van_toc": {"x": "dRoll/dt", "y": "dPitch/dt", "z": "dYaw/dt", "tangential": "|ω_rpy|"},
+                 "gia_toc": {"x": "ddRoll", "y": "ddPitch", "z": "ddYaw", "tangential": "|α_rpy|"}}
+                if is_rpy else
+                {"vi_tri": {"x": "X", "y": "Y", "z": "Z", "tangential": "Cung s"},
+                 "van_toc": {"x": "vx", "y": "vy", "z": "vz", "tangential": "|V_tcp|"},
+                 "gia_toc": {"x": "ax", "y": "ay", "z": "az", "tangential": "|A_tcp|"}}
+            ).get(sub_key, {})
+            for src_lbl, src_map in (("Lý thuyết", dothi.lines), ("STM32", getattr(dothi, "stm_lines", {})), ("Encoder", getattr(dothi, "enc_lines", {}))):
+                t_map = src_map.get(sub_key, {}) if isinstance(src_map, dict) else {}
+                for comp in ("x", "y", "z", "tangential"):
+                    ln = t_map.get(comp)
+                    if ln is not None and ln.get_visible():
+                        yield sub_key, f"{comp_names.get(comp, comp)} ({src_lbl})", ln
+        else:
+            is_comb = bool(getattr(dothi, "combine_axes", False) or getattr(dothi, "selected_joint", None) == "combined")
+            src_names = {"calc": "Lý thuyết", "stm": "STM32", "enc": "Encoder"}
+            j_list = [j for j in range(6) if dothi.subplot_visible[j]] if is_comb else [sub_key]
+            for j in j_list:
+                l_map = dothi.lines.get(j, {})
+                for tag in ("calc", "stm", "enc"):
+                    ln = l_map.get(tag)
+                    if ln is not None and ln.get_visible() and dothi.single_line_visible[j].get(tag, True):
+                        yield j, f"Khớp {j+1} · {src_names[tag]}", ln
+    def _find_nearest_point(ax, event, max_px=28.0):
+        sub_key = ax_to_key.get(ax)
+        if sub_key is None or not ax.get_visible():
+            return None
+        ex = getattr(event, "x", None)
+        ey = getattr(event, "y", None)
+        if ex is None or ey is None:
+            return None
+        ex, ey = float(ex), float(ey)
+        x0, x1 = ax.get_xlim()
+        y0, y1 = ax.get_ylim()
+        dx_span = x1 - x0
+        dy_span = y1 - y0
+        if abs(dx_span) < 1e-12 or abs(dy_span) < 1e-12:
+            return None
+        bbox = ax.bbox
+        bw = float(bbox.width)
+        bh = float(bbox.height)
+        if bw < 2.0 or bh < 2.0:
+            return None
+        bx0, by0 = float(bbox.x0), float(bbox.y0)
+        sx = bw / dx_span
+        sy = bh / dy_span
+        x_lo, x_hi = (x0, x1) if x0 <= x1 else (x1, x0)
+        best_d2 = float(max_px) ** 2
+        best_res = None
+        for real_sub_key, lbl, ln in _iter_candidate_lines(ax, sub_key):
+            xd = ln.get_xdata()
+            yd = ln.get_ydata()
+            if xd is None or yd is None or len(xd) == 0 or len(yd) == 0:
+                continue
+            xa = np.asarray(xd, dtype=np.float64)
+            ya = np.asarray(yd, dtype=np.float64)
+            n = min(len(xa), len(ya))
+            if n == 0:
+                continue
+            xa, ya = xa[:n], ya[:n]
+            fin = np.isfinite(xa) & np.isfinite(ya) & (xa >= x_lo) & (xa <= x_hi)
+            if not np.any(fin):
+                continue
+            xf = xa[fin]
+            yf = ya[fin]
+            px = bx0 + (xf - x0) * sx
+            py = by0 + (yf - y0) * sy
+            d2 = (px - ex) ** 2 + (py - ey) ** 2
+            k = int(np.argmin(d2))
+            if float(d2[k]) <= best_d2:
+                best_d2 = float(d2[k])
+                best_res = {
+                    "sub_key": real_sub_key,
+                    "ax": ax,
+                    "label": lbl,
+                    "color": str(ln.get_color() or "#2563EB"),
+                    "x": float(xf[k]),
+                    "y": float(yf[k]),
+                    "px": float(px[k]),
+                    "py": float(py[k]),
+                    "unit": _get_y_unit(real_sub_key),
+                }
+        return best_res
+    def _calc_tip_offset(ax, px, py):
+        bbox = ax.bbox
+        scale = float(ax.figure.get_dpi() or 100.0) / 100.0 if ax.figure is not None else 1.0
+        tip_w_px = 175.0 * scale
+        tip_h_px = 58.0 * scale
+        pad_px = 14.0 * scale
+        flip_x = (px + pad_px + tip_w_px) > float(bbox.x1)
+        if flip_x and (px - pad_px - tip_w_px) < float(bbox.x0):
+            flip_x = (px - float(bbox.x0)) >= (float(bbox.x1) - px)
+        flip_y = (py + pad_px + tip_h_px) > float(bbox.y1)
+        if flip_y and (py - pad_px - tip_h_px) < float(bbox.y0):
+            flip_y = (py - float(bbox.y0)) >= (float(bbox.y1) - py)
+        ox = -12 if flip_x else 12
+        oy = -12 if flip_y else 12
+        ha = "right" if flip_x else "left"
+        va = "top" if flip_y else "bottom"
+        return (ox, oy), ha, va
+    def _hide_hover(redraw=False):
+        changed = False
+        for vl, hl, mk, ann in hover_pool.values():
+            for art in (vl, hl, mk, ann):
+                if art.get_visible():
+                    art.set_visible(False)
+                    changed = True
+        _last_hover["active_ax"] = None
+        _last_hover["snap"] = None
+        if status_var is not None and changed:
+            try:
+                status_var.set(hint_default)
+            except Exception:
+                pass
+        if redraw and changed and dothi.canvas is not None:
+            dothi.canvas.draw_idle()
+    placed_pin_boxes = []
+    def _rate_unit(unit):
+        u = str(unit or "").strip()
+        return {
+            "°": "°/s",
+            "°/s": "°/s²",
+            "°/s²": "°/s³",
+            "mm": "mm/s",
+            "mm/s": "mm/s²",
+            "mm/s²": "mm/s³",
+        }.get(u, f"{u}/s" if u else "/s")
+    def _cur_mode_space():
+        return (
+            str(getattr(dothi, "che_do", "vi_tri") or "vi_tri").strip().lower(),
+            str(getattr(dothi, "display_space", "xyz") or "xyz").strip().lower(),
+        )
+    def _find_prev_pin_same_sub(sub_key, rec_list):
+        cur_m, cur_sp = _cur_mode_space()
+        for r_prev in reversed(rec_list):
+            if (
+                r_prev.get("sub_key") == sub_key
+                and r_prev.get("mode", cur_m) == cur_m
+                and r_prev.get("space", cur_sp) == cur_sp
+            ):
+                return r_prev
+        return None
+    def _draw_pinned_record(rec, idx_num, prev_rec=None):
+        sub_key = rec["sub_key"]
+        if is_cartesian:
+            ax = dothi.axes.get(sub_key)
+        else:
+            is_comb = bool(getattr(dothi, "combine_axes", False) or getattr(dothi, "selected_joint", None) == "combined")
+            ax = dothi.axes[dothi._primary_visible_axis_index()] if is_comb else (dothi.axes[sub_key] if 0 <= sub_key < len(dothi.axes) else None)
+        if ax is None or not ax.get_visible():
+            return
+        x_v, y_v, col, unit = rec["x"], rec["y"], rec["color"], rec["unit"]
+        mk, = ax.plot([x_v], [y_v], marker="o", markersize=7.0, markerfacecolor=col, markeredgecolor="#FFFFFF", markeredgewidth=1.6, linestyle="None", zorder=18, animated=False, scalex=False, scaley=False)
+        lines_txt = [f"#{idx_num} {rec['label']}", f"t = {x_v:.4f} s  |  y = {y_v:.3f} {unit}"]
+        if prev_rec is not None and prev_rec.get("sub_key") == sub_key:
+            dt = x_v - prev_rec["x"]
+            dy = y_v - prev_rec["y"]
+            if abs(dt) > 1e-9:
+                rate = dy / dt
+                rate_u = _rate_unit(unit)
+                lines_txt.append(f"Δt={dt:+.3f}s  Δy={dy:+.3f}{unit}  ({rate:+.2f} {rate_u})")
+            else:
+                lines_txt.append(f"Δt={dt:+.3f}s  Δy={dy:+.3f}{unit}")
+        bbox = ax.bbox
+        x0, x1 = ax.get_xlim()
+        y0, y1 = ax.get_ylim()
+        bw, bh = max(1.0, float(bbox.width)), max(1.0, float(bbox.height))
+        px = float(bbox.x0) + (x_v - x0) * bw / max(1e-12, abs(x1 - x0)) * (1.0 if x1 >= x0 else -1.0)
+        py = float(bbox.y0) + (y_v - y0) * bh / max(1e-12, abs(y1 - y0)) * (1.0 if y1 >= y0 else -1.0)
+        ox = -12 if (px > (float(bbox.x0) + 0.56 * bw)) else 12
+        oy = -16 if (idx_num % 2 == 0) else 14
+        fs_p = _cur_fs(ax)
+        dpi_p = float(ax.figure.get_dpi() or 100.0) if ax.figure is not None else 100.0
+        pin_w_px = (220.0 if len(lines_txt) >= 3 else 165.0) * fs_p * (dpi_p / 100.0)
+        pin_h_px = (50.0 if len(lines_txt) >= 3 else 38.0) * fs_p * (dpi_p / 100.0)
+        pad_px = 6.0
+        same_ax_pins = [p for p in placed_pin_boxes if p["ax"] is ax]
+        fw_frac = min(0.92, pin_w_px / bw)
+        fh_frac = min(0.90, pin_h_px / bh)
+        fx_pt = (px - float(bbox.x0)) / bw
+        fy_pt = (py - float(bbox.y0)) / bh
+        def _clamp_f(fx_v, fy_v):
+            fx_c = max(0.02, min(max(0.02, 0.98 - fw_frac), fx_v))
+            fy_c = max(0.03, min(max(0.03, 0.97 - fh_frac), fy_v))
+            return fx_c, fy_c
+        def _f_rect(fx_c, fy_c):
+            x0b = float(bbox.x0) + fx_c * bw
+            y0b = float(bbox.y0) + fy_c * bh
+            return x0b, y0b, x0b + pin_w_px, y0b + pin_h_px
+        def _ov_rect(a, b):
+            return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+        dx_f = 12.0 / bw
+        dy_f = 12.0 / bh
+        raw_cands = [
+            (fx_pt + dx_f, fy_pt + dy_f),
+            (fx_pt + dx_f, fy_pt - fh_frac - dy_f),
+            (fx_pt - fw_frac - dx_f, fy_pt - fh_frac - dy_f),
+            (fx_pt - fw_frac - dx_f, fy_pt + dy_f),
+            (0.03, 0.04),
+            (0.97 - fw_frac, 0.04),
+            (0.03, 0.96 - fh_frac),
+            (0.97 - fw_frac, 0.96 - fh_frac),
+        ]
+        if idx_num % 2 == 0:
+            raw_cands = [raw_cands[1], raw_cands[2], raw_cands[0], raw_cands[3]] + raw_cands[4:]
+        best_score = None
+        best_choice = None
+        for r_fx, r_fy in raw_cands:
+            fx_c, fy_c = _clamp_f(r_fx, r_fy)
+            rect = _f_rect(fx_c, fy_c)
+            ov_sum = sum(_ov_rect(rect, p["rect"]) for p in same_ax_pins)
+            dist_c = math.hypot((rect[0] + 0.5 * pin_w_px) - px, (rect[1] + 0.5 * pin_h_px) - py)
+            score = (ov_sum, dist_c)
+            if best_score is None or score < best_score:
+                best_score = score
+                best_choice = (fx_c, fy_c, rect)
+            if ov_sum == 0.0 and dist_c < 220.0:
+                break
+        fx_final, fy_final, chosen_rect = best_choice
+        placed_pin_boxes.append({"ax": ax, "px": px, "py": py, "rect": chosen_rect})
+        ann = ax.annotate(
+            "\n".join(lines_txt), xy=(x_v, y_v), xytext=(fx_final, fy_final), textcoords="axes fraction",
+            ha="left", va="bottom", fontsize=7.5 * fs_p, fontfamily="Segoe UI", color="#0F172A",
+            bbox=dict(boxstyle="round,pad=0.30", facecolor="#FFFBEB", edgecolor=col, linewidth=1.1, alpha=0.95),
+            arrowprops=dict(arrowstyle="-", color=col, lw=0.85),
+            zorder=19, animated=False,
+        )
+        pinned_artists.extend([mk, ann])
+        if not hasattr(ax, "_pinned_cursor_artists") or ax._pinned_cursor_artists is None:
+            ax._pinned_cursor_artists = []
+        ax._pinned_cursor_artists.extend([mk, ann])
+    def _rebuild_pinned_tips():
+        for art in list(pinned_artists):
+            try:
+                art.remove()
+            except Exception:
+                pass
+        pinned_artists.clear()
+        placed_pin_boxes.clear()
+        for _, ax_p in sub_items:
+            ax_p._pinned_cursor_artists = []
+        seen_recs = []
+        cur_m, cur_sp = _cur_mode_space()
+        for idx_r, rec in enumerate(pinned_records, 1):
+            if rec.get("mode", cur_m) != cur_m or rec.get("space", cur_sp) != cur_sp:
+                continue
+            prev_r = _find_prev_pin_same_sub(rec["sub_key"], seen_recs)
+            _draw_pinned_record(rec, idx_r, prev_rec=prev_r)
+            seen_recs.append(rec)
+        dothi._chrome_dirty = True
+        for _fc in getattr(dothi, "fast_caches", ()):
+            if hasattr(_fc, "mark_dirty"):
+                _fc.mark_dirty()
+        if dothi.canvas is not None:
+            dothi.canvas.draw_idle()
+    def _pin_point(snap):
+        if snap is None:
+            return None
+        cur_m, cur_sp = _cur_mode_space()
+        rec = {
+            "sub_key": snap["sub_key"],
+            "label": snap["label"],
+            "color": snap["color"],
+            "x": snap["x"],
+            "y": snap["y"],
+            "unit": snap["unit"],
+            "mode": cur_m,
+            "space": cur_sp,
+        }
+        prev_r = _find_prev_pin_same_sub(rec["sub_key"], pinned_records)
+        pinned_records.append(rec)
+        _draw_pinned_record(rec, len(pinned_records), prev_rec=prev_r)
+        if status_var is not None:
+            delta_s = ""
+            if prev_r is not None:
+                dt = rec["x"] - prev_r["x"]
+                dy = rec["y"] - prev_r["y"]
+                rate_s = f" ({dy / dt:+.2f} {_rate_unit(rec['unit'])})" if abs(dt) > 1e-9 else ""
+                delta_s = f"  |  Δt={dt:+.3f}s  Δy={dy:+.3f}{rec['unit']}{rate_s}"
+            try:
+                status_var.set(f"[GHIM #{len(pinned_records)}] {rec['label']}  |  t = {rec['x']:.4f} s  |  y = {rec['y']:.3f} {rec['unit']}{delta_s}")
+            except Exception:
+                pass
+        dothi._chrome_dirty = True
+        for _fc in getattr(dothi, "fast_caches", ()):
+            if hasattr(_fc, "mark_dirty"):
+                _fc.mark_dirty()
+        if dothi.canvas is not None:
+            dothi.canvas.draw_idle()
+        return rec
+    def clear_pinned_cursors():
+        pinned_records.clear()
+        placed_pin_boxes.clear()
+        for _, ax_p in sub_items:
+            ax_p._pinned_cursor_artists = []
+        for art in list(pinned_artists):
+            try:
+                art.remove()
+            except Exception:
+                pass
+        pinned_artists.clear()
+        if status_var is not None:
+            try:
+                status_var.set(hint_default)
+            except Exception:
+                pass
+        dothi._chrome_dirty = True
+        for _fc in getattr(dothi, "fast_caches", ()):
+            if hasattr(_fc, "mark_dirty"):
+                _fc.mark_dirty()
+        if dothi.canvas is not None:
+            dothi.canvas.draw_idle()
+    def _on_hover_motion(event):
+        if enabled_var is not None:
+            try:
+                if not bool(enabled_var.get()):
+                    _hide_hover(redraw=True)
+                    return
+            except Exception:
+                pass
+        if pan_state is not None and pan_state.get("active"):
+            _hide_hover(redraw=False)
+            return
+        tb = getattr(dothi, "toolbar", None)
+        if tb is not None and getattr(tb, "mode", ""):
+            _hide_hover(redraw=False)
+            return
+        now = time.perf_counter()
+        if (now - _last_hover["t"]) < 0.016:
+            return
+        _last_hover["t"] = now
+        ax = getattr(event, "inaxes", None)
+        if ax is None or ax not in hover_pool:
+            _hide_hover(redraw=True)
+            return
+        is_comb_h = (not is_cartesian) and bool(getattr(dothi, "combine_axes", False) or getattr(dothi, "selected_joint", None) == "combined")
+        leg_ax_h = dothi.axes[dothi._primary_visible_axis_index()] if is_comb_h else ax
+        leg = leg_ax_h.get_legend()
+        if leg is not None and leg.get_visible():
+            try:
+                if leg.contains(event)[0]:
+                    _hide_hover(redraw=True)
+                    return
+            except Exception:
+                pass
+        if is_comb_h:
+            ax = leg_ax_h
+        snap = _find_nearest_point(ax, event, max_px=28.0)
+        if snap is None:
+            _hide_hover(redraw=True)
+            return
+        for other_ax, (ovl, ohl, omk, oann) in hover_pool.items():
+            if other_ax is not ax:
+                for a_o in (ovl, ohl, omk, oann):
+                    a_o.set_visible(False)
+        vl, hl, mk, ann = hover_pool[ax]
+        x_v, y_v, col, unit = snap["x"], snap["y"], snap["color"], snap["unit"]
+        vl.set_xdata([x_v, x_v]); vl.set_visible(True)
+        hl.set_ydata([y_v, y_v]); hl.set_visible(True)
+        mk.set_data([x_v], [y_v]); mk.set_markerfacecolor(col); mk.set_visible(True)
+        off_xy, ha, va = _calc_tip_offset(ax, snap["px"], snap["py"])
+        tip_txt = f"{snap['label']}\nt = {x_v:.4f} s\ny = {y_v:.3f} {unit}"
+        ann.xy = (x_v, y_v)
+        ann.xyann = off_xy
+        ann.set_ha(ha)
+        ann.set_va(va)
+        ann.set_text(tip_txt)
+        try:
+            ann.get_bbox_patch().set_edgecolor(col)
+        except Exception:
+            pass
+        ann.set_visible(True)
+        _last_hover["active_ax"] = ax
+        _last_hover["snap"] = snap
+        if status_var is not None:
+            delta_s = ""
+            pr = _find_prev_pin_same_sub(snap["sub_key"], pinned_records)
+            if pr is not None:
+                dt = x_v - pr["x"]
+                dy = y_v - pr["y"]
+                rate_s = f" ({dy / dt:+.2f} {_rate_unit(unit)})" if abs(dt) > 1e-9 else ""
+                delta_s = f"  |  Δt={dt:+.3f}s  Δy={dy:+.3f}{unit}{rate_s}"
+            try:
+                status_var.set(f"{snap['label']}  |  t = {x_v:.4f} s  |  y = {y_v:.3f} {unit}{delta_s}   [Shift+Click: Ghim]")
+            except Exception:
+                pass
+        if dothi.canvas is not None:
+            dothi.canvas.draw_idle()
+    def _on_leave(event):
+        _hide_hover(redraw=True)
+    def _on_draw_hover_overlay(event):
+        for ax_h, h_arts in hover_pool.items():
+            if not ax_h.get_visible():
+                continue
+            for ha in h_arts:
+                if getattr(ha, "get_visible", lambda: False)():
+                    try:
+                        ax_h.draw_artist(ha)
+                    except Exception:
+                        pass
+    try:
+        cids = getattr(dothi, "_cb_cids", None)
+        new_cids = [
+            canvas.mpl_connect("motion_notify_event", _on_hover_motion),
+            canvas.mpl_connect("axes_leave_event", _on_leave),
+            canvas.mpl_connect("figure_leave_event", _on_leave),
+            canvas.mpl_connect("draw_event", _on_draw_hover_overlay),
+        ]
+        if isinstance(cids, list):
+            cids.extend(new_cids)
+    except Exception:
+        pass
+    cursor_api = {
+        "find_nearest": _find_nearest_point,
+        "pin_point": _pin_point,
+        "clear_pins": clear_pinned_cursors,
+        "rebuild_pins": _rebuild_pinned_tips,
+        "hide_hover": _hide_hover,
+        "on_hover_motion": _on_hover_motion,
+        "on_leave": _on_leave,
+        "hover_pool": hover_pool,
+        "pinned_records": pinned_records,
+        "pinned_artists": pinned_artists,
+        "last_hover": _last_hover,
+    }
+    win.clear_pinned_cursors = clear_pinned_cursors
+    win._cursor_api = cursor_api
+    dothi._cursor_api = cursor_api
+    return cursor_api
+def _attach_2d_subplot_ux(win, dothi, *, is_cartesian=False, status_var=None, cursor_enabled_var=None):
+    canvas = getattr(dothi, "canvas", None)
+    if canvas is None:
+        return None
+    if is_cartesian:
+        sub_items = list(dothi.axes.items())
+        line_order = ("x", "y", "z", "tangential")
+        sub_titles_xyz = {"vi_tri": "Vị trí TCP", "van_toc": "Vận tốc TCP", "gia_toc": "Gia tốc TCP"}
+        sub_titles_rpy = {"vi_tri": "Góc hướng RPY", "van_toc": "Vận tốc góc RPY", "gia_toc": "Gia tốc góc RPY"}
+        line_labels_xyz = {
+            "vi_tri": {"x": "X", "y": "Y", "z": "Z", "tangential": "Độ dài cung s"},
+            "van_toc": {"x": "vx", "y": "vy", "z": "vz", "tangential": "|V_tcp| (vt)"},
+            "gia_toc": {"x": "ax", "y": "ay", "z": "az", "tangential": "|A_tcp| (at)"},
+        }
+        line_labels_rpy = {
+            "vi_tri": {"x": "Roll", "y": "Pitch", "z": "Yaw", "tangential": "Góc quay tổng"},
+            "van_toc": {"x": "w_roll", "y": "w_pitch", "z": "w_yaw", "tangential": "|ω_tcp|"},
+            "gia_toc": {"x": "a_roll", "y": "a_pitch", "z": "a_yaw", "tangential": "|α_tcp|"},
+        }
+        sub_titles = sub_titles_xyz
+        line_labels = line_labels_xyz
+    else:
+        sub_items = [(i, dothi.axes[i]) for i in range(len(dothi.axes))]
+        line_order = ("calc", "stm", "enc")
+        sub_titles = {i: f"Khớp {i+1} (θ{i+1})" for i in range(len(dothi.axes))}
+        line_labels = {i: {"calc": "Lý thuyết", "stm": "STM32", "enc": "Encoder"} for i in range(len(dothi.axes))}
+    ax_to_key = {ax: key for key, ax in sub_items}
+    legend_pick_map = {}
+    def _mark_dirty_and_redraw():
+        dothi._chrome_dirty = True
+        for _fc in getattr(dothi, "fast_caches", ()):
+            if hasattr(_fc, "mark_dirty"):
+                _fc.mark_dirty()
+        if dothi.canvas is not None:
+            dothi.canvas.draw_idle()
+    def _sync_legend_pickers():
+        legend_pick_map.clear()
+        is_comb = (not is_cartesian) and (getattr(dothi, "combine_axes", False) or getattr(dothi, "selected_joint", None) == "combined")
+        for sub_key, ax in sub_items:
+            leg = ax.get_legend()
+            if leg is None:
+                continue
+            handles = getattr(leg, "legend_handles", None)
+            if handles is None:
+                handles = getattr(leg, "legendHandles", [])
+            texts = leg.get_texts()
+            comb_keys = getattr(ax, "_combined_legend_keys", None) if is_comb else None
+            if comb_keys:
+                key_pairs = list(comb_keys)
+            else:
+                key_pairs = [(sub_key, lk) for lk in line_order]
+            for idx_item, (target_sub, line_key) in enumerate(key_pairs):
+                vis = bool(dothi.get_single_line_visible(target_sub, line_key))
+                a_val = 1.0 if vis else 0.25
+                if idx_item < len(handles):
+                    h = handles[idx_item]
+                    try:
+                        h.set_picker(5)
+                        h.set_alpha(a_val)
+                    except Exception:
+                        pass
+                    legend_pick_map[h] = (target_sub, line_key)
+                if idx_item < len(texts):
+                    t_art = texts[idx_item]
+                    try:
+                        t_art.set_picker(5)
+                        t_art.set_alpha(a_val)
+                    except Exception:
+                        pass
+                    legend_pick_map[t_art] = (target_sub, line_key)
+    def _on_legend_pick(event):
+        artist = getattr(event, "artist", None)
+        target = legend_pick_map.get(artist)
+        if target is None:
+            return
+        sub_key, line_key = target
+        cur_vis = bool(dothi.get_single_line_visible(sub_key, line_key))
+        dothi.set_single_line_visibility(sub_key, line_key, not cur_vis)
+        _sync_legend_pickers()
+        _mark_dirty_and_redraw()
+    _pan = {"active": False, "dragging": False, "ax": None, "x_px": 0.0, "y_px": 0.0, "xlim": None, "ylim": None, "bbox": None}
+    cursor_api = _attach_matlab_data_cursor(
+        win, dothi, is_cartesian=is_cartesian, status_var=status_var, enabled_var=cursor_enabled_var, pan_state=_pan
+    )
+    def _build_context_menu(sub_key, ax, event=None):
+        menu = tk.Menu(win, tearoff=0)
+        is_rpy = is_cartesian and str(getattr(dothi, "display_space", "xyz")).strip().lower() == "rpy"
+        cur_sub_titles = sub_titles_rpy if is_rpy else sub_titles
+        cur_line_labels = line_labels_rpy if is_rpy else line_labels
+        menu.add_command(label=cur_sub_titles.get(sub_key, str(sub_key)), state="disabled")
+        menu.add_separator()
+        lbl_map = cur_line_labels.get(sub_key, {})
+        for lk in line_order:
+            cur_v = bool(dothi.get_single_line_visible(sub_key, lk))
+            var_item = tk.BooleanVar(master=win, value=cur_v)
+            def _make_toggle(sk=sub_key, key=lk, v=var_item):
+                def _cb():
+                    dothi.set_single_line_visibility(sk, key, bool(v.get()))
+                    _sync_legend_pickers()
+                    _mark_dirty_and_redraw()
+                return _cb
+            menu.add_checkbutton(label=lbl_map.get(lk, lk), variable=var_item, command=_make_toggle())
+        menu.add_separator()
+        if cursor_api is not None:
+            def _do_pin_here():
+                snap = cursor_api["find_nearest"](ax, event, max_px=28.0) if event is not None else cursor_api["last_hover"].get("snap")
+                if snap is not None:
+                    cursor_api["pin_point"](snap)
+            menu.add_command(label="Ghim điểm tại đây (Shift+Click)", command=_do_pin_here)
+            menu.add_command(label="Xóa toàn bộ ghim", command=cursor_api["clear_pins"])
+            menu.add_separator()
+        is_comb_m = (not is_cartesian) and bool(getattr(dothi, "combine_axes", False) or getattr(dothi, "selected_joint", None) == "combined")
+        leg_ax_m = dothi.axes[dothi._primary_visible_axis_index()] if is_comb_m else ax
+        leg = leg_ax_m.get_legend()
+        leg_vis = bool(leg.get_visible()) if leg is not None else bool(getattr(dothi, "show_legend", True))
+        leg_var = tk.BooleanVar(master=win, value=leg_vis)
+        def _toggle_sub_legend():
+            lg = leg_ax_m.get_legend()
+            want = bool(leg_var.get())
+            if lg is None and want:
+                lg = leg_ax_m.legend(fontsize=(8.0 if is_cartesian else 7.4), loc="lower right", bbox_to_anchor=(1.0, 1.01), ncol=(4 if is_cartesian else 3), frameon=True, fancybox=True, facecolor="#FFFFFF", edgecolor="#CBD5E1", framealpha=0.92)
+            if lg is not None:
+                lg.set_visible(want)
+            _sync_legend_pickers()
+            _mark_dirty_and_redraw()
+        menu.add_checkbutton(label="Ẩn/Hiện chú thích (Legend) đồ thị này", variable=leg_var, command=_toggle_sub_legend)
+        def _do_reset():
+            dothi.reset_time_window()
+            _sync_legend_pickers()
+            _mark_dirty_and_redraw()
+        menu.add_command(label="Reset Zoom (R)", command=_do_reset)
+        return menu
+    def _show_context_menu(event, ax):
+        sub_key = ax_to_key.get(ax)
+        if sub_key is None:
+            return None
+        menu = _build_context_menu(sub_key, ax, event=event)
+        gui_ev = getattr(event, "guiEvent", None)
+        if gui_ev is not None and hasattr(gui_ev, "x_root") and hasattr(gui_ev, "y_root"):
+            try:
+                menu.tk_popup(int(gui_ev.x_root), int(gui_ev.y_root))
+            finally:
+                try:
+                    menu.grab_release()
+                except Exception:
+                    pass
+        return menu
+    def _on_press(event):
+        ax = getattr(event, "inaxes", None)
+        if ax is None or ax not in ax_to_key:
+            return
+        if hasattr(ax, "get_xlim3d"):
+            return
+        btn = getattr(event, "button", None)
+        if btn == 3:
+            _pan["active"] = False
+            _pan["dragging"] = False
+            _pan["ax"] = None
+            _show_context_menu(event, ax)
+            return
+        tb = getattr(dothi, "toolbar", None)
+        if tb is not None and getattr(tb, "mode", ""):
+            return
+        if btn != 1:
+            return
+        is_comb_p = (not is_cartesian) and bool(getattr(dothi, "combine_axes", False) or getattr(dothi, "selected_joint", None) == "combined")
+        leg_ax_p = dothi.axes[dothi._primary_visible_axis_index()] if is_comb_p else ax
+        leg = leg_ax_p.get_legend()
+        if leg is not None and leg.get_visible():
+            try:
+                hit, _ = leg.contains(event)
+                if hit:
+                    return
+            except Exception:
+                pass
+        if getattr(event, "dblclick", False):
+            _pan["active"] = False
+            _pan["dragging"] = False
+            _pan["ax"] = None
+            if is_cartesian:
+                dothi.reset_time_window()
+                _mark_dirty_and_redraw()
+            return
+        if _is_shift_event(event) and cursor_api is not None:
+            _pan["active"] = False
+            _pan["dragging"] = False
+            _pan["ax"] = None
+            cursor_on = True
+            if cursor_enabled_var is not None:
+                try:
+                    cursor_on = bool(cursor_enabled_var.get())
+                except Exception:
+                    cursor_on = True
+            if cursor_on:
+                snap = cursor_api["find_nearest"](leg_ax_p, event, max_px=28.0)
+                if snap is not None:
+                    cursor_api["pin_point"](snap)
+            return
+        _pan["active"] = True
+        _pan["dragging"] = False
+        _pan["ax"] = ax
+        _pan["x_px"] = float(getattr(event, "x", 0.0) or 0.0)
+        _pan["y_px"] = float(getattr(event, "y", 0.0) or 0.0)
+        _pan["xlim"] = ax.get_xlim()
+        _pan["ylim"] = ax.get_ylim()
+        _pan["bbox"] = ax.bbox
+    def _on_motion(event):
+        if not _pan["active"] or _pan["ax"] is None or _pan["bbox"] is None:
+            return
+        ex = getattr(event, "x", None)
+        ey = getattr(event, "y", None)
+        if ex is None or ey is None:
+            return
+        dx_px = float(ex) - _pan["x_px"]
+        dy_px = float(ey) - _pan["y_px"]
+        if not _pan["dragging"]:
+            if math.hypot(dx_px, dy_px) < 4.0:
+                return
+            _pan["dragging"] = True
+        ax = _pan["ax"]
+        x0, x1 = _pan["xlim"]
+        y0, y1 = _pan["ylim"]
+        bw = max(1.0, float(_pan["bbox"].width))
+        bh = max(1.0, float(_pan["bbox"].height))
+        dx_data = -dx_px * (x1 - x0) / bw
+        dy_data = -dy_px * (y1 - y0) / bh
+        if (not is_cartesian) and (getattr(dothi, "combine_axes", False) or getattr(dothi, "selected_joint", None) == "combined"):
+            dothi._syncing_combined_limits = True
+            try:
+                for a_i in dothi.axes:
+                    a_i.set_xlim(x0 + dx_data, x1 + dx_data)
+                    a_i.set_ylim(y0 + dy_data, y1 + dy_data)
+            finally:
+                dothi._syncing_combined_limits = False
+        else:
+            ax.set_xlim(x0 + dx_data, x1 + dx_data)
+            ax.set_ylim(y0 + dy_data, y1 + dy_data)
+        dothi._user_view_locked = True
+        _mark_dirty_and_redraw()
+    def _on_release(event):
+        _pan["active"] = False
+        _pan["dragging"] = False
+        _pan["ax"] = None
+    _sync_legend_pickers()
+    for _wrap_name in ("set_selected_joint", "set_che_do", "set_display_space", "set_line_visibility", "set_legend_visible", "reflow_visible_axes"):
+        _orig_fn = getattr(dothi, _wrap_name, None)
+        if callable(_orig_fn):
+            def _make_wrapped(fn, name=_wrap_name):
+                def _wrapped(*args, **kwargs):
+                    res = fn(*args, **kwargs)
+                    _sync_legend_pickers()
+                    if cursor_api is not None:
+                        if name in ("set_che_do", "set_display_space"):
+                            cursor_api["clear_pins"]()
+                            cursor_api["hide_hover"](redraw=False)
+                        elif name in ("set_selected_joint", "reflow_visible_axes") and cursor_api["pinned_records"]:
+                            cursor_api["rebuild_pins"]()
+                    return res
+                return _wrapped
+            setattr(dothi, _wrap_name, _make_wrapped(_orig_fn))
+    try:
+        cids = getattr(dothi, "_cb_cids", None)
+        new_cids = [
+            canvas.mpl_connect("pick_event", _on_legend_pick),
+            canvas.mpl_connect("button_press_event", _on_press),
+            canvas.mpl_connect("motion_notify_event", _on_motion),
+            canvas.mpl_connect("button_release_event", _on_release),
+        ]
+        if isinstance(cids, list):
+            cids.extend(new_cids)
+    except Exception:
+        pass
+    handlers = {
+        "pick": _on_legend_pick,
+        "press": _on_press,
+        "motion": _on_motion,
+        "release": _on_release,
+        "build_context_menu": _build_context_menu,
+        "show_context_menu": _show_context_menu,
+        "sync_legend_pickers": _sync_legend_pickers,
+        "legend_pick_map": legend_pick_map,
+    }
+    dothi._sync_legend_pickers = _sync_legend_pickers
+    win._sync_legend_pickers = _sync_legend_pickers
+    win._ux_handlers = handlers
+    return handlers
 def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None):
     from .plot_data import DoThiKhop, lttb_downsampling
     mode_map = {
@@ -2676,19 +3520,24 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     }
     win = tk.Toplevel(root)
     win.title(title_map.get(mode_key, "ĐỒ THỊ KHÔNG GIAN KHỚP"))
-    win.geometry("1220x820+40+40")
-    top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 4))
+    win.geometry(_compute_dpi_safe_geometry(root, 1180, 780, 32, 28))
+    top_ctrl = ttk.Frame(win, padding=(10, 4, 10, 2))
     top_ctrl.pack(fill="x")
     top_ctrl_row1 = ttk.Frame(top_ctrl)
-    top_ctrl_row1.pack(fill="x", pady=(0, 4))
+    top_ctrl_row1.pack(fill="x", pady=(0, 3))
     top_ctrl_row2 = ttk.Frame(top_ctrl)
     top_ctrl_row2.pack(fill="x")
     win.top_ctrl = top_ctrl
     win.top_ctrl_row1 = top_ctrl_row1
     win.top_ctrl_row2 = top_ctrl_row2
+    joint_status_var = tk.StringVar(master=win, value="")
+    joint_status_bar = tk.Label(win, textvariable=joint_status_var, width=1, anchor="w", bg="#F1F5F9", fg="#0F172A", font=("Segoe UI", 9), padx=10, pady=3)
+    joint_status_bar.pack(side="bottom", fill="x")
+    win.status_bar = joint_status_bar
+    win.status_var = joint_status_var
     dothi = DoThiKhop(che_do=mode_key, master=win)
-    mode_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Đại lượng hiển thị", padding=2)
-    mode_ctrl.pack(side="left", padx=4)
+    mode_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Đại lượng", padding=(4, 1))
+    mode_ctrl.pack(side="left", padx=3)
     mode_var = tk.StringVar(value=mode_key)
     def on_change_mode():
         m = mode_var.get()
@@ -2697,38 +3546,58 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     ttk.Radiobutton(mode_ctrl, text="Vị trí (°)", variable=mode_var, value="vi_tri", command=on_change_mode).pack(side="left", padx=2)
     ttk.Radiobutton(mode_ctrl, text="Vận tốc (°/s)", variable=mode_var, value="van_toc", command=on_change_mode).pack(side="left", padx=2)
     ttk.Radiobutton(mode_ctrl, text="Gia tốc (°/s²)", variable=mode_var, value="gia_toc", command=on_change_mode).pack(side="left", padx=2)
-    line_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Ẩn/Hiện đường tín hiệu", padding=2)
-    line_ctrl.pack(side="left", padx=4)
+    line_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Tín hiệu", padding=(4, 1))
+    line_ctrl.pack(side="left", padx=3)
     v_calc = tk.BooleanVar(value=True)
     v_stm = tk.BooleanVar(value=True)
     v_enc = tk.BooleanVar(value=True)
     def on_toggle_line(tag, var):
         dothi.set_line_visibility(tag, var.get())
-    ttk.Checkbutton(line_ctrl, text="[■ Xanh dương] Lý thuyết", variable=v_calc,
+    ttk.Checkbutton(line_ctrl, text="Lý thuyết", variable=v_calc,
                     command=lambda: on_toggle_line("calc", v_calc)).pack(side="left", padx=3)
-    ttk.Checkbutton(line_ctrl, text="[■ Xanh lá] STM32", variable=v_stm,
+    ttk.Checkbutton(line_ctrl, text="STM32", variable=v_stm,
                     command=lambda: on_toggle_line("stm", v_stm)).pack(side="left", padx=3)
-    ttk.Checkbutton(line_ctrl, text="[■ Cam] Encoder", variable=v_enc,
+    ttk.Checkbutton(line_ctrl, text="Encoder", variable=v_enc,
                     command=lambda: on_toggle_line("enc", v_enc)).pack(side="left", padx=3)
-    joint_ctrl = ttk.LabelFrame(top_ctrl_row2, text="Xem riêng khớp / Lưới 6 khớp", padding=2)
-    joint_ctrl.pack(side="left", padx=4)
+    cursor_en_var = tk.BooleanVar(master=win, value=True)
+    ttk.Checkbutton(top_ctrl_row1, text="Bắt điểm", variable=cursor_en_var).pack(side="left", padx=(6, 2))
+    ttk.Button(top_ctrl_row1, text="Xóa ghim", width=9, command=lambda: getattr(win, "clear_pinned_cursors", lambda: None)()).pack(side="left", padx=2)
+    joint_ctrl = ttk.LabelFrame(top_ctrl_row2, text="Khớp hiển thị (tự phóng to khi tắt bớt)", padding=(4, 1))
+    joint_ctrl.pack(side="left", padx=3)
     joint_vars = [tk.BooleanVar(value=True) for _ in range(6)]
+    pill_btns = []
     sel_joint_var = tk.StringVar(value="all")
+    def _refresh_joint_pills():
+        for j_i in range(6):
+            vis_j = bool(dothi.get_subplot_visible(j_i))
+            joint_vars[j_i].set(vis_j)
+            if j_i < len(pill_btns):
+                pill_btns[j_i].configure(text=f"{'●' if vis_j else '○'} K{j_i+1}")
     def _apply_joint_select(val):
         sel_joint_var.set(str(val))
         dothi.set_selected_joint(val)
-        for j_i in range(6):
-            joint_vars[j_i].set(dothi.get_subplot_visible(j_i))
-    ttk.Button(joint_ctrl, text="Tất cả 6 khớp", command=lambda: _apply_joint_select("all")).pack(side="left", padx=2)
-    ttk.Button(joint_ctrl, text="Gộp 6 khớp", command=lambda: _apply_joint_select("combined")).pack(side="left", padx=2)
+        _refresh_joint_pills()
+    def _toggle_joint_pill(idx):
+        if getattr(dothi, "combine_axes", False) or getattr(dothi, "selected_joint", None) == "combined":
+            dothi.set_subplot_visibility(idx, not dothi.get_subplot_visible(idx))
+        else:
+            cur_v = dothi.get_subplot_visible(idx)
+            if cur_v and sum(1 for j_k in range(6) if dothi.get_subplot_visible(j_k)) <= 1:
+                return
+            dothi.selected_joint = "all"
+            dothi.set_subplot_visibility(idx, not cur_v)
+        _refresh_joint_pills()
+    ttk.Button(joint_ctrl, text="Hiện hết", width=8, command=lambda: _apply_joint_select("all")).pack(side="left", padx=2)
+    ttk.Button(joint_ctrl, text="Gộp 6 khớp", width=10, command=lambda: _apply_joint_select("combined")).pack(side="left", padx=2)
     for j in range(6):
-        ttk.Button(joint_ctrl, text=f"K{j+1}", width=3, command=lambda idx=j: _apply_joint_select(idx)).pack(side="left", padx=1)
-        def make_cb(idx, var):
-            return lambda: dothi.set_subplot_visibility(idx, var.get())
-        ttk.Checkbutton(joint_ctrl, text=f"Hiện {j+1}", variable=joint_vars[j],
-                        command=make_cb(j, joint_vars[j])).pack(side="left", padx=1)
+        pb = ttk.Button(joint_ctrl, text=f"● K{j+1}", width=6, command=lambda idx=j: _toggle_joint_pill(idx))
+        pb.pack(side="left", padx=2)
+        pill_btns.append(pb)
+    win.joint_pill_buttons = pill_btns
     if initial_joint is not None:
         _apply_joint_select(initial_joint)
+    else:
+        dothi.reflow_visible_axes()
     def _open_detached_single_joint():
         cur_s = getattr(dothi, "selected_joint", "all")
         j_idx = cur_s if isinstance(cur_s, int) and 0 <= cur_s <= 5 else 0
@@ -2742,14 +3611,21 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
             if mm is not None:
                 sub_w.set_motion_mode_info(mm)
         return sub_w
-    ttk.Button(top_ctrl_row1, text="+ Mở riêng khớp", command=_open_detached_single_joint).pack(side="left", padx=3)
-    ttk.Button(top_ctrl_row1, text="Reset View", command=dothi.reset_time_window).pack(side="left", padx=3)
-    nav_ctrl_joint = ttk.Frame(win, padding=(14, 4, 14, 4))
+    ttk.Button(top_ctrl_row2, text="+ Mở riêng", width=10, command=_open_detached_single_joint).pack(side="left", padx=3)
+    ttk.Button(top_ctrl_row2, text="Reset View", width=10, command=dothi.reset_time_window).pack(side="left", padx=2)
+    nav_ctrl_joint = ttk.Frame(win, padding=(10, 2, 10, 2))
     nav_ctrl_joint.pack(fill="x", before=dothi.canvas.get_tk_widget() if dothi.canvas is not None else None)
     attach_unified_view_controls(
         win, dothi.fig, dothi.axes, dothi.canvas, is_3d=False, reset_cb=dothi.reset_time_window,
-        parent_frame=nav_ctrl_joint, legend_cb=dothi.set_legend_visible
+        parent_frame=nav_ctrl_joint, legend_cb=lambda vis: (dothi.set_legend_visible(vis), getattr(dothi, "_sync_legend_pickers", lambda: None)())
     )
+    _attach_2d_subplot_ux(win, dothi, is_cartesian=False, status_var=joint_status_var, cursor_enabled_var=cursor_en_var)
+    _orig_set_sel_j = dothi.set_selected_joint
+    def _synced_set_sel_j(*a_s, **kw_s):
+        r_s = _orig_set_sel_j(*a_s, **kw_s)
+        _refresh_joint_pills()
+        return r_s
+    dothi.set_selected_joint = _synced_set_sel_j
     try:
         win.bind("<r>", lambda e: dothi.reset_time_window())
         win.bind("<R>", lambda e: dothi.reset_time_window())
@@ -2758,13 +3634,13 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     mode_badge_var = tk.StringVar(master=win, value="")
     _joint_badge_tip = [""]
     mode_badge_lbl = ttk.Label(top_ctrl_row1, textvariable=mode_badge_var, foreground="#0f766e", font=("Segoe UI", 9, "bold"))
-    mode_badge_lbl.pack(side="left", padx=(8, 4))
+    mode_badge_lbl.pack(side="left", padx=(6, 2))
     _bind_plot_tooltip(mode_badge_lbl, lambda: _joint_badge_tip[0])
     def set_motion_mode_info(info=None):
         from .plot_data import format_motion_mode_tooltip
         txt = dothi.set_motion_mode_info(info) or ""
         _joint_badge_tip[0] = format_motion_mode_tooltip(info) or txt
-        short_txt = txt if len(txt) <= 72 else (txt[:69].rstrip() + "…")
+        short_txt = txt if len(txt) <= 38 else (txt[:35].rstrip() + "…")
         mode_badge_var.set(short_txt)
         return txt
     _poll_id = None
@@ -2773,7 +3649,7 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     def _res_content_sig(res_tuple, t_len, t_last):
         parts = [t_len, round(float(t_last), 6)]
         if isinstance(res_tuple, dict):
-            seq = [res_tuple.get(k) for k in ("q_calc", "q_stm", "q_enc", "q_raw", "t_stm", "t_enc", "t_end", "motion_mode")]
+            seq = [res_tuple.get(k) for k in ("times", "t_plan", "t_calc", "calc_times", "q_calc", "q_stm", "q_enc", "q_raw", "t_stm", "t_enc", "t_end", "motion_mode")]
         else:
             seq = res_tuple[1:7]
         for item in seq:
@@ -2805,7 +3681,7 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
             try:
                 res = get_data_cb()
                 if res is not None:
-                    t = res.get("times") if isinstance(res, dict) else res[0]
+                    t = _extract_times(res)
                     t_len = len(t) if hasattr(t, '__len__') else 0
                     try:
                         t_tail = t[-1]
@@ -2818,11 +3694,15 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
                         transfer_decimated_telemetry_to_joint(dothi, res)
                         if isinstance(res, dict) and res.get("motion_mode") is not None:
                             set_motion_mode_info(res.get("motion_mode"))
+                        if hasattr(dothi, "_sync_legend_pickers"):
+                            dothi._sync_legend_pickers()
+                        if dothi.canvas is not None:
+                            dothi.canvas.draw_idle()
             except Exception:
                 pass
         try:
             if not _closing and win.winfo_exists():
-                _poll_id = win.after(500, poll_joint)
+                _poll_id = win.after(200, poll_joint)
         except Exception:
             pass
     _orig_destroy_joint = win.destroy
@@ -2871,36 +3751,50 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
     win.open_single_joint_window = lambda idx=0: (dothi.set_selected_joint(idx), _open_detached_single_joint())[1]
     win.downsample_signal = lambda t, y, max_pts=1000: lttb_downsampling(t, y, n_bins=max_pts)
     return win
-def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
+def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None, single_table=False, initial_comp=None):
     from .plot_data import DoThiDescartes, lttb_downsampling
     win = tk.Toplevel(root)
     win.title("ĐỒ THỊ KHÔNG GIAN DESCARTES (TCP)")
-    win.geometry("1220x840+50+50")
-    top_ctrl = ttk.Frame(win, padding=(14, 6, 14, 4))
+    win.geometry(_compute_dpi_safe_geometry(root, 1180, 800, 40, 32))
+    top_ctrl = ttk.Frame(win, padding=(10, 4, 10, 2))
     top_ctrl.pack(fill="x")
     top_ctrl_row1 = ttk.Frame(top_ctrl)
-    top_ctrl_row1.pack(fill="x", pady=(0, 4))
+    top_ctrl_row1.pack(fill="x", pady=(0, 3))
     top_ctrl_row2 = ttk.Frame(top_ctrl)
     top_ctrl_row2.pack(fill="x")
     win.top_ctrl = top_ctrl
     win.top_ctrl_row1 = top_ctrl_row1
     win.top_ctrl_row2 = top_ctrl_row2
+    cart_status_var = tk.StringVar(master=win, value="")
+    cart_status_bar = tk.Label(win, textvariable=cart_status_var, width=1, anchor="w", bg="#F1F5F9", fg="#0F172A", font=("Segoe UI", 9), padx=10, pady=3)
+    cart_status_bar.pack(side="bottom", fill="x")
+    win.status_bar = cart_status_bar
+    win.status_var = cart_status_var
     dothi = DoThiDescartes(master=win)
-    line_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Ẩn/Hiện đường tín hiệu (4 đường)", padding=2)
-    line_ctrl.pack(side="left", padx=4)
+    line_ctrl = ttk.LabelFrame(top_ctrl_row1, text="Đường tín hiệu", padding=(4, 1))
+    line_ctrl.pack(side="left", padx=3)
     vars_comp = {
         "x": tk.BooleanVar(value=True),
         "y": tk.BooleanVar(value=True),
         "z": tk.BooleanVar(value=True),
         "tangential": tk.BooleanVar(value=True)
     }
-    labels_comp = {"x": "[■ Đỏ] X / vx / ax", "y": "[■ Xanh lá] Y / vy / ay",
-                   "z": "[■ Xanh dương] Z / vz / az", "tangential": "[■ Tím] Tiếp tuyến quỹ đạo"}
+    labels_comp_xyz = {"x": "X / vx / ax", "y": "Y / vy / ay",
+                       "z": "Z / vz / az", "tangential": "|V| / |A| / s"}
+    labels_comp_rpy = {"x": "Roll / dR / ddR", "y": "Pitch / dP / ddP",
+                       "z": "Yaw / dY / ddY", "tangential": "|ω| / |α|"}
+    comp_checks = {}
     for k in ("x", "y", "z", "tangential"):
         def make_line_cb(key, var):
             return lambda: dothi.set_line_visibility(key, var.get())
-        ttk.Checkbutton(line_ctrl, text=labels_comp[k], variable=vars_comp[k],
-                        command=make_line_cb(k, vars_comp[k])).pack(side="left", padx=4)
+        cb_w = ttk.Checkbutton(line_ctrl, text=labels_comp_xyz[k], variable=vars_comp[k],
+                               command=make_line_cb(k, vars_comp[k]))
+        cb_w.pack(side="left", padx=3)
+        comp_checks[k] = cb_w
+    win.comp_checks = comp_checks
+    cart_cursor_en_var = tk.BooleanVar(master=win, value=True)
+    ttk.Checkbutton(top_ctrl_row1, text="Bắt điểm", variable=cart_cursor_en_var).pack(side="left", padx=(6, 2))
+    ttk.Button(top_ctrl_row1, text="Xóa ghim", width=9, command=lambda: getattr(win, "clear_pinned_cursors", lambda: None)()).pack(side="left", padx=2)
     table_ctrl = ttk.LabelFrame(top_ctrl_row2, text="Ẩn/Hiện bảng thành phần", padding=2)
     table_ctrl.pack(side="left", padx=4)
     tbl_vars = {"vi_tri": tk.BooleanVar(value=True), "van_toc": tk.BooleanVar(value=True), "gia_toc": tk.BooleanVar(value=True)}
@@ -2915,6 +3809,7 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
         "gia_toc": "gia_toc", "gia tốc": "gia_toc", "a_tcp": "gia_toc",
         "vi_tri": "vi_tri", "vị trí": "vi_tri", "xyz": "vi_tri", "tcp": "vi_tri",
         "rpy": "rpy", "roll_pitch_yaw": "rpy", "huong": "rpy",
+        "goc_rpy": "rpy", "góc r-p-y": "rpy", "góc rpy": "rpy",
     }
     mode_norm = mode_norm_map.get(str(mode or "vi_tri").strip().lower(), "vi_tri")
     win.active_mode = mode_norm
@@ -2924,6 +3819,12 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
     def _on_space_change():
         sp = space_var.get()
         dothi.set_display_space(sp)
+        lbl_set = labels_comp_rpy if sp == "rpy" else labels_comp_xyz
+        for ck_k, ck_w in comp_checks.items():
+            try:
+                ck_w.configure(text=lbl_set[ck_k])
+            except Exception:
+                pass
         if sp == "rpy":
             win.title("ĐỒ THỊ HƯỚNG ĐẦU CÔNG TÁC TCP (ROLL / PITCH / YAW)")
         else:
@@ -2932,30 +3833,46 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
     ttk.Radiobutton(space_ctrl, text="RPY (độ)", variable=space_var, value="rpy", command=_on_space_change).pack(side="left", padx=2)
     if mode_norm == "rpy":
         _on_space_change()
-    elif mode_norm in ("van_toc", "gia_toc"):
+        if single_table:
+            for t_key in ("vi_tri", "van_toc", "gia_toc"):
+                is_act = (t_key == "vi_tri")
+                tbl_vars[t_key].set(is_act)
+                dothi.set_subplot_visibility(t_key, is_act)
+    elif single_table or mode_norm in ("van_toc", "gia_toc"):
+        target_tbl = mode_norm if mode_norm in ("vi_tri", "van_toc", "gia_toc") else "vi_tri"
         for t_key in ("vi_tri", "van_toc", "gia_toc"):
-            is_act = (t_key == mode_norm)
+            is_act = (t_key == target_tbl)
             tbl_vars[t_key].set(is_act)
             dothi.set_subplot_visibility(t_key, is_act)
+    if initial_comp is not None:
+        comp_norm = dothi._resolve_comp_key(initial_comp)
+        if comp_norm in vars_comp:
+            for c_k in ("x", "y", "z", "tangential"):
+                is_c = (c_k == comp_norm)
+                vars_comp[c_k].set(is_c)
+                dothi.set_line_visibility(c_k, is_c)
+    if hasattr(dothi, "reflow_visible_axes"):
+        dothi.reflow_visible_axes()
     ttk.Button(top_ctrl_row2, text="Reset View", command=dothi.reset_time_window).pack(side="left", padx=4)
     cart_mode_badge_var = tk.StringVar(master=win, value="")
     _cart_badge_tip = [""]
     cart_mode_badge_lbl = ttk.Label(top_ctrl_row2, textvariable=cart_mode_badge_var, foreground="#0f766e", font=("Segoe UI", 9, "bold"))
-    cart_mode_badge_lbl.pack(side="left", padx=(8, 4))
+    cart_mode_badge_lbl.pack(side="left", padx=(6, 2))
     _bind_plot_tooltip(cart_mode_badge_lbl, lambda: _cart_badge_tip[0])
     def set_cart_motion_mode_info(info=None):
         from .plot_data import format_motion_mode_tooltip
         txt = dothi.set_motion_mode_info(info) or ""
         _cart_badge_tip[0] = format_motion_mode_tooltip(info) or txt
-        short_txt = txt if len(txt) <= 72 else (txt[:69].rstrip() + "…")
+        short_txt = txt if len(txt) <= 38 else (txt[:35].rstrip() + "…")
         cart_mode_badge_var.set(short_txt)
         return txt
     nav_ctrl_joint = ttk.Frame(win, padding=(14, 4, 14, 4))
     nav_ctrl_joint.pack(fill="x", before=dothi.canvas.get_tk_widget() if dothi.canvas is not None else None)
     attach_unified_view_controls(
         win, dothi.fig, dothi.axes, dothi.canvas, is_3d=False, reset_cb=dothi.reset_time_window,
-        parent_frame=nav_ctrl_joint, legend_cb=dothi.set_legend_visible
+        parent_frame=nav_ctrl_joint, legend_cb=lambda vis: (dothi.set_legend_visible(vis), getattr(dothi, "_sync_legend_pickers", lambda: None)())
     )
+    _attach_2d_subplot_ux(win, dothi, is_cartesian=True, status_var=cart_status_var, cursor_enabled_var=cart_cursor_en_var)
     try:
         win.bind("<r>", lambda e: dothi.reset_time_window())
         win.bind("<R>", lambda e: dothi.reset_time_window())
@@ -2965,7 +3882,7 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
     _closing = False
     _last_cart_sig = None
     _CART_SIG_KEYS = (
-        "t_plan", "times", "xyz_plan", "xyz_calc", "calc_xyz", "xyz_points",
+        "t_plan", "t_calc", "calc_times", "times", "xyz_plan", "xyz_calc", "calc_xyz", "xyz_points",
         "t_stm", "stm_times", "xyz_stm", "stm_xyz",
         "t_enc", "enc_times", "xyz_enc", "enc_xyz",
         "rpy_plan", "rpy_calc", "rpy_stm", "rpy_enc",
@@ -3036,11 +3953,15 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None):
                         transfer_decimated_telemetry_to_cartesian(dothi, res)
                         if isinstance(res, dict) and res.get("motion_mode") is not None:
                             set_cart_motion_mode_info(res.get("motion_mode"))
+                        if hasattr(dothi, "_sync_legend_pickers"):
+                            dothi._sync_legend_pickers()
+                        if dothi.canvas is not None:
+                            dothi.canvas.draw_idle()
             except Exception:
                 pass
         try:
             if not _closing and win.winfo_exists():
-                _poll_id = win.after(500, poll)
+                _poll_id = win.after(200, poll)
         except Exception:
             pass
     _orig_destroy_cart = win.destroy
@@ -3170,11 +4091,12 @@ def transfer_decimated_telemetry_to_joint(dothi, telemetry_data, *, preserve_vie
         for _sc_k in ("step_scales", "enc_scales", "commanded_steps", "stm_steps", "encoder_counts", "enc_counts", "ppr", "k6_ppr"):
             if telemetry_data.get(_sc_k) is not None:
                 kw[_sc_k] = telemetry_data.get(_sc_k)
-        t_stm = telemetry_data.get("t_stm")
-        t_enc = telemetry_data.get("t_enc")
+        times_val = _extract_times(telemetry_data)
+        t_stm = telemetry_data.get("t_stm") if telemetry_data.get("t_stm") is not None else telemetry_data.get("stm_times")
+        t_enc = telemetry_data.get("t_enc") if telemetry_data.get("t_enc") is not None else telemetry_data.get("enc_times")
         if t_stm is not None or t_enc is not None:
             dothi.set_data(
-                telemetry_data.get("times"),
+                times_val,
                 telemetry_data.get("q_calc"),
                 telemetry_data.get("q_stm"),
                 telemetry_data.get("q_enc"),
@@ -3184,7 +4106,7 @@ def transfer_decimated_telemetry_to_joint(dothi, telemetry_data, *, preserve_vie
             )
         else:
             dothi.set_data(
-                telemetry_data.get("times"),
+                times_val,
                 telemetry_data.get("q_calc"),
                 telemetry_data.get("q_stm"),
                 telemetry_data.get("q_enc"),
@@ -3227,12 +4149,7 @@ def transfer_decimated_telemetry_to_cartesian(dothi, telemetry_data, *, preserve
             kw["t_end"] = telemetry_data.get("t_end")
         if telemetry_data.get("motion_mode") is not None:
             kw["motion_mode"] = telemetry_data.get("motion_mode")
-        times_val = telemetry_data.get("times")
-        if times_val is None:
-            for t_k in ("t_plan", "t_calc", "calc_times", "t_stm", "stm_times", "t_enc", "enc_times"):
-                if telemetry_data.get(t_k) is not None:
-                    times_val = telemetry_data.get(t_k)
-                    break
+        times_val = _extract_times(telemetry_data)
         for opt_k in ("t_xyz", "xyz_calc", "calc_xyz", "stm_xyz", "xyz_stm", "enc_xyz", "xyz_enc", "rpy_calc", "rpy_stm", "rpy_enc", "stm_times", "t_stm", "enc_times", "t_enc", "calc_times", "t_calc", "q_calc", "q_stm", "q_enc", "joint_angles", "step_scales", "enc_scales", "commanded_steps", "stm_steps", "encoder_counts", "enc_counts", "ppr", "k6_ppr"):
             if opt_k in telemetry_data and telemetry_data.get(opt_k) is not None:
                 kw[opt_k] = telemetry_data.get(opt_k)
@@ -3263,6 +4180,19 @@ def transfer_decimated_telemetry_to_cartesian(dothi, telemetry_data, *, preserve
                 if telemetry_data.get(p_k) is not None:
                     pts = telemetry_data.get(p_k)
                     break
+        if pts is None and kw.get("xyz_calc") is None and kw.get("calc_xyz") is None and eff_qc is not None:
+            try:
+                from .plot_data import fk_tcp_batch
+                qc_fk = np.asarray(eff_qc, dtype=np.float64).reshape((-1, 6))
+                if len(qc_fk) >= 2:
+                    calc_xyz_fk = np.full((len(qc_fk), 3), np.nan, dtype=np.float64)
+                    fin_qc = np.all(np.isfinite(qc_fk), axis=1)
+                    if np.any(fin_qc):
+                        calc_xyz_fk[fin_qc] = fk_tcp_batch(np.radians(qc_fk[fin_qc]))
+                    pts = calc_xyz_fk
+                    kw["xyz_calc"] = calc_xyz_fk
+            except Exception:
+                pass
         dothi.set_data(times_val, pts, **kw)
 def slice_viewport_window(times, *signal_arrays, t_min=None, t_max=None):
     if times is None or len(times) == 0:

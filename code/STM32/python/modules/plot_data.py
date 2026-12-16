@@ -1650,8 +1650,11 @@ def _apply_time_diff_grid(arr, grid, out=None, scratch=None):
         if n > 2:
             np.subtract(arr[2:], arr[:-2], out=res[1:-1])
             res[1:-1] *= inv_2dt
-        res[0] = (arr[1] - arr[0]) * inv_dt
-        res[-1] = (arr[-1] - arr[-2]) * inv_dt
+            res[0] = (-3.0 * arr[0] + 4.0 * arr[1] - arr[2]) * inv_2dt
+            res[-1] = (arr[-3] - 4.0 * arr[-2] + 3.0 * arr[-1]) * inv_2dt
+        else:
+            res[0] = (arr[1] - arr[0]) * inv_dt
+            res[-1] = (arr[-1] - arr[-2]) * inv_dt
     else:
         inv_0, inv_end = edge_inv
         if n > 2:
@@ -1673,8 +1676,29 @@ def _apply_time_diff_grid(arr, grid, out=None, scratch=None):
                 res[1:-1] += tmp
                 np.multiply(arr[2:], wn, out=tmp)
                 res[1:-1] += tmp
-        res[0] = (arr[1] - arr[0]) * inv_0
-        res[-1] = (arr[-1] - arr[-2]) * inv_end
+            t0, t1, t2 = float(ts[0]), float(ts[1]), float(ts[2])
+            d01, d02, d12 = t0 - t1, t0 - t2, t1 - t2
+            if abs(d01) > 1e-12 and abs(d02) > 1e-12 and abs(d12) > 1e-12:
+                res[0] = (
+                    arr[0] * ((2.0 * t0 - t1 - t2) / (d01 * d02))
+                    + arr[1] * ((t0 - t2) / ((-d01) * d12))
+                    + arr[2] * ((t0 - t1) / ((-d02) * (-d12)))
+                )
+            else:
+                res[0] = (arr[1] - arr[0]) * inv_0
+            tm2, tm1, tn = float(ts[-3]), float(ts[-2]), float(ts[-1])
+            dn0, dn1, de01 = tn - tm2, tn - tm1, tm2 - tm1
+            if abs(dn0) > 1e-12 and abs(dn1) > 1e-12 and abs(de01) > 1e-12:
+                res[-1] = (
+                    arr[-3] * ((tn - tm1) / (de01 * (-dn0)))
+                    + arr[-2] * ((tn - tm2) / ((-de01) * (-dn1)))
+                    + arr[-1] * ((2.0 * tn - tm2 - tm1) / (dn0 * dn1))
+                )
+            else:
+                res[-1] = (arr[-1] - arr[-2]) * inv_end
+        else:
+            res[0] = (arr[1] - arr[0]) * inv_0
+            res[-1] = (arr[-1] - arr[-2]) * inv_end
     if fix_head:
         res[0] = res[1]
     if fix_tail:
@@ -4240,36 +4264,119 @@ def _autoscale_2d_y_with_floor(ax, min_span, pad_ratio=0.05):
             ax.set_ylim(cy + half_s, cy - half_s, auto=None)
     return True
 MoPhong3D = CuaSoRobot3D
+def _resolve_effective_dpi(master, dpi=None):
+    if dpi is not None:
+        try:
+            return max(96.0, min(144.0, float(dpi)))
+        except Exception:
+            return 100.0
+    if master is not None:
+        try:
+            fpix = float(master.winfo_fpixels("1i"))
+            if math.isfinite(fpix) and fpix > 0.0:
+                return max(96.0, min(144.0, fpix))
+        except Exception:
+            pass
+    return 100.0
+def _fig_font_scale(fig):
+    try:
+        return max(0.58, min(1.0, float(fig.get_figwidth()) / 11.4, float(fig.get_figheight()) / 5.6))
+    except Exception:
+        return 1.0
+def _style_matlab_axes(ax, fs=None):
+    try:
+        s = _fig_font_scale(ax.figure) if fs is None else float(fs)
+        ax.set_facecolor("#FFFFFF")
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        for sp_k in ("left", "bottom"):
+            ax.spines[sp_k].set_visible(True)
+            ax.spines[sp_k].set_color("#CBD5E1")
+            ax.spines[sp_k].set_linewidth(0.9)
+        ax.minorticks_on()
+        ax.grid(True, which="major", color="#E2E8F0", linestyle="-", linewidth=0.75, alpha=0.85)
+        ax.grid(True, which="minor", color="#F1F5F9", linestyle="-", linewidth=0.5, alpha=0.75)
+        ax.tick_params(axis="both", which="major", labelsize=8.2 * s, colors="#475569", length=3.5)
+        ax.tick_params(axis="both", which="minor", length=0)
+    except Exception:
+        pass
+def _make_header_strip_legend(ax, *, ncol=3, fontsize=7.2, handles=None, labels=None):
+    s = _fig_font_scale(ax.figure)
+    kw = dict(
+        loc="lower right",
+        bbox_to_anchor=(1.0, 1.01),
+        ncol=ncol,
+        fontsize=float(fontsize) * s,
+        borderaxespad=0.1,
+        borderpad=0.22,
+        handlelength=1.0,
+        handletextpad=0.30,
+        columnspacing=0.45,
+        frameon=True,
+        fancybox=True,
+        facecolor="#FFFFFF",
+        edgecolor="#CBD5E1",
+        framealpha=0.92,
+    )
+    if handles is not None and labels is not None:
+        return ax.legend(handles, labels, **kw)
+    return ax.legend(**kw)
 class DoThiKhop:
-    def __init__(self, che_do="vi_tri", master=None, figsize=(12, 8)):
+    def __init__(self, che_do="vi_tri", master=None, figsize=(12, 8), dpi=None):
         self.che_do = che_do
         self.master = master
         self._last_data = None
         self._last_time_axes = (None, None)
         from matplotlib.figure import Figure
-        self.fig = Figure(figsize=figsize, dpi=100)
-        self.fig.subplots_adjust(left=0.072, right=0.985, top=0.90, bottom=0.08, hspace=0.40, wspace=0.28)
+        eff_dpi = _resolve_effective_dpi(master, dpi=dpi)
+        eff_figsize = (float(figsize[0]) * (100.0 / eff_dpi), float(figsize[1]) * (100.0 / eff_dpi)) if (master is not None and eff_dpi > 100.0) else figsize
+        self.fig = Figure(figsize=eff_figsize, dpi=eff_dpi)
+        self.fig.patch.set_facecolor("#F8FAFC")
+        fs_k = _fig_font_scale(self.fig)
+        self.fig.subplots_adjust(left=0.088, right=0.985, top=0.84, bottom=0.135, hspace=0.52, wspace=0.28)
         y_label = _MODE_TITLES.get(che_do, "Góc khớp (độ)")
-        self._suptitle_text = self.fig.suptitle(_FIG_SUPTITLES.get(che_do, f"ĐỒ THỊ KHÔNG GIAN KHỚP · {y_label.upper()}"))
+        self._suptitle_text = self.fig.suptitle(
+            _FIG_SUPTITLES.get(che_do, f"ĐỒ THỊ KHÔNG GIAN KHỚP · {y_label.upper()}"),
+            fontsize=11.0 * fs_k, fontweight="bold", color="#0F172A",
+        )
         self.motion_mode_info = None
         self._mode_badge_text = ""
-        self._mode_badge_artist = self.fig.text(0.5, 0.942, "", ha="center", va="top", fontsize=8.5, color="#0f766e", fontweight="bold")
+        self._mode_badge_artist = self.fig.text(0.5, 0.925, "", ha="center", va="top", fontsize=8.0 * fs_k, color="#0f766e", fontweight="bold")
+        self._empty_notice_artist = self.fig.text(0.5, 0.5, "", ha="center", va="center", fontsize=11, fontweight="bold", color="#64748B", visible=False)
+        self._force_reset_ylim_once = False
+        try:
+            _orig_sf_khop = self.fig.savefig
+            def _wrapped_sf_khop(*args, **kwargs):
+                _h_saved = []
+                for _ax_h in getattr(self, "axes", ()):
+                    for _ha in getattr(_ax_h, "_hover_cursor_artists", ()):
+                        if hasattr(_ha, "set_visible"):
+                            _h_saved.append((_ha, bool(_ha.get_visible())))
+                            _ha.set_visible(False)
+                try:
+                    return _orig_sf_khop(*args, **kwargs)
+                finally:
+                    for _ha, _hv in _h_saved:
+                        _ha.set_visible(_hv)
+            self.fig.savefig = _wrapped_sf_khop
+        except Exception:
+            pass
         self.axes = []
         self.lines = {}
         self.raw_lines = []
         for i in range(6):
             ax = self.fig.add_subplot(2, 3, i + 1)
-            ax.set_title(f"Khớp {i+1} (θ{i+1})", fontsize=10)
-            ax.set_xlabel("Thời gian (s)", fontsize=9)
-            ax.set_ylabel(y_label, fontsize=9)
-            ax.grid(True, linestyle="--", alpha=0.6)
+            ax.set_title(f"K{i+1} (θ{i+1})", loc="left", pad=5, fontsize=9.5 * fs_k, fontweight="bold", color="#1E293B")
+            ax.set_xlabel("Thời gian (s)", fontsize=8.8 * fs_k, color="#334155")
+            ax.set_ylabel(y_label, fontsize=8.8 * fs_k, color="#334155")
+            _style_matlab_axes(ax, fs=fs_k)
             _configure_2d_axis_plain_no_offset(ax)
-            l_calc, = ax.plot([], [], color="#2563eb", lw=1.5, label="Lý thuyết")
-            l_stm, = ax.plot([], [], color="#16a34a", lw=1.2, linestyle="--", label="STM32")
-            l_enc, = ax.plot([], [], color="#ea580c", lw=1.0, linestyle=":", label="Encoder")
-            l_raw, = ax.plot([], [], color="#64748b", lw=1.0, linestyle="-.", alpha=0.78, label="_nolegend_")
+            l_calc, = ax.plot([], [], color="#2563EB", lw=1.85, antialiased=True, label="Lý thuyết")
+            l_stm, = ax.plot([], [], color="#059669", lw=1.65, linestyle="--", antialiased=True, label="STM32")
+            l_enc, = ax.plot([], [], color="#EA580C", lw=1.60, linestyle=":", antialiased=True, label="Encoder")
+            l_raw, = ax.plot([], [], color="#64748B", lw=1.2, linestyle="-.", alpha=0.78, antialiased=True, label="_nolegend_")
             l_raw.set_visible(False)
-            ax.legend(fontsize=7, loc="upper right")
+            _make_header_strip_legend(ax, ncol=3, fontsize=7.2)
             self.axes.append(ax)
             self.lines[i] = {"calc": l_calc, "stm": l_stm, "enc": l_enc}
             self.raw_lines.append(l_raw)
@@ -4309,6 +4416,13 @@ class DoThiKhop:
             self.canvas = FigureCanvasTkAgg(self.fig, master=master)
             self.canvas.get_tk_widget().pack(fill="both", expand=True, padx=(14, 14), pady=(2, 2))
             self.toolbar = NavigationToolbar2Tk(self.canvas, master)
+            try:
+                def _wrapped_tb_home(*_a, **_kw):
+                    self.reset_time_window()
+                    return None
+                self.toolbar.home = _wrapped_tb_home
+            except Exception:
+                pass
             self.fast_caches = [
                 FastBlitAxisCache(self.axes[i], self.canvas, [*self.lines[i].values(), self.raw_lines[i]])
                 for i in range(6)
@@ -4321,18 +4435,30 @@ class DoThiKhop:
                 pass
             self.canvas.draw_idle()
     def _on_dblclick_2d(self, event):
+        if not getattr(event, "dblclick", False) or getattr(event, "button", 1) != 1:
+            return
+        if self.toolbar is not None and getattr(self.toolbar, "mode", ""):
+            return
+        ax = getattr(event, "inaxes", None)
+        if ax not in self.axes:
+            return
+        idx = self.axes.index(ax)
+        any_zoomed = (
+            bool(getattr(self, "_user_view_locked", False))
+            or (getattr(self, "_custom_time_window", None) is not None)
+            or any(self._is_axis_user_zoomed(j) for j in range(len(self.axes)) if self.subplot_visible[j])
+        )
+        if any_zoomed:
+            self.reset_time_window()
+            return
         if getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined":
             return
-        if getattr(event, "dblclick", False):
-            ax = getattr(event, "inaxes", None)
-            if ax in self.axes:
-                idx = self.axes.index(ax)
-                if self.selected_joint == idx:
-                    self.set_selected_joint("all")
-                else:
-                    self.set_selected_joint(idx)
-    _COMBINED_JOINT_COLORS = ("#2563eb", "#dc2626", "#16a34a", "#d97706", "#9333ea", "#0891b2")
-    _DEFAULT_SOURCE_COLORS = {"calc": "#2563eb", "stm": "#16a34a", "enc": "#ea580c"}
+        if self.selected_joint == idx:
+            self.set_selected_joint("all")
+        else:
+            self.set_selected_joint(idx)
+    _COMBINED_JOINT_COLORS = ("#2563EB", "#DC2626", "#059669", "#D97706", "#7C3AED", "#0891B2")
+    _DEFAULT_SOURCE_COLORS = {"calc": "#2563EB", "stm": "#059669", "enc": "#EA580C"}
     _DEFAULT_SOURCE_LABELS = {"calc": "Lý thuyết", "stm": "STM32", "enc": "Encoder"}
     def _get_min_y_span(self):
         m = str(getattr(self, "che_do", "vi_tri") or "vi_tri").strip().lower()
@@ -4370,10 +4496,18 @@ class DoThiKhop:
                 self.lines[i]["calc"].set_linestyle("-")
                 self.lines[i]["stm"].set_linestyle("--")
                 self.lines[i]["enc"].set_linestyle(":")
+        bg_idx = -1
+        if combined:
+            vis_list_c = [j for j in range(6) if self.subplot_visible[j]]
+            if vis_list_c:
+                bg_idx = vis_list_c[-1] if len(vis_list_c) > 1 else vis_list_c[0]
         for i, ax in enumerate(self.axes):
             if combined and i != primary_idx:
+                ax.set_zorder(1 if i == bg_idx else 2)
                 ax.set_navigate(False)
-                ax.patch.set_visible(False)
+                ax.patch.set_visible(i == bg_idx)
+                if i == bg_idx:
+                    ax.set_facecolor("#FFFFFF")
                 ax.grid(False)
                 ax.set_title("")
                 ax.set_xlabel("")
@@ -4385,30 +4519,59 @@ class DoThiKhop:
                 if leg is not None:
                     leg.set_visible(False)
             else:
+                ax.set_zorder(10 if combined else 1)
                 ax.set_navigate(True)
-                ax.patch.set_visible(True)
-                ax.grid(True, linestyle="--", alpha=0.6)
-                ax.set_title("Gộp cả 6 khớp (θ1..θ6)" if combined else f"Khớp {i+1} (θ{i+1})", fontsize=10)
-                ax.set_xlabel("Thời gian (s)", fontsize=9)
-                ax.set_ylabel(y_label, fontsize=9)
+                ax.patch.set_visible((not combined) or (i == bg_idx))
+                _style_matlab_axes(ax)
+                if combined and i != bg_idx:
+                    ax.patch.set_visible(False)
+                n_vis_cur = sum(1 for _v in getattr(self, "subplot_visible", [True] * 6) if _v)
+                use_short_t = (not combined) and (n_vis_cur in (3, 5, 6))
+                ax.set_title(
+                    "Gộp cả 6 khớp (θ1..θ6)" if combined else (f"K{i+1} (θ{i+1})" if use_short_t else f"Khớp {i+1} (θ{i+1})"),
+                    loc="left", pad=6, fontsize=(9.5 if use_short_t else 10), fontweight="bold", color="#1E293B",
+                )
+                ax.set_xlabel("Thời gian (s)", fontsize=9.5, color="#334155")
+                ax.set_ylabel(y_label, fontsize=9.5, color="#334155")
                 ax.tick_params(left=True, bottom=True, labelleft=True, labelbottom=True)
                 _configure_2d_axis_plain_no_offset(ax)
-                for sp in ax.spines.values():
-                    sp.set_visible(True)
                 if combined:
                     handles = []
                     labels = []
+                    comb_keys = []
                     for j in range(6):
                         if not getattr(self, "subplot_visible", [True] * 6)[j]:
                             continue
                         for tag in ("calc", "stm", "enc"):
                             ln = self.lines[j][tag]
-                            if self.single_line_visible[j].get(tag, True):
-                                handles.append(ln)
-                                labels.append(ln.get_label())
-                    leg = ax.legend(handles, labels, fontsize=7, loc="upper right", ncol=2) if handles else ax.legend(fontsize=7, loc="upper right")
+                            handles.append(ln)
+                            labels.append(ln.get_label())
+                            comb_keys.append((j, tag))
+                    leg = ax.legend(
+                        handles, labels, fontsize=7.5, loc="upper right", ncol=3,
+                        frameon=True, fancybox=True, facecolor="#FFFFFF", edgecolor="#CBD5E1", framealpha=0.92,
+                    ) if handles else ax.legend(fontsize=7.5, loc="upper right", ncol=3)
+                    ax._combined_legend_keys = comb_keys
+                    if leg is not None and comb_keys:
+                        l_handles = getattr(leg, "legend_handles", None)
+                        if l_handles is None:
+                            l_handles = getattr(leg, "legendHandles", [])
+                        l_texts = leg.get_texts()
+                        for idx_k, (kj, ktag) in enumerate(comb_keys):
+                            a_v = 1.0 if self.single_line_visible[kj].get(ktag, True) else 0.25
+                            if idx_k < len(l_handles):
+                                try:
+                                    l_handles[idx_k].set_alpha(a_v)
+                                except Exception:
+                                    pass
+                            if idx_k < len(l_texts):
+                                try:
+                                    l_texts[idx_k].set_alpha(a_v)
+                                except Exception:
+                                    pass
                 else:
-                    leg = ax.legend(fontsize=7, loc="upper right")
+                    ax._combined_legend_keys = None
+                    leg = _make_header_strip_legend(ax, ncol=3, fontsize=7.4)
                 if leg is not None:
                     leg.set_visible(bool(getattr(self, "show_legend", True)))
     def _sync_combined_ylim(self):
@@ -4447,9 +4610,10 @@ class DoThiKhop:
         primary_idx = self._primary_visible_axis_index()
         xl = self.axes[primary_idx].get_xlim()
         if math.isfinite(y_min) and math.isfinite(y_max):
-            yl = _compute_padded_ylim_with_floor(
+            yl0, yl1 = _compute_padded_ylim_with_floor(
                 y_min, y_max, self._get_min_y_span(), pad_ratio=0.06
             )
+            yl = (yl0, yl1 + 0.22 * max(1e-6, yl1 - yl0))
             self._syncing_combined_limits = True
             try:
                 for i, ax in enumerate(self.axes):
@@ -4499,17 +4663,96 @@ class DoThiKhop:
                     ax.set_ylim(yl)
         finally:
             self._syncing_combined_limits = False
+    def _update_empty_notice(self):
+        notice = getattr(self, "_empty_notice_artist", None)
+        if notice is None:
+            return
+        any_vis = any(bool(v) for v in getattr(self, "subplot_visible", ()))
+        if not any_vis:
+            notice.set_text("Đang ẩn tất cả đồ thị khớp — bấm nút K1..K6 hoặc [Hiện hết] phía trên để bật lại.")
+            notice.set_visible(True)
+        else:
+            notice.set_visible(False)
+    def reflow_visible_axes(self):
+        self._update_empty_notice()
+        if getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined":
+            return
+        vis_indices = [i for i in range(6) if i < len(self.axes) and self.subplot_visible[i]]
+        n = len(vis_indices)
+        if n > 0:
+            from matplotlib.gridspec import GridSpec
+            fs = _fig_font_scale(self.fig)
+            if getattr(self, "_suptitle_text", None) is not None:
+                self._suptitle_text.set_fontsize(11.0 * fs)
+            gs = GridSpec(2, 6, figure=self.fig, left=0.088, right=0.985, top=0.84, bottom=0.135, hspace=0.52, wspace=0.55)
+            if n == 1:
+                slots = [gs[:, :]]
+                bottom_row_pos = {0}
+                left_col_pos = {0}
+            elif n == 2:
+                slots = [gs[:, 0:3], gs[:, 3:6]]
+                bottom_row_pos = {0, 1}
+                left_col_pos = {0}
+            elif n == 3:
+                slots = [gs[:, 0:2], gs[:, 2:4], gs[:, 4:6]]
+                bottom_row_pos = {0, 1, 2}
+                left_col_pos = {0}
+            elif n == 4:
+                slots = [gs[0, 0:3], gs[0, 3:6], gs[1, 0:3], gs[1, 3:6]]
+                bottom_row_pos = {2, 3}
+                left_col_pos = {0, 2}
+            elif n == 5:
+                slots = [gs[0, 0:2], gs[0, 2:4], gs[0, 4:6], gs[1, 0:3], gs[1, 3:6]]
+                bottom_row_pos = {3, 4}
+                left_col_pos = {0, 3}
+            else:
+                slots = [gs[0, 0:2], gs[0, 2:4], gs[0, 4:6], gs[1, 0:2], gs[1, 2:4], gs[1, 4:6]]
+                bottom_row_pos = {3, 4, 5}
+                left_col_pos = {0, 3}
+            use_short_title = n in (3, 5, 6)
+            y_label_cur = _MODE_TITLES.get(self.che_do, "Góc khớp (độ)")
+            for pos_i, (idx_j, slot) in enumerate(zip(vis_indices, slots)):
+                ax = self.axes[idx_j]
+                try:
+                    ax.set_subplotspec(slot)
+                except Exception:
+                    pass
+                ax.set_position(slot.get_position(self.fig))
+                _style_matlab_axes(ax, fs=fs)
+                ax.set_title(
+                    f"K{idx_j+1} (θ{idx_j+1})" if use_short_title else f"Khớp {idx_j+1} (θ{idx_j+1})",
+                    loc="left", pad=5, fontsize=(9.5 if use_short_title else 10.0) * fs, fontweight="bold", color="#1E293B",
+                )
+                is_bot = pos_i in bottom_row_pos
+                ax.set_xlabel("Thời gian (s)" if is_bot else "", fontsize=8.8 * fs, color="#334155")
+                ax.set_ylabel(y_label_cur if (pos_i in left_col_pos) else "", fontsize=8.8 * fs, color="#334155")
+                ax.tick_params(axis="x", which="major", labelbottom=is_bot, labelsize=8.2 * fs)
+                ax.tick_params(axis="y", which="major", labelsize=8.2 * fs)
+                leg_j = ax.get_legend()
+                leg_vis_j = bool(leg_j.get_visible()) if leg_j is not None else bool(getattr(self, "show_legend", True))
+                leg_new = _make_header_strip_legend(ax, ncol=3, fontsize=7.2)
+                if leg_new is not None:
+                    leg_new.set_visible(leg_vis_j)
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            if hasattr(_fc, "mark_dirty"):
+                _fc.mark_dirty()
+        if self.canvas is not None:
+            self.canvas.draw_idle()
     def set_selected_joint(self, sel="all"):
-        full_box = [0.08, 0.11, 0.88, 0.80]
+        was_combined = bool(getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined")
+        full_box = [0.068, 0.11, 0.917, 0.75]
         s_norm = str(sel).strip().lower() if sel is not None else "all"
         if sel is None or s_norm in ("all", "tat_ca", "tất cả", "tất cả 6 khớp", "6 khớp", "luoi", "grid"):
             self.selected_joint = "all"
             self.combine_axes = False
+            if was_combined:
+                self._force_reset_ylim_once = True
             self._restore_axes_decorations(combined=False)
             for i, ax in enumerate(self.axes):
-                ax.set_position(self._grid_positions[i])
                 self.subplot_visible[i] = True
                 ax.set_visible(True)
+            self.reflow_visible_axes()
         elif s_norm in ("combined", "gop", "gộp", "gộp 6 khớp", "1 trục"):
             self.selected_joint = "combined"
             self.combine_axes = True
@@ -4517,6 +4760,7 @@ class DoThiKhop:
                 ax.set_position(full_box)
                 self.subplot_visible[i] = True
                 ax.set_visible(True)
+            self._update_empty_notice()
             self._restore_axes_decorations(combined=True)
             self._sync_combined_ylim()
         else:
@@ -4528,15 +4772,14 @@ class DoThiKhop:
             idx = max(0, min(5, idx))
             self.selected_joint = idx
             self.combine_axes = False
+            if was_combined:
+                self._force_reset_ylim_once = True
             self._restore_axes_decorations(combined=False)
             for i, ax in enumerate(self.axes):
                 vis = (i == idx)
                 self.subplot_visible[i] = vis
                 ax.set_visible(vis)
-                if vis:
-                    ax.set_position(full_box)
-                else:
-                    ax.set_position(self._grid_positions[i])
+            self.reflow_visible_axes()
         if self._last_data is not None:
             self._redraw_last_data()
         elif self.canvas is not None:
@@ -4610,9 +4853,12 @@ class DoThiKhop:
         for ax in self.axes:
             leg = ax.get_legend()
             if leg is None and vis:
-                leg = ax.legend(fontsize=7, loc="upper right")
+                leg = ax.legend(fontsize=8.0, loc="upper right", framealpha=0.88)
             if leg is not None:
                 leg.set_visible(vis)
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
         return vis
@@ -4780,7 +5026,10 @@ class DoThiKhop:
             self.axes[idx].set_visible(vis)
             is_combined = bool(getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined")
             if is_combined:
+                self._update_empty_notice()
                 self._restore_axes_decorations(combined=True)
+            else:
+                self.reflow_visible_axes()
             if vis and self._last_data is not None:
                 saved_win = self._time_window
                 if saved_win is not None:
@@ -4860,6 +5109,7 @@ class DoThiKhop:
                 ax.set_autoscaley_on(True)
                 _autoscale_2d_y_with_floor(ax, self._get_min_y_span())
                 self._auto_limits[idx] = (ax.get_xlim(), ax.get_ylim())
+            self._chrome_dirty = True
             if idx < len(getattr(self, "fast_caches", ())):
                 self.fast_caches[idx].mark_dirty()
             if self.canvas is not None:
@@ -5271,8 +5521,10 @@ class DoThiKhop:
                         tgt_y0, tgt_y1 = _compute_padded_ylim_with_floor(y_lo_d, y_hi_d, min_y_span, pad_ratio=0.05)
                         cur_y0, cur_y1 = ax.get_ylim()
                         cur_span = cur_y1 - cur_y0
+                        force_yl = bool(getattr(self, "_force_reset_ylim_once", False))
                         if (
-                            cur_span <= 1e-9
+                            force_yl
+                            or cur_span <= 1e-9
                             or cur_span < min_y_span - 1e-6
                             or y_lo_d < cur_y0 + 0.01 * cur_span
                             or y_hi_d > cur_y1 - 0.01 * cur_span
@@ -5282,6 +5534,7 @@ class DoThiKhop:
                             ax.set_ylim(tgt_y0, tgt_y1)
                             limits_changed = True
                     self._auto_limits[i] = (ax.get_xlim(), ax.get_ylim())
+            self._force_reset_ylim_once = False
             if getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined":
                 self._sync_combined_ylim()
                 limits_changed = True
@@ -5315,7 +5568,11 @@ class DoThiKhop:
             if any_dirty:
                 saved_vis = []
                 for _, fc in vis_fcs:
-                    for a in fc.dynamic_artists:
+                    for a in (
+                        list(fc.dynamic_artists)
+                        + list(getattr(fc.ax, "_pinned_cursor_artists", ()) or ())
+                        + list(getattr(fc.ax, "_hover_cursor_artists", ()) or ())
+                    ):
                         if hasattr(a, "set_visible"):
                             saved_vis.append((a, bool(a.get_visible())))
                             a.set_visible(False)
@@ -5331,6 +5588,12 @@ class DoThiKhop:
                 self.canvas.restore_region(fc.bg_cache)
                 for a in fc.dynamic_artists:
                     if getattr(a, "get_visible", lambda: True)():
+                        fc.ax.draw_artist(a)
+                for a in (getattr(fc.ax, "_pinned_cursor_artists", ()) or ()):
+                    if getattr(a, "get_visible", lambda: False)():
+                        fc.ax.draw_artist(a)
+                for a in (getattr(fc.ax, "_hover_cursor_artists", ()) or ()):
+                    if getattr(a, "get_visible", lambda: False)():
                         fc.ax.draw_artist(a)
                 self.canvas.blit(fc.ax.bbox)
             return True
@@ -5603,7 +5866,6 @@ class DoThiKhop:
             if self.subplot_visible[i] and any(self.single_line_visible[i].values()):
                 ax._autoscaley_on = True
                 _autoscale_2d_y_with_floor(ax, min_y_span)
-                self._auto_limits[i] = (ax.get_xlim(), ax.get_ylim())
         if getattr(self, "combine_axes", False) or getattr(self, "selected_joint", None) == "combined":
             self._sync_combined_ylim()
         if self.canvas is not None:
@@ -5723,17 +5985,42 @@ class DoThiKhop:
         max_val = float(np.max(np.abs(vals)))
         return (rms_val, max_val)
 class DoThiDescartes:
-    def __init__(self, master=None, figsize=(12, 9), che_do=None, **_kwargs):
+    def __init__(self, master=None, figsize=(12, 9), che_do=None, dpi=None, **_kwargs):
         self.che_do = che_do or _kwargs.get("mode", "vi_tri")
         self.master = master
         self._last_data = None
         from matplotlib.figure import Figure
-        self.fig = Figure(figsize=figsize, dpi=100)
-        self.fig.subplots_adjust(left=0.075, right=0.985, top=0.91, bottom=0.07, hspace=0.35)
-        self.fig.suptitle("ĐỒ THỊ KHÔNG GIAN TỌA ĐỘ DESCARTES (TCP)")
+        eff_dpi = _resolve_effective_dpi(master, dpi=dpi)
+        eff_figsize = (float(figsize[0]) * (100.0 / eff_dpi), float(figsize[1]) * (100.0 / eff_dpi)) if (master is not None and eff_dpi > 100.0) else figsize
+        self.fig = Figure(figsize=eff_figsize, dpi=eff_dpi)
+        self.fig.patch.set_facecolor("#F8FAFC")
+        fs_c = _fig_font_scale(self.fig)
+        self.fig.subplots_adjust(left=0.088, right=0.985, top=0.84, bottom=0.135, hspace=0.56)
+        self._suptitle_text = self.fig.suptitle(
+            "ĐỒ THỊ TỌA ĐỘ DESCARTES (TCP)  [— Lý thuyết | -- STM32 | ·· Encoder]",
+            fontsize=10.5 * fs_c, fontweight="bold", color="#0F172A",
+        )
         self.motion_mode_info = None
         self._mode_badge_text = ""
-        self._mode_badge_artist = self.fig.text(0.5, 0.942, "", ha="center", va="top", fontsize=8.5, color="#0f766e", fontweight="bold")
+        self._mode_badge_artist = self.fig.text(0.5, 0.925, "", ha="center", va="top", fontsize=8.0 * fs_c, color="#0f766e", fontweight="bold")
+        self._empty_notice_artist = self.fig.text(0.5, 0.5, "", ha="center", va="center", fontsize=11, fontweight="bold", color="#64748B", visible=False)
+        try:
+            _orig_sf_cart = self.fig.savefig
+            def _wrapped_sf_cart(*args, **kwargs):
+                _h_saved = []
+                for _ax_h in getattr(self, "axes", {}).values():
+                    for _ha in getattr(_ax_h, "_hover_cursor_artists", ()):
+                        if hasattr(_ha, "set_visible"):
+                            _h_saved.append((_ha, bool(_ha.get_visible())))
+                            _ha.set_visible(False)
+                try:
+                    return _orig_sf_cart(*args, **kwargs)
+                finally:
+                    for _ha, _hv in _h_saved:
+                        _ha.set_visible(_hv)
+            self.fig.savefig = _wrapped_sf_cart
+        except Exception:
+            pass
         self.tables = ["vi_tri", "van_toc", "gia_toc"]
         titles = [
             "Vị trí đầu công tác TCP (mm)",
@@ -5746,7 +6033,8 @@ class DoThiDescartes:
         self.stm_lines = {}
         self.enc_lines = {}
         self.source_lines = {"calc": self.lines, "stm": self.stm_lines, "enc": self.enc_lines}
-        colors = {"x": "#ef4444", "y": "#10b981", "z": "#3b82f6", "tangential": "#8b5cf6"}
+        colors = {"x": "#DC2626", "y": "#059669", "z": "#2563EB", "tangential": "#7C3AED"}
+        lws_calc = {"x": 1.65, "y": 1.65, "z": 1.85, "tangential": 1.65}
         labels = {
             "vi_tri": {"x": "X", "y": "Y", "z": "Z", "tangential": "Độ dài cung s"},
             "van_toc": {"x": "vx", "y": "vy", "z": "vz", "tangential": "Vận tốc dài |V_tcp| (vt)"},
@@ -5754,25 +6042,26 @@ class DoThiDescartes:
         }
         for idx, tbl in enumerate(self.tables):
             ax = self.fig.add_subplot(3, 1, idx + 1)
-            ax.set_title(titles[idx], fontsize=10)
-            ax.set_xlabel("Thời gian (s)", fontsize=9)
-            ax.set_ylabel(y_labels[idx], fontsize=9)
-            ax.grid(True, linestyle="--", alpha=0.6)
+            ax.set_title(titles[idx], loc="left", pad=6, fontsize=10, fontweight="bold", color="#1E293B")
+            ax.set_xlabel("Thời gian (s)", fontsize=9.5, color="#334155")
+            ax.set_ylabel(y_labels[idx], fontsize=9.5, color="#334155")
+            _style_matlab_axes(ax)
             _configure_2d_axis_plain_no_offset(ax)
             self.axes[tbl] = ax
             self.lines[tbl] = {}
             self.stm_lines[tbl] = {}
             self.enc_lines[tbl] = {}
             for comp in ("x", "y", "z", "tangential"):
-                l, = ax.plot([], [], color=colors[comp], lw=1.5, label=labels[tbl][comp])
+                l, = ax.plot([], [], color=colors[comp], lw=lws_calc[comp], antialiased=True, label=labels[tbl][comp])
                 self.lines[tbl][comp] = l
-                l_stm, = ax.plot([], [], color="#16a34a", lw=1.2, linestyle="--", alpha=0.85, label="_nolegend_")
+                l_stm, = ax.plot([], [], color=colors[comp], lw=1.65, linestyle="--", alpha=0.90, antialiased=True, label="_nolegend_")
                 l_stm.set_visible(False)
                 self.stm_lines[tbl][comp] = l_stm
-                l_enc, = ax.plot([], [], color="#ea580c", lw=1.1, linestyle=":", alpha=0.85, label="_nolegend_")
+                l_enc, = ax.plot([], [], color=colors[comp], lw=1.60, linestyle=":", alpha=0.90, antialiased=True, label="_nolegend_")
                 l_enc.set_visible(False)
                 self.enc_lines[tbl][comp] = l_enc
-            ax.legend(fontsize=8, loc="upper right", ncol=4)
+            _make_header_strip_legend(ax, ncol=4, fontsize=8.0)
+        self._default_table_positions = {tbl: self.axes[tbl].get_position().frozen() for tbl in self.tables}
         self.table_visible = {tbl: True for tbl in self.tables}
         self.show_legend = True
         self.line_visible = {"x": True, "y": True, "z": True, "tangential": True}
@@ -5791,12 +6080,21 @@ class DoThiDescartes:
         self.display_space = "rpy" if str(self.che_do).strip().lower() in ("rpy", "orientation", "huong") else "xyz"
         self.canvas = None
         self.toolbar = None
+        self.fast_caches = []
+        self._chrome_dirty = True
         self._cb_cids = []
         if master is not None:
             from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
             self.canvas = FigureCanvasTkAgg(self.fig, master=master)
             self.canvas.get_tk_widget().pack(fill="both", expand=True, padx=(14, 14), pady=(2, 2))
             self.toolbar = NavigationToolbar2Tk(self.canvas, master)
+            try:
+                def _wrapped_tb_home(*_a, **_kw):
+                    self.reset_time_window()
+                    return None
+                self.toolbar.home = _wrapped_tb_home
+            except Exception:
+                pass
             try:
                 self._cb_cids.append(self.canvas.mpl_connect("scroll_event", self._on_scroll_2d))
                 self._cb_cids.append(self.canvas.mpl_connect("button_release_event", self._on_mouse_release_2d))
@@ -5855,9 +6153,12 @@ class DoThiDescartes:
             ax = self.axes[tbl]
             leg = ax.get_legend()
             if leg is None and vis:
-                leg = ax.legend(fontsize=8, loc="upper right", ncol=4)
+                leg = ax.legend(fontsize=8.5, loc="upper right", ncol=4, framealpha=0.88)
             if leg is not None:
                 leg.set_visible(vis)
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            _fc.mark_dirty()
         if self.canvas is not None:
             self.canvas.draw_idle()
         return vis
@@ -5941,15 +6242,22 @@ class DoThiDescartes:
         sp = "rpy" if str(space or "xyz").strip().lower() in ("rpy", "orientation", "huong") else "xyz"
         self.display_space = sp
         self._t_cache = None
+        fs_sp = _fig_font_scale(self.fig)
         if sp == "rpy":
-            self.fig.suptitle("ĐỒ THỊ HƯỚNG ĐẦU CÔNG TÁC TCP (ROLL / PITCH / YAW)")
+            self._suptitle_text = self.fig.suptitle(
+                "ĐỒ THỊ HƯỚNG TCP (ROLL / PITCH / YAW)  [— Lý thuyết | -- STM32 | ·· Encoder]",
+                fontsize=10.5 * fs_sp, fontweight="bold", color="#0F172A",
+            )
             meta = {
                 "vi_tri": ("Góc định hướng TCP (độ)", "Góc (°)", {"x": "Roll", "y": "Pitch", "z": "Yaw", "tangential": "Tổng góc biến thiên"}),
                 "van_toc": ("Tốc độ góc định hướng TCP (độ/s)", "Tốc độ (°/s)", {"x": "dRoll/dt", "y": "dPitch/dt", "z": "dYaw/dt", "tangential": "|ω_rpy|"}),
                 "gia_toc": ("Gia tốc góc định hướng TCP (độ/s²)", "Gia tốc (°/s²)", {"x": "ddRoll/dt²", "y": "ddPitch/dt²", "z": "ddYaw/dt²", "tangential": "|α_rpy|"}),
             }
         else:
-            self.fig.suptitle("ĐỒ THỊ KHÔNG GIAN TỌA ĐỘ DESCARTES (TCP)")
+            self._suptitle_text = self.fig.suptitle(
+                "ĐỒ THỊ TỌA ĐỘ DESCARTES (TCP)  [— Lý thuyết | -- STM32 | ·· Encoder]",
+                fontsize=10.5 * fs_sp, fontweight="bold", color="#0F172A",
+            )
             meta = {
                 "vi_tri": ("Vị trí đầu công tác TCP (mm)", "Vị trí (mm)", {"x": "X", "y": "Y", "z": "Z", "tangential": "Độ dài cung s"}),
                 "van_toc": ("Vận tốc đầu công tác TCP (mm/s)", "Vận tốc (mm/s)", {"x": "vx", "y": "vy", "z": "vz", "tangential": "Vận tốc dài |V_tcp| (vt)"}),
@@ -5958,12 +6266,13 @@ class DoThiDescartes:
         for tbl in self.tables:
             ax = self.axes[tbl]
             title_t, ylabel_t, comp_lbls = meta[tbl]
-            ax.set_title(title_t, fontsize=10)
-            ax.set_ylabel(ylabel_t, fontsize=9)
+            ax.set_title(title_t, loc="left", pad=5, fontsize=9.5 * fs_sp, fontweight="bold", color="#1E293B")
+            ax.set_ylabel(ylabel_t, fontsize=8.8 * fs_sp, color="#334155")
+            _style_matlab_axes(ax, fs=fs_sp)
             _configure_2d_axis_plain_no_offset(ax)
             for comp, l_text in comp_lbls.items():
                 self.lines[tbl][comp].set_label(l_text)
-            leg = ax.legend(fontsize=8, loc="upper right", ncol=4)
+            leg = _make_header_strip_legend(ax, ncol=4, fontsize=7.2)
             if leg is not None:
                 leg.set_visible(bool(self.show_legend))
         self._user_view_locked = False
@@ -6027,12 +6336,60 @@ class DoThiDescartes:
         if raw_c in ("vz", "az"):
             return "z"
         return raw_c
+    def reflow_visible_axes(self):
+        vis_axes = [self.axes[tbl] for tbl in self.tables if tbl in self.axes and self.axes[tbl].get_visible()]
+        n = len(vis_axes)
+        notice = getattr(self, "_empty_notice_artist", None)
+        if notice is not None:
+            if n == 0:
+                notice.set_text("Đang ẩn tất cả bảng TCP — tích chọn Vị trí / Vận tốc / Gia tốc phía trên để bật lại.")
+                notice.set_visible(True)
+            else:
+                notice.set_visible(False)
+        fs = _fig_font_scale(self.fig)
+        if getattr(self, "_suptitle_text", None) is not None:
+            self._suptitle_text.set_fontsize(10.5 * fs)
+        top_m = 0.84
+        bot_m = 0.135
+        if n == 1:
+            vis_axes[0].set_position([0.088, bot_m, 0.895, top_m - bot_m])
+        elif n == 2:
+            gap = 0.125
+            h = 0.5 * ((top_m - bot_m) - gap)
+            vis_axes[0].set_position([0.088, bot_m + h + gap, 0.895, h])
+            vis_axes[1].set_position([0.088, bot_m, 0.895, h])
+        elif n == 3:
+            gap = 0.115
+            h = ((top_m - bot_m) - 2.0 * gap) / 3.0
+            for idx_a, ax_a in enumerate(vis_axes):
+                y_b = top_m - (idx_a + 1) * h - idx_a * gap
+                ax_a.set_position([0.088, y_b, 0.895, h])
+        for idx_a, ax_a in enumerate(vis_axes):
+            is_bot = (idx_a == n - 1)
+            _style_matlab_axes(ax_a, fs=fs)
+            ax_a.set_xlabel("Thời gian (s)" if is_bot else "", fontsize=8.8 * fs, color="#334155")
+            ax_a.yaxis.label.set_fontsize(8.8 * fs)
+            ax_a._left_title.set_fontsize(9.5 * fs)
+            ax_a.tick_params(axis="x", which="major", labelbottom=is_bot, labelsize=8.2 * fs)
+            ax_a.tick_params(axis="y", which="major", labelsize=8.2 * fs)
+            leg_a = ax_a.get_legend()
+            leg_vis_a = bool(leg_a.get_visible()) if leg_a is not None else bool(getattr(self, "show_legend", True))
+            leg_new_a = _make_header_strip_legend(ax_a, ncol=4, fontsize=7.2)
+            if leg_new_a is not None:
+                leg_new_a.set_visible(leg_vis_a)
+        self._chrome_dirty = True
+        for _fc in getattr(self, "fast_caches", ()):
+            if hasattr(_fc, "mark_dirty"):
+                _fc.mark_dirty()
+        if self.canvas is not None:
+            self.canvas.draw_idle()
     def set_subplot_visibility(self, table_name, visible):
         tbl = self._resolve_table_key(table_name)
         if tbl in self.axes:
             vis = bool(visible)
             self.table_visible[tbl] = vis
             self.axes[tbl].set_visible(vis)
+            self.reflow_visible_axes()
             if vis and self._last_data is not None:
                 saved_win = self._time_window
                 if saved_win is not None:
@@ -6041,6 +6398,8 @@ class DoThiDescartes:
                     self._redraw_last_data()
             elif self.canvas is not None:
                 self.canvas.draw_idle()
+    def set_table_visibility(self, table_name, visible):
+        self.set_subplot_visibility(table_name, visible)
     def set_subplot_visible(self, table_name, visible):
         self.set_subplot_visibility(table_name, visible)
     def get_subplot_visible(self, table_name):
@@ -6107,6 +6466,9 @@ class DoThiDescartes:
                 ax = self.axes[tbl]
                 _autoscale_2d_y_with_floor(ax, self._get_min_y_span(tbl))
                 self._auto_limits[tbl] = (ax.get_xlim(), ax.get_ylim())
+            self._chrome_dirty = True
+            for _fc in getattr(self, "fast_caches", ()):
+                _fc.mark_dirty()
             if self.canvas is not None:
                 self.canvas.draw_idle()
     def _clear_lines_map(self, lines_dict):
@@ -6270,11 +6632,21 @@ class DoThiDescartes:
                 v = _apply_time_diff_grid(p_work, grid_work, out=v_buf, scratch=grad_scratch_3d)
                 a = _apply_time_diff_grid(v, grid_work, out=a_buf, scratch=grad_scratch_3d)
         if sp == "rpy":
-            omega = _rpy_rates_to_so3_omega_deg_s(p_work, v)
+            v_reg, omega_exact, had_gl = _regularize_rpy_rates_near_gimbal_lock(
+                p_work, v, grid=grid_work, use_smooth=use_sm, window_s=0.075
+            )
+            if had_gl:
+                if v_buf is not None:
+                    v_buf[:] = v_reg
+                    v = v_buf
+                else:
+                    v = v_reg
+                a = _apply_time_diff_grid(v, grid_work, out=a_buf, scratch=grad_scratch_3d)
+            omega = omega_exact if had_gl else _rpy_rates_to_so3_omega_deg_s(p_work, v)
             vt = np.sqrt(omega[:, 0] ** 2 + omega[:, 1] ** 2 + omega[:, 2] ** 2)
             if not _fast_all_finite(omega):
                 alpha = _compute_segmented_derivative(t_work, omega, order=1, smooth_staircase=False, window_s=0.075, grid=grid_work)
-            elif use_sm:
+            elif use_sm and not had_gl:
                 alpha = smooth_quantized_derivatives(t_work, omega, order=1, window_s=0.075, grid=grid_work)
             else:
                 alpha = _apply_time_diff_grid(omega, grid_work)
@@ -6473,6 +6845,16 @@ class DoThiDescartes:
         eff_calc_xyz = calc_xyz if calc_xyz is not None else xyz_calc
         eff_stm_xyz = stm_xyz if stm_xyz is not None else xyz_stm
         eff_enc_xyz = enc_xyz if enc_xyz is not None else xyz_enc
+        if eff_calc_xyz is None and xyz_points is None and q_calc is not None and not explicit_calc_none and getattr(self, "display_space", "xyz") != "rpy":
+            try:
+                qc_fk = np.asarray(q_calc, dtype=np.float64).reshape((-1, 6))
+                if len(qc_fk) >= 2:
+                    eff_calc_xyz = np.full((len(qc_fk), 3), np.nan, dtype=np.float64)
+                    fin_qc = np.all(np.isfinite(qc_fk), axis=1)
+                    if np.any(fin_qc):
+                        eff_calc_xyz[fin_qc] = fk_tcp_batch(np.radians(qc_fk[fin_qc]))
+            except Exception:
+                pass
         if eff_stm_xyz is None and q_stm is not None and getattr(self, "display_space", "xyz") != "rpy":
             try:
                 qs_fk = np.asarray(q_stm, dtype=np.float64).reshape((-1, 6))

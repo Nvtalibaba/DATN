@@ -958,9 +958,9 @@ def create_root():
 
 class _FastMultiAxisBlitCache:
     """Zero-layout-churn multi-subplot FigureCanvasTkAgg blitter (< 3 ms/frame for 6 subplots)."""
-    __slots__ = ("axes", "canvas", "fig", "artists", "ax_artists", "bg_caches", "last_sig", "last_ax_data_sigs", "is_dirty")
+    __slots__ = ("axes", "canvas", "fig", "artists", "ax_artists", "bg_caches", "last_sig", "last_ax_data_sigs", "is_dirty", "cursor")
 
-    def __init__(self, axes, canvas, dynamic_artists):
+    def __init__(self, axes, canvas, dynamic_artists, cursor=None):
         self.axes = tuple(axes)
         self.canvas = canvas
         self.fig = axes[0].figure if axes else None
@@ -971,11 +971,17 @@ class _FastMultiAxisBlitCache:
         self.last_sig = None
         self.last_ax_data_sigs = None
         self.is_dirty = True
+        self.cursor = cursor if cursor is not None else (getattr(self.fig, "_matlab_data_cursor", None) if self.fig is not None else None)
+        if self.cursor is not None and hasattr(self.cursor, "attach_blit_cache"):
+            self.cursor.attach_blit_cache(self)
 
     def mark_dirty(self, *_args):
         self.is_dirty = True
 
     def close(self):
+        cur = self.cursor or (getattr(self.fig, "_matlab_data_cursor", None) if self.fig is not None else None)
+        if cur is not None and hasattr(cur, "detach_blit_cache"):
+            cur.detach_blit_cache(self)
         self.bg_caches = None
         self.last_sig = None
         self.last_ax_data_sigs = None
@@ -989,6 +995,8 @@ class _FastMultiAxisBlitCache:
         w, h = int(round(fb.width)), int(round(fb.height))
         if w < 16 or h < 16:
             return None
+        cur = self.cursor or getattr(fig, "_matlab_data_cursor", None)
+        pin_rev = int(getattr(cur, "pin_revision", 0)) if cur is not None else 0
         lims = []
         lims_append = lims.append
         for ax in self.axes:
@@ -1002,7 +1010,7 @@ class _FastMultiAxisBlitCache:
                 round(float(yl[1]), 7),
                 bool(leg is not None and leg.get_visible()),
             ))
-        return (w, h, tuple(lims))
+        return (w, h, pin_rev, tuple(lims))
 
     @staticmethod
     def _ax_lines_sig(ax_arts):
@@ -1068,7 +1076,654 @@ class _FastMultiAxisBlitCache:
             canvas.blit(dirty_bboxes[0])
         elif len(dirty_bboxes) > 1:
             canvas.blit(dirty_bboxes[0].union(dirty_bboxes))
+        cur = self.cursor or getattr(fig, "_matlab_data_cursor", None)
+        if cur is not None:
+            if hasattr(cur, "_bg_by_ax"):
+                cur._bg_by_ax.clear()
+            act_ax = getattr(cur, "_active_ax", None)
+            if act_ax is not None and act_ax in self.axes:
+                hover_rec = getattr(cur, "_hover_by_ax", {}).get(act_ax)
+                if hover_rec is not None and any(a.get_visible() for a in hover_rec):
+                    try:
+                        for a in hover_rec:
+                            if a.get_visible():
+                                act_ax.draw_artist(a)
+                        canvas.blit(act_ax.bbox)
+                    except Exception:
+                        pass
         return True
+
+
+class _MatlabDataCursor:
+    """MATLAB-style 2D vectorized Data Cursor + Pinned Data Tips (60Hz blit, NaN-safe)."""
+
+    _DEFAULT_STATUS = "Di chuột lên đường để đọc tọa độ · Shift+Click hoặc Chuột phải để ghim điểm · Click Legend để ẩn/hiện đường"
+
+    def __init__(self, win, fig, canvas, get_axes_fn, status_var=None, get_unit_fn=None, enabled_var=None):
+        self.win = win
+        self.fig = fig
+        self.canvas = canvas
+        self.get_axes_fn = get_axes_fn
+        self.status_var = status_var
+        self.get_unit_fn = get_unit_fn
+        self.enabled_var = enabled_var
+        self.enabled = bool(enabled_var.get()) if enabled_var is not None else True
+        self.pinned_records = []
+        self.pin_revision = 0
+        self._blit_caches = []
+        self._hover_by_ax = {}
+        self._bg_by_ax = {}
+        self._active_ax = None
+        self._last_hover_ts = 0.0
+        self._last_hit = None
+        self._cids = []
+        if fig is not None:
+            try:
+                fig._matlab_data_cursor = self
+            except Exception:
+                pass
+        if self.status_var is not None:
+            try:
+                self.status_var.set(self._DEFAULT_STATUS)
+            except Exception:
+                pass
+        if canvas is not None:
+            self._cids = [
+                canvas.mpl_connect("motion_notify_event", self._on_motion),
+                canvas.mpl_connect("button_press_event", self._on_press),
+                canvas.mpl_connect("axes_leave_event", self._on_leave),
+                canvas.mpl_connect("figure_leave_event", self._on_leave),
+                canvas.mpl_connect("draw_event", self._on_draw),
+            ]
+
+    def set_enabled(self, flag):
+        self.enabled = bool(flag)
+        if not self.enabled:
+            self.hide_hover(draw=True)
+
+    def _is_enabled(self):
+        if self.enabled_var is not None:
+            try:
+                self.enabled = bool(self.enabled_var.get())
+            except Exception:
+                pass
+        return bool(self.enabled)
+
+    _RATE_UNIT_MAP = {
+        "°": "°/s",
+        "độ": "°/s",
+        "°/s": "°/s²",
+        "độ/s": "°/s²",
+        "°/s²": "°/s³",
+        "độ/s²": "°/s³",
+        "mm": "mm/s",
+        "mm/s": "mm/s²",
+        "mm/s²": "mm/s³",
+    }
+
+    @staticmethod
+    def _rate_unit(u: str) -> str:
+        s = str(u or "").strip()
+        mapped = _MatlabDataCursor._RATE_UNIT_MAP.get(s)
+        if mapped is not None:
+            return mapped
+        return f"{s}/s" if s else "/s"
+
+    def _unit_suffix(self):
+        if callable(self.get_unit_fn):
+            try:
+                u = str(self.get_unit_fn() or "").strip()
+                return f" {u}" if u else ""
+            except Exception:
+                return ""
+        return ""
+
+    def _valid_axes(self):
+        try:
+            seq = self.get_axes_fn() if callable(self.get_axes_fn) else ()
+        except Exception:
+            seq = ()
+        return tuple(dict.fromkeys(ax for ax in (seq or ()) if ax is not None))
+
+    def _ensure_hover_artists(self, ax):
+        rec = self._hover_by_ax.get(ax)
+        if rec is not None and rec[0].axes is ax:
+            return rec
+        vline = ax.axvline(0.0, color="#64748B", ls=":", lw=0.9, animated=True, visible=False, zorder=14)
+        hline = ax.axhline(0.0, color="#64748B", ls=":", lw=0.9, animated=True, visible=False, zorder=14)
+        dot, = ax.plot(
+            [], [], marker="o", markersize=6.5,
+            markerfacecolor="#2563EB", markeredgecolor="#FFFFFF", markeredgewidth=1.4,
+            linestyle="None", animated=True, visible=False, zorder=15,
+        )
+        tip = ax.annotate(
+            "",
+            xy=(0.0, 0.0),
+            xytext=(12, 12),
+            textcoords="offset points",
+            fontsize=8.5,
+            fontfamily="Segoe UI",
+            color="#FFFFFF",
+            bbox=dict(boxstyle="round,pad=0.38", facecolor="#0F172A", edgecolor="#2563EB", linewidth=1.2, alpha=0.95),
+            animated=True,
+            visible=False,
+            zorder=16,
+            annotation_clip=True,
+        )
+        for art in (vline, hline, dot, tip):
+            art._is_cursor_artist = True
+        rec = (vline, hline, dot, tip)
+        self._hover_by_ax[ax] = rec
+        return rec
+
+    def attach_blit_cache(self, cache):
+        if cache is not None and cache not in self._blit_caches:
+            self._blit_caches.append(cache)
+
+    def detach_blit_cache(self, cache):
+        try:
+            if cache in self._blit_caches:
+                self._blit_caches.remove(cache)
+        except Exception:
+            pass
+
+    def _notify_blit_dirty(self):
+        for cache in tuple(self._blit_caches):
+            try:
+                cache.mark_dirty()
+            except Exception:
+                pass
+
+    def _ax_bg_sig(self, ax):
+        bb = ax.bbox
+        xl = ax.get_xlim()
+        yl = ax.get_ylim()
+        return (
+            int(round(bb.x0)), int(round(bb.y0)), int(round(bb.width)), int(round(bb.height)),
+            round(float(xl[0]), 7), round(float(xl[1]), 7),
+            round(float(yl[0]), 7), round(float(yl[1]), 7),
+            len(self.pinned_records),
+            self.pin_revision,
+        )
+
+    def _on_draw(self, _event=None):
+        self._bg_by_ax.clear()
+
+    def invalidate_layout(self):
+        self._hover_by_ax.clear()
+        self._bg_by_ax.clear()
+        for rec in self.pinned_records:
+            rec["ax"] = None
+            rec["marker"] = None
+            rec["tip"] = None
+        self._active_ax = None
+        self._last_hit = None
+        if self.status_var is not None:
+            try:
+                self.status_var.set(self._DEFAULT_STATUS)
+            except Exception:
+                pass
+
+    def restore_pins(self, mode, axes_list):
+        if not self.pinned_records:
+            return 0
+        restored = 0
+        u_sfx = self._unit_suffix()
+        per_ax_prev = {}
+        for idx_rec, rec in enumerate(self.pinned_records):
+            rec_mode = rec.get("mode")
+            ch_idx = rec.get("ch_idx")
+            if rec_mode is not None and mode is not None and rec_mode != mode:
+                rec["ax"] = None
+                rec["marker"] = None
+                rec["tip"] = None
+                continue
+            ax = None
+            if ch_idx is not None and isinstance(ch_idx, int) and 0 <= ch_idx < len(axes_list):
+                ax = axes_list[ch_idx]
+            if ax is None:
+                rec["ax"] = None
+                rec["marker"] = None
+                rec["tip"] = None
+                continue
+            t_v = float(rec["t"])
+            y_v = float(rec["y"])
+            lbl = str(rec.get("label") or "Đường")
+            col = rec.get("color") or "#2563EB"
+            prev_key = (id(ax), ch_idx)
+            prev_same = per_ax_prev.get(prev_key)
+            lines_txt = [f"#{idx_rec + 1} · {lbl}", f"t = {t_v:.4f} s  |  y = {y_v:.3f}{u_sfx}"]
+            if prev_same is not None:
+                dt = t_v - float(prev_same["t"])
+                dy = y_v - float(prev_same["y"])
+                if abs(dt) > 1e-9:
+                    rate_u = self._rate_unit(u_sfx)
+                    rate_sfx = f" {rate_u}" if rate_u else ""
+                    lines_txt.append(f"Δt = {dt:+.4f} s | Δy = {dy:+.3f}{u_sfx} | dy/dt = {dy / dt:+.2f}{rate_sfx}")
+                else:
+                    lines_txt.append(f"Δt = {dt:+.4f} s | Δy = {dy:+.3f}{u_sfx}")
+            m_art, = ax.plot(
+                [t_v], [y_v], marker="o", markersize=6.5,
+                markerfacecolor=col, markeredgecolor="#FFFFFF", markeredgewidth=1.5,
+                linestyle="None", animated=False, zorder=12,
+            )
+            t_art = ax.annotate(
+                "\n".join(lines_txt),
+                xy=(t_v, y_v),
+                xytext=(12, 12),
+                textcoords="offset points",
+                fontsize=8.5,
+                fontfamily="Segoe UI",
+                color="#FFFFFF",
+                bbox=dict(boxstyle="round,pad=0.38", facecolor="#0F172A", edgecolor=col, linewidth=1.3, alpha=0.96),
+                animated=False,
+                zorder=13,
+                annotation_clip=True,
+            )
+            m_art._is_cursor_artist = True
+            t_art._is_cursor_artist = True
+            try:
+                px_r, py_r = ax.transData.transform((t_v, y_v))
+                self._position_tip_inside_bbox(t_art, ax, float(px_r), float(py_r), stagger_idx=idx_rec + 1)
+            except Exception:
+                pass
+            rec["ax"] = ax
+            rec["marker"] = m_art
+            rec["tip"] = t_art
+            per_ax_prev[prev_key] = rec
+            restored += 1
+        if restored > 0:
+            self.pin_revision += 1
+            self._bg_by_ax.clear()
+            self._notify_blit_dirty()
+        return restored
+
+    def hide_hover(self, draw=False):
+        had_vis = False
+        affected = []
+        for ax, (vline, hline, dot, tip) in list(self._hover_by_ax.items()):
+            for art in (vline, hline, dot, tip):
+                if art.get_visible():
+                    had_vis = True
+                    art.set_visible(False)
+                    if ax not in affected:
+                        affected.append(ax)
+        self._active_ax = None
+        if draw and had_vis and self.canvas is not None:
+            restored = False
+            if hasattr(self.canvas, "restore_region") and hasattr(self.canvas, "blit"):
+                for ax in affected:
+                    bg_entry = self._bg_by_ax.get(ax)
+                    if bg_entry is not None and bg_entry[0] == self._ax_bg_sig(ax):
+                        try:
+                            self.canvas.restore_region(bg_entry[1])
+                            self.canvas.blit(ax.bbox)
+                            restored = True
+                        except Exception:
+                            restored = False
+            if not restored:
+                try:
+                    self.canvas.draw_idle()
+                except Exception:
+                    pass
+
+    def _find_nearest_point(self, ax, event_x, event_y, max_px=28.0):
+        if ax is None or event_x is None or event_y is None:
+            return None
+        bbox = ax.bbox
+        bw = float(bbox.width)
+        bh = float(bbox.height)
+        if bw <= 1.0 or bh <= 1.0:
+            return None
+        x0, x1 = ax.get_xlim()
+        y0, y1 = ax.get_ylim()
+        dx_lim = float(x1 - x0)
+        dy_lim = float(y1 - y0)
+        if abs(dx_lim) < 1e-15 or abs(dy_lim) < 1e-15:
+            return None
+        xmin, xmax = (x0, x1) if x0 <= x1 else (x1, x0)
+        scale_x = bw / dx_lim
+        scale_y = bh / dy_lim
+        ex = float(event_x)
+        ey = float(event_y)
+        best = None
+        best_d2 = float(max_px) * float(max_px)
+        for ln in ax.get_lines():
+            if not ln.get_visible() or getattr(ln, "_is_cursor_artist", False):
+                continue
+            lbl = str(ln.get_label() or "")
+            if lbl.startswith("_"):
+                continue
+            xd = ln.get_xdata(orig=False)
+            yd = ln.get_ydata(orig=False)
+            if xd is None or yd is None or len(xd) == 0 or len(xd) != len(yd):
+                continue
+            x_np = xd if (isinstance(xd, np.ndarray) and xd.dtype == np.float64) else np.asarray(xd, dtype=np.float64)
+            y_np = yd if (isinstance(yd, np.ndarray) and yd.dtype == np.float64) else np.asarray(yd, dtype=np.float64)
+            fin = np.isfinite(x_np) & np.isfinite(y_np) & (x_np >= xmin) & (x_np <= xmax)
+            if not np.any(fin):
+                continue
+            xf = x_np[fin]
+            yf = y_np[fin]
+            px = bbox.x0 + (xf - x0) * scale_x
+            py = bbox.y0 + (yf - y0) * scale_y
+            d2 = (px - ex) ** 2 + (py - ey) ** 2
+            idx = int(np.argmin(d2))
+            cur_d2 = float(d2[idx])
+            if cur_d2 <= best_d2:
+                best_d2 = cur_d2
+                best = {
+                    "ax": ax,
+                    "t": float(xf[idx]),
+                    "y": float(yf[idx]),
+                    "px": float(px[idx]),
+                    "py": float(py[idx]),
+                    "label": lbl or "Đường",
+                    "color": (ln.get_color() if ln.get_color() is not None else "#2563EB"),
+                    "dist": math.sqrt(cur_d2),
+                    "graph_key": getattr(ln, "graph_key", None),
+                }
+        return best
+
+    @staticmethod
+    def _position_tip_inside_bbox(tip, ax, px, py, stagger_idx=0):
+        bbox = ax.bbox
+        bw = float(bbox.width)
+        bh = float(bbox.height)
+        dpi = float(getattr(getattr(ax, "figure", None), "dpi", 100.0) or 100.0)
+        scale = dpi / 100.0
+        tip_w_px = 175.0 * scale
+        tip_h_px = 58.0 * scale
+        pad_px = (18.0 if (stagger_idx > 0 and (stagger_idx % 2 == 0)) else 12.0) * scale
+        margin = 2.0 * scale
+        space_right = bbox.x1 - (px + pad_px)
+        space_left = (px - pad_px) - bbox.x0
+        flip_left = (space_right < tip_w_px) and (space_left >= space_right)
+        space_up = bbox.y1 - (py + pad_px)
+        space_down = (py - pad_px) - bbox.y0
+        flip_down = (space_up < tip_h_px) and (space_down >= space_up)
+        if stagger_idx > 0 and (stagger_idx % 2 == 0):
+            if (not flip_down) and (space_down >= tip_h_px):
+                flip_down = True
+            elif flip_down and (space_up >= tip_h_px):
+                flip_down = False
+        ox_px = -pad_px if flip_left else pad_px
+        oy_px = -pad_px if flip_down else pad_px
+        if flip_left:
+            x_left = px + ox_px - tip_w_px
+            if x_left < bbox.x0 + margin:
+                ox_px += (bbox.x0 + margin) - x_left
+            x_right = px + ox_px
+            if x_right > bbox.x1 - margin:
+                ox_px -= x_right - (bbox.x1 - margin)
+        else:
+            x_right = px + ox_px + tip_w_px
+            if x_right > bbox.x1 - margin:
+                ox_px -= x_right - (bbox.x1 - margin)
+            x_left = px + ox_px
+            if x_left < bbox.x0 + margin:
+                ox_px += (bbox.x0 + margin) - x_left
+        if flip_down:
+            y_bot = py + oy_px - tip_h_px
+            if y_bot < bbox.y0 + margin:
+                oy_px += (bbox.y0 + margin) - y_bot
+            y_top = py + oy_px
+            if y_top > bbox.y1 - margin:
+                oy_px -= y_top - (bbox.y1 - margin)
+        else:
+            y_top = py + oy_px + tip_h_px
+            if y_top > bbox.y1 - margin:
+                oy_px -= y_top - (bbox.y1 - margin)
+            y_bot = py + oy_px
+            if y_bot < bbox.y0 + margin:
+                oy_px += (bbox.y0 + margin) - y_bot
+        px_to_pt = 72.0 / dpi
+        tip.xyann = (ox_px * px_to_pt, oy_px * px_to_pt)
+        tip.set_ha("right" if flip_left else "left")
+        tip.set_va("top" if flip_down else "bottom")
+
+    def _capture_bg(self, ax):
+        if self.canvas is None or not hasattr(self.canvas, "copy_from_bbox"):
+            return None
+        sig = self._ax_bg_sig(ax)
+        prev = self._bg_by_ax.get(ax)
+        if prev is not None and prev[0] == sig:
+            return prev[1]
+        self.hide_hover(draw=False)
+        try:
+            self.canvas.draw()
+            bg = self.canvas.copy_from_bbox(ax.bbox)
+            self._bg_by_ax[ax] = (sig, bg)
+            return bg
+        except Exception:
+            return None
+
+    def _on_motion(self, event, force=False):
+        if not self._is_enabled():
+            return
+        now = time.monotonic()
+        if not force and (now - self._last_hover_ts) < 0.016:
+            return
+        self._last_hover_ts = now
+        ax = getattr(event, "inaxes", None)
+        valid_axes = self._valid_axes()
+        if ax is None or ax not in valid_axes:
+            self.hide_hover(draw=True)
+            return
+        hit = self._find_nearest_point(ax, getattr(event, "x", None), getattr(event, "y", None), max_px=28.0)
+        if hit is None:
+            self.hide_hover(draw=True)
+            if self.status_var is not None and getattr(event, "xdata", None) is not None and getattr(event, "ydata", None) is not None:
+                try:
+                    u_sfx = self._unit_suffix()
+                    self.status_var.set(f"Con trỏ: t = {float(event.xdata):.4f} s  |  y = {float(event.ydata):.3f}{u_sfx}  (Shift+Click gần đường để ghim)")
+                except Exception:
+                    pass
+            return
+        self._last_hit = hit
+        if self._active_ax is not None and self._active_ax is not ax:
+            self.hide_hover(draw=True)
+        vline, hline, dot, tip = self._ensure_hover_artists(ax)
+        bg = self._capture_bg(ax)
+        t_v, y_v = hit["t"], hit["y"]
+        u_sfx = self._unit_suffix()
+        vline.set_xdata([t_v, t_v])
+        hline.set_ydata([y_v, y_v])
+        dot.set_data([t_v], [y_v])
+        dot.set_markerfacecolor(hit["color"])
+        tip.xy = (t_v, y_v)
+        tip.set_text(f"{hit['label']}\nt = {t_v:.4f} s\ny = {y_v:.3f}{u_sfx}")
+        bb_patch = tip.get_bbox_patch()
+        if bb_patch is not None:
+            bb_patch.set_edgecolor(hit["color"])
+        self._position_tip_inside_bbox(tip, ax, hit["px"], hit["py"])
+        for art in (vline, hline, dot, tip):
+            art.set_visible(True)
+        self._active_ax = ax
+        if self.status_var is not None:
+            try:
+                ttl = str(ax.get_title(loc="left") or ax.get_title() or ax.get_title(loc="right") or "").strip()
+                prefix = f"[{ttl} · {hit['label']}]" if ttl else str(hit["label"])
+                self.status_var.set(f"{prefix}  |  t = {t_v:.4f} s  |  y = {y_v:.3f}{u_sfx}  |  Shift+Click để ghim")
+            except Exception:
+                pass
+        if bg is not None and hasattr(self.canvas, "restore_region") and hasattr(self.canvas, "blit"):
+            try:
+                self.canvas.restore_region(bg)
+                for art in (vline, hline, dot, tip):
+                    ax.draw_artist(art)
+                self.canvas.blit(ax.bbox)
+                return
+            except Exception:
+                pass
+        try:
+            self.canvas.draw_idle()
+        except Exception:
+            pass
+
+    def pin_at_event(self, event):
+        ax = getattr(event, "inaxes", None)
+        if ax is None or ax not in self._valid_axes():
+            return None
+        hit = self._find_nearest_point(ax, getattr(event, "x", None), getattr(event, "y", None), max_px=28.0)
+        if hit is None:
+            return None
+        t_v, y_v = hit["t"], hit["y"]
+        u_sfx = self._unit_suffix()
+        gk = hit.get("graph_key")
+        pin_mode = gk[0] if (isinstance(gk, tuple) and len(gk) >= 2) else getattr(ax, "_graph_mode", None)
+        pin_ch_idx = gk[1] if (isinstance(gk, tuple) and len(gk) >= 2 and isinstance(gk[1], int)) else getattr(ax, "_graph_ch_idx", None)
+        prev_same = None
+        for rec in reversed(self.pinned_records):
+            if rec["ax"] is ax and (pin_ch_idx is None or rec.get("ch_idx") is None or rec.get("ch_idx") == pin_ch_idx):
+                prev_same = rec
+                break
+        lines_txt = [f"#{len(self.pinned_records) + 1} · {hit['label']}", f"t = {t_v:.4f} s  |  y = {y_v:.3f}{u_sfx}"]
+        if prev_same is not None:
+            dt = t_v - float(prev_same["t"])
+            dy = y_v - float(prev_same["y"])
+            if abs(dt) > 1e-9:
+                rate_u = self._rate_unit(u_sfx)
+                rate_sfx = f" {rate_u}" if rate_u else ""
+                lines_txt.append(f"Δt = {dt:+.4f} s | Δy = {dy:+.3f}{u_sfx} | dy/dt = {dy / dt:+.2f}{rate_sfx}")
+            else:
+                lines_txt.append(f"Δt = {dt:+.4f} s | Δy = {dy:+.3f}{u_sfx}")
+        self.hide_hover(draw=False)
+        m_art, = ax.plot(
+            [t_v], [y_v], marker="o", markersize=6.5,
+            markerfacecolor=hit["color"], markeredgecolor="#FFFFFF", markeredgewidth=1.5,
+            linestyle="None", animated=False, zorder=12,
+        )
+        t_art = ax.annotate(
+            "\n".join(lines_txt),
+            xy=(t_v, y_v),
+            xytext=(12, 12),
+            textcoords="offset points",
+            fontsize=8.5,
+            fontfamily="Segoe UI",
+            color="#FFFFFF",
+            bbox=dict(boxstyle="round,pad=0.38", facecolor="#0F172A", edgecolor=hit["color"], linewidth=1.3, alpha=0.96),
+            animated=False,
+            zorder=13,
+            annotation_clip=True,
+        )
+        m_art._is_cursor_artist = True
+        t_art._is_cursor_artist = True
+        self._position_tip_inside_bbox(t_art, ax, hit["px"], hit["py"], stagger_idx=len(self.pinned_records) + 1)
+        rec = {
+            "ax": ax,
+            "mode": pin_mode,
+            "ch_idx": pin_ch_idx,
+            "t": t_v,
+            "y": y_v,
+            "label": hit["label"],
+            "color": hit["color"],
+            "marker": m_art,
+            "tip": t_art,
+        }
+        self.pinned_records.append(rec)
+        self.pin_revision += 1
+        self._bg_by_ax.pop(ax, None)
+        self._notify_blit_dirty()
+        if self.status_var is not None:
+            try:
+                self.status_var.set(f"Đã ghim #{len(self.pinned_records)}: {hit['label']} (t={t_v:.4f} s, y={y_v:.3f}{u_sfx})")
+            except Exception:
+                pass
+        try:
+            self.canvas.draw_idle()
+        except Exception:
+            pass
+        return rec
+
+    def clear_pins(self, ax=None):
+        kept = []
+        removed = 0
+        for rec in self.pinned_records:
+            if ax is None or rec["ax"] is ax:
+                for k in ("marker", "tip"):
+                    try:
+                        rec[k].remove()
+                    except Exception:
+                        pass
+                removed += 1
+            else:
+                kept.append(rec)
+        self.pinned_records = kept
+        if removed > 0:
+            self.pin_revision += 1
+            self._notify_blit_dirty()
+        if ax is None:
+            self._bg_by_ax.clear()
+        else:
+            self._bg_by_ax.pop(ax, None)
+        if self.status_var is not None:
+            try:
+                self.status_var.set(f"Đã xóa {removed} điểm ghim." if removed else self._DEFAULT_STATUS)
+            except Exception:
+                pass
+        if self.canvas is not None:
+            try:
+                self.canvas.draw_idle()
+            except Exception:
+                pass
+        return removed
+
+    def _on_press(self, event):
+        ax = getattr(event, "inaxes", None)
+        if ax is None or ax not in self._valid_axes():
+            return
+        btn = getattr(event, "button", None)
+        is_shift = ("shift" in str(getattr(event, "key", "") or "").lower()) or bool(
+            getattr(getattr(event, "guiEvent", None), "state", 0) & 0x0001
+        )
+        if btn == 1 and is_shift:
+            if not self._is_enabled():
+                return
+            event.robot_graph_handled = True
+            self.pin_at_event(event)
+            return
+        if btn == 3 and self.win is not None:
+            try:
+                menu = tk.Menu(self.win, tearoff=0)
+                menu.add_command(label="Ghim điểm tại đây", command=lambda ev=event: self.pin_at_event(ev))
+                menu.add_command(label="Xóa ghim đồ thị này", command=lambda a=ax: self.clear_pins(ax=a))
+                menu.add_separator()
+                menu.add_command(label="Xóa tất cả ghim", command=lambda: self.clear_pins(ax=None))
+                gui_ev = getattr(event, "guiEvent", None)
+                rx = getattr(gui_ev, "x_root", None)
+                ry = getattr(gui_ev, "y_root", None)
+                if rx is not None and ry is not None:
+                    menu.tk_popup(int(rx), int(ry))
+            except Exception:
+                pass
+
+    def _on_leave(self, _event=None):
+        self.hide_hover(draw=True)
+        if self.status_var is not None:
+            try:
+                self.status_var.set(self._DEFAULT_STATUS)
+            except Exception:
+                pass
+
+    def close(self):
+        self.hide_hover(draw=False)
+        if self.canvas is not None:
+            for cid in self._cids:
+                try:
+                    self.canvas.mpl_disconnect(cid)
+                except Exception:
+                    pass
+        self._cids.clear()
+        self._blit_caches.clear()
+        self._hover_by_ax.clear()
+        self._bg_by_ax.clear()
+        self.pinned_records.clear()
+        if self.fig is not None and getattr(self.fig, "_matlab_data_cursor", None) is self:
+            try:
+                self.fig._matlab_data_cursor = None
+            except Exception:
+                pass
 
 
 class _PreallocTrailRing:
@@ -4382,7 +5037,7 @@ class Link:
                             return
                         self.status_dropped = d.get("status_dropped", 0) + 1
                 now = monotonic_fn()
-                if now - d.get("last_heartbeat", 0.0) >= .1:
+                if now - d.get("last_heartbeat", 0.0) >= 0.060:
                     send_fn(PING)
                     self.last_heartbeat = now
                 service_fn(now)
@@ -4541,14 +5196,14 @@ class App(metaclass=_AppMeta):
         self._motion_mode_info = None
         self._last_pre_zvd_points = None
         self._base_pre_zvd_points_7col = None
-        self.motor_ppr_var = tk.StringVar(master=root, value="400")
+        self.motor_ppr_var = tk.StringVar(master=root, value="4000")
         self.k6_ppr_var = tk.StringVar(master=root, value="Theo chung")
         self.motor_k6_ppr_var = self.k6_ppr_var
-        self._active_motor_ppr = 400
+        self._active_motor_ppr = 4000
         self._active_k6_ppr = None
         self.k6_ppr_hint_var = tk.StringVar(
             master=root,
-            value=self._format_k6_ppr_hint_text(400, None),
+            value=self._format_k6_ppr_hint_text(4000, None),
         )
         self.use_pvt_var = tk.BooleanVar(master=root, value=True)
         self.use_adaptive_pvt_var = tk.BooleanVar(master=root, value=True)
@@ -4562,12 +5217,12 @@ class App(metaclass=_AppMeta):
         self.shaper_mode_var = tk.StringVar(master=root, value="Tắt")
         self.corner_blend_var = tk.StringVar(master=root, value="0.0 mm (Gốc)")
         self.compliance_ff_var = tk.StringVar(master=root, value="Tắt (0%)")
-        _init_dh_lbl = "Chuẩn 136.0 mm"
-        _init_dh_key = "standard_136"
+        _init_dh_lbl = "Bút CAD 258.6148 mm"
+        _init_dh_key = "file_default"
         _tsr_mod = sys.modules.get("modules.thong_so_robot")
-        if _tsr_mod is not None and getattr(_tsr_mod, "ACTIVE_DH_PROFILE", "standard_136") == "solidworks_2024_brush_258":
-            _init_dh_lbl = "Bút CAD 258.62 mm"
-            _init_dh_key = "solidworks_2024_brush_258"
+        if _tsr_mod is not None and getattr(_tsr_mod, "ACTIVE_DH_PROFILE", "file_default") == "standard_136":
+            _init_dh_lbl = "Chuẩn 136.0 mm"
+            _init_dh_key = "standard_136"
         self.dh_profile_var = tk.StringVar(master=root, value=_init_dh_lbl)
         self._syncing_shaper_vars = False
         self.use_toppra_var = tk.BooleanVar(master=root, value=False)
@@ -4651,6 +5306,13 @@ class App(metaclass=_AppMeta):
         self.teach_waypoints = []
         self.teach_status_var = tk.StringVar(master=root, value="Dạy điểm: 0 điểm")
         self._jog_entries_dirty = False
+        self._last_known_pose_deg = None
+        self._encoder_origin_deg = tuple(float(x) for x in HOME_ANGLE)
+        self._pending_home_angles = None
+        self._pending_home_is_custom = False
+        self._custom_origin_pose = None
+        self._last_rendered_enc_origin = None
+        self._last_act_origin = None
         self.feed_override_var = tk.IntVar(master=root, value=100)
         self.feed_override_label_var = tk.StringVar(master=root, value="100%")
         self._feed_override_pct = 100.0
@@ -4815,7 +5477,7 @@ class App(metaclass=_AppMeta):
         self._last_act_actual = None
         self.model_verified = True
         ratios=(18,70,100,33,21,1)
-        self.step_entry=[tk.StringVar(master=root, value=f"{400*r/360:.6f}") for r in ratios]
+        self.step_entry=[tk.StringVar(master=root, value=f"{4000*r/360:.6f}") for r in ratios]
         self.encoder_entry=[tk.StringVar(master=root, value=f"{4000*r/360:.6f}") for r in ratios]
         _scales_ver_box = [0]
         def _bump_scales_ver(*_args, _box=_scales_ver_box):
@@ -5886,11 +6548,15 @@ class App(metaclass=_AppMeta):
                 hdr.grid(row=2, column=col, sticky="w", padx=1, pady=1)
                 if col in (1, 2):
                     self._traj_param_headers.append(hdr)
+            _def_v_dyn = (4.5, 11.7, 13.9, 11.9, 11.7, 1.5)
+            _def_a_dyn = (6.0, 25.0, 30.0, 30.0, 29.0, 4.0)
             for axis in range(6):
                 ttk.Label(body, text=f"K{axis+1}").grid(row=axis+3, column=0, sticky="w", padx=3, pady=1)
                 vmax = ttk.Entry(body, width=8)
+                vmax.insert(0, f"{_def_v_dyn[axis]:g}")
                 vmax.grid(row=axis+3, column=1, sticky="ew", padx=3, pady=1)
                 amax = ttk.Entry(body, width=8)
+                amax.insert(0, f"{_def_a_dyn[axis]:g}")
                 amax.grid(row=axis+3, column=2, sticky="ew", padx=3, pady=1)
                 self.trajectory_vmax_entries.append(vmax)
                 self.trajectory_amax_entries.append(amax)
@@ -5978,22 +6644,36 @@ class App(metaclass=_AppMeta):
             cj_box.grid(row=8, column=0, columnspan=4, sticky="ew", padx=0, pady=(3, 1))
             for _ci in range(6):
                 cj_box.columnconfigure(_ci, weight=1, uniform="cj_btn")
-            cj_step_row = ttk.Frame(cj_box, style="Card.TFrame")
-            cj_step_row.grid(row=0, column=0, columnspan=6, sticky="ew", pady=(0, 2))
+            cj_action_row = ttk.Frame(cj_box, style="Card.TFrame")
+            cj_action_row.grid(row=0, column=0, columnspan=6, sticky="ew", pady=(0, 2))
+            cj_action_row.columnconfigure(0, weight=1, uniform="man_pose_btn")
+            cj_action_row.columnconfigure(1, weight=1, uniform="man_pose_btn")
             self.btn_run_t_local = ttk.Button(
-                cj_step_row, text="▶ Chạy tới góc θ",
+                cj_action_row, text="▶ Chạy tới góc θ",
                 style="PlotToolbar.TButton", command=self._run_manual_joints_command,
             )
-            self.btn_run_t_local.pack(side="right", padx=(1, 0))
+            self.btn_run_t_local.grid(row=0, column=0, sticky="ew", padx=(0, 2))
             self.controls.append(self.btn_run_t_local)
             ToolTip(self.btn_run_t_local, "Chạy tay robot tới 6 góc khớp θ (K1..K6) đã nhập ngay tại khung Chạy tay (tương đương Chạy tay run_t)")
-            ttk.Label(cj_step_row, text="Jog TCP/Bút:", font=("Segoe UI", 8, "bold"), foreground="#334155").pack(side="left", padx=(0, 2))
+            self.btn_set_current_pose = ttk.Button(
+                cj_action_row, text="Set góc đang đứng",
+                style="PlotToolbar.TButton", command=self._set_current_pose_as_origin,
+            )
+            self.btn_set_current_pose.grid(row=0, column=1, sticky="ew", padx=(2, 0))
+            self.controls.append(self.btn_set_current_pose)
+            ToolTip(
+                self.btn_set_current_pose,
+                "Đặt 6 góc K1..K6 đang đứng trong khung Chạy tay làm tọa độ hiện tại và mốc Encoder cho STM32 (HOME 0x03 24-byte) sau khi kết nối lại",
+            )
+            cj_step_row = ttk.Frame(cj_box, style="Card.TFrame")
+            cj_step_row.grid(row=1, column=0, columnspan=6, sticky="ew", pady=(0, 2))
+            ttk.Label(cj_step_row, text="Jog TCP/Bút:", font=("Segoe UI", 8, "bold"), foreground="#334155").pack(side="left", padx=(0, 3))
             ttk.Label(cj_step_row, text="Δmm", font=("Segoe UI", 8)).pack(side="left")
-            self.entry_cart_jog_mm = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_mm_var, width=3, font=("Segoe UI", 8))
-            self.entry_cart_jog_mm.pack(side="left", padx=(1, 2))
+            self.entry_cart_jog_mm = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_mm_var, width=4, font=("Segoe UI", 8))
+            self.entry_cart_jog_mm.pack(side="left", padx=(1, 4))
             ToolTip(self.entry_cart_jog_mm, "Bước Jog tịnh tiến mũi bút Đề-các ΔX/ΔY/ΔZ (mm)")
             ttk.Label(cj_step_row, text="Δ°", font=("Segoe UI", 8)).pack(side="left")
-            self.entry_cart_jog_deg = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_deg_var, width=3, font=("Segoe UI", 8))
+            self.entry_cart_jog_deg = ttk.Entry(cj_step_row, textvariable=self.cart_jog_step_deg_var, width=4, font=("Segoe UI", 8))
             self.entry_cart_jog_deg.pack(side="left", padx=(1, 1))
             ToolTip(self.entry_cart_jog_deg, "Bước Jog nghiêng bút Roll/Pitch/Yaw (độ)")
             for _col_j, (_lbl_j, _axis_j, _sgn_j) in enumerate((
@@ -6002,7 +6682,7 @@ class App(metaclass=_AppMeta):
                 ("-Z", "z", -1.0), ("+Z", "z", 1.0),
             )):
                 _b_xyz = ttk.Button(cj_box, text=_lbl_j, width=4, style="Compact.TButton", command=lambda a=_axis_j, s=_sgn_j: self._on_cart_jog_button(a, s))
-                _b_xyz.grid(row=1, column=_col_j, sticky="ew", padx=1, pady=1)
+                _b_xyz.grid(row=2, column=_col_j, sticky="ew", padx=1, pady=1)
                 self.cart_jog_buttons[_lbl_j] = _b_xyz
                 ToolTip(_b_xyz, f"Jog vòng hở {('hạ/lùi' if _sgn_j < 0 else 'nhấc/tiến')} {_lbl_j} theo bước Δmm (PVT + ZVD/EI)")
             for _col_r, (_lbl_r, _axis_r, _sgn_r) in enumerate((
@@ -6011,7 +6691,7 @@ class App(metaclass=_AppMeta):
                 ("-Yw", "yaw", -1.0), ("+Yw", "yaw", 1.0),
             )):
                 _b_rpy = ttk.Button(cj_box, text=_lbl_r, width=4, style="Compact.TButton", command=lambda a=_axis_r, s=_sgn_r: self._on_cart_jog_button(a, s))
-                _b_rpy.grid(row=2, column=_col_r, sticky="ew", padx=1, pady=1)
+                _b_rpy.grid(row=3, column=_col_r, sticky="ew", padx=1, pady=1)
                 self.cart_jog_buttons[_lbl_r] = _b_rpy
                 ToolTip(_b_rpy, f"Jog nghiêng hướng bút {_lbl_r} quanh TCP theo bước Δ° (PVT + ZVD/EI)")
         self._section(manual_host, "Chạy tay", manual, level=2)
@@ -6157,11 +6837,11 @@ class App(metaclass=_AppMeta):
         ttk.Label(dh_prof_row, text="Đầu bút d6:").pack(side="left", padx=(0, 6))
         self.dh_profile_selector = ttk.Combobox(
             dh_prof_row, textvariable=self.dh_profile_var,
-            values=("Chuẩn 136.0 mm", "Bút CAD 258.62 mm"), width=16, state="readonly",
+            values=("Bút CAD 258.6148 mm", "Chuẩn 136.0 mm"), width=18, state="readonly",
         )
         self.dh_profile_selector.pack(side="left")
         self.dh_profile_selector.bind("<<ComboboxSelected>>", self._on_dh_profile_selected)
-        ToolTip(self.dh_profile_selector, "Chọn chiều dài khâu cuối d6 theo hồ sơ DH thực tế (Chuẩn 136.0 mm hoặc Bút CAD SolidWorks 258.62 mm)")
+        ToolTip(self.dh_profile_selector, "Chọn chiều dài khâu cuối d6 theo hồ sơ DH chuẩn LQR (Bút CAD 258.6148 mm hoặc Chuẩn 136.0 mm)")
 
         self.chk_use_toppra = ttk.Checkbutton(
             adv_right, text="Tối ưu mô-men TOPP-RA (45V)",
@@ -6657,26 +7337,28 @@ class App(metaclass=_AppMeta):
         if d.get("compliance_ff_var") is not None:
             self.compliance_ff_var.set("Tắt (0%)")
         if d.get("dh_profile_var") is not None:
-            self.set_dh_profile("standard_136")
+            self.set_dh_profile("file_default")
         if d.get("use_toppra_var") is not None:
             self.use_toppra_var.set(False)
         if d.get("brush_lag_var") is not None:
             self.brush_lag_var.set("0.0")
-        self.set_motor_ppr("400", k6_ppr="Theo chung")
+        self.set_motor_ppr("4000", k6_ppr="Theo chung")
         t_entries = d.get("timing_entries")
         if isinstance(t_entries, dict) and "Bước d1 mm" in t_entries:
             entry = t_entries["Bước d1 mm"]
             entry.delete(0, tk.END)
             entry.insert(0, "2")
-        for entry in (d.get("trajectory_vmax_entries") or ()):
+        _def_v_dyn = (4.5, 11.7, 13.9, 11.9, 11.7, 1.5)
+        _def_a_dyn = (6.0, 25.0, 30.0, 30.0, 29.0, 4.0)
+        for idx, entry in enumerate(d.get("trajectory_vmax_entries") or ()):
             entry.delete(0, tk.END)
-            entry.insert(0, "50")
-        for entry in (d.get("trajectory_amax_entries") or ()):
+            entry.insert(0, f"{_def_v_dyn[idx if idx < 6 else 0]:g}")
+        for idx, entry in enumerate(d.get("trajectory_amax_entries") or ()):
             entry.delete(0, tk.END)
-            entry.insert(0, "10")
+            entry.insert(0, f"{_def_a_dyn[idx if idx < 6 else 0]:g}")
         self._limits_edited()
         self.calc_time_click_state = 0
-        self._note("Đã khôi phục bộ tham số chuẩn: 400 PPR, d = 2.0 mm, V max = 50 vòng/s, A max = 10 vòng/s², bật PVT Q17.46 (0x2A) + Gom PVT thông minh, tắt ZVD/TOPP-RA, bù trễ = 0 mm · Bấm 'Kiểm tra quỹ đạo' để tính toán")
+        self._note("Đã khôi phục bộ tham số chuẩn: 4000 PPR, d = 2.0 mm, V max = (4.5, 11.7, 13.9, 11.9, 11.7, 1.5) v/s, A max = (6, 25, 30, 30, 29, 4) v/s², bật PVT Q17.46 (0x2A) + Gom PVT thông minh, tắt ZVD/TOPP-RA, bù trễ = 0 mm · Bấm 'Kiểm tra quỹ đạo' để tính toán")
 
     def _clear_trajectory(self):
         d = self.__dict__
@@ -8719,7 +9401,59 @@ class App(metaclass=_AppMeta):
         self._update_driver_buttons_ui()
         self._update_control_buttons_interlock()
 
+    def _preserve_pose_to_jog_entries_on_disconnect(self):
+        d = self.__dict__
+        pose = None
+        lt = d.get("last_target")
+        if isinstance(lt, (tuple, list)) and len(lt) == 6:
+            try:
+                lt_tup = tuple(float(x) for x in lt)
+                if all(math.isfinite(v) for v in lt_tup) and (
+                    bool(d.get("homed", False))
+                    or d.get("_last_known_pose_deg") is not None
+                    or any(abs(lt_tup[i] - float(HOME_ANGLE[i])) > 1e-9 for i in range(6))
+                ):
+                    pose = lt_tup
+                    self._last_known_pose_deg = lt_tup
+            except (TypeError, ValueError):
+                pose = None
+        if pose is None:
+            lkp = d.get("_last_known_pose_deg")
+            if isinstance(lkp, (tuple, list)) and len(lkp) == 6:
+                try:
+                    lkp_tup = tuple(float(x) for x in lkp)
+                    if all(math.isfinite(v) for v in lkp_tup):
+                        pose = lkp_tup
+                except (TypeError, ValueError):
+                    pose = None
+        if pose is None and bool(d.get("homed", False)):
+            cmd = d.get("commanded")
+            if isinstance(cmd, (tuple, list)) and len(cmd) == 6:
+                try:
+                    scales = self._scales(d.get("step_entry") or self.step_entry)
+                    cmd_pose = tuple(float(cmd[i]) / float(scales[i]) for i in range(6))
+                    if all(math.isfinite(v) for v in cmd_pose):
+                        pose = cmd_pose
+                        self._last_known_pose_deg = cmd_pose
+                except Exception:
+                    pose = None
+        if pose is not None and not bool(d.get("_jog_entries_dirty", False)):
+            jog_ents = d.get("jog_entries") or ()
+            if len(jog_ents) == 6:
+                try:
+                    for idx_e, ent in enumerate(jog_ents):
+                        fmt_v = f"{float(pose[idx_e]):.4f}"
+                        if hasattr(ent, "delete") and hasattr(ent, "insert"):
+                            ent.delete(0, tk.END)
+                            ent.insert(0, fmt_v)
+                        elif hasattr(ent, "set"):
+                            ent.set(fmt_v)
+                except Exception:
+                    pass
+        return pose
+
     def _disconnect(self, silent=False):
+        self._preserve_pose_to_jog_entries_on_disconnect()
         self._cancel_all_pending_callbacks()
         d = self.__dict__
         meta = d.get("_ctrl_pending_meta")
@@ -8832,6 +9566,7 @@ class App(metaclass=_AppMeta):
                 d["pending"][seq] = (kind, time.monotonic())
             return seq
         except Exception as exc:
+            self._preserve_pose_to_jog_entries_on_disconnect()
             try:
                 link_obj.cancel_stream()
                 link_obj.close()
@@ -9367,6 +10102,224 @@ class App(metaclass=_AppMeta):
         win._unified_legend_var = legend_var
         return ctrl_bar
 
+    def _attach_matlab_data_cursor(self, win, fig, canvas, get_axes_fn, status_var=None, get_unit_fn=None, enabled_var=None):
+        cursor = _MatlabDataCursor(
+            win,
+            fig,
+            canvas,
+            get_axes_fn,
+            status_var=status_var,
+            get_unit_fn=get_unit_fn,
+            enabled_var=enabled_var,
+        )
+        win._matlab_data_cursor = cursor
+        return cursor
+
+    @staticmethod
+    def _style_pill_button(btn, active=True):
+        try:
+            if active:
+                btn.configure(
+                    bg="#2563EB",
+                    fg="#FFFFFF",
+                    activebackground="#1D4ED8",
+                    activeforeground="#FFFFFF",
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=1,
+                    highlightbackground="#1D4ED8",
+                )
+            else:
+                btn.configure(
+                    bg="#E2E8F0",
+                    fg="#475569",
+                    activebackground="#CBD5E1",
+                    activeforeground="#1E293B",
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=1,
+                    highlightbackground="#CBD5E1",
+                )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _create_reflow_axes(fig, active_indices, spatial=False, combined=False):
+        """Build GridSpec reflow layout for 0..6 active channels with zero empty corner gaps."""
+        fig.patch.set_facecolor("#F8FAFC")
+        act = [int(i) for i in active_indices]
+        n = len(act)
+        if n == 0:
+            fig.text(
+                0.5,
+                0.5,
+                "Đã ẩn toàn bộ kênh đồ thị.\nNhấn nút kênh (K1..K6 / X-Y-Z / R-P-Y) hoặc 'Hiện hết' để hiển thị lại.",
+                ha="center",
+                va="center",
+                fontsize=11,
+                color="#64748B",
+                fontweight="semibold",
+            )
+            return {}, set()
+        if combined:
+            gs = fig.add_gridspec(1, 1, hspace=0.45, wspace=0.22)
+            ax0 = fig.add_subplot(gs[0, 0])
+            return {i: ax0 for i in act}, set(act)
+        ax_map = {}
+        bottom_set = set()
+        if n == 1:
+            gs = fig.add_gridspec(1, 1, hspace=0.45, wspace=0.22)
+            ax_map[act[0]] = fig.add_subplot(gs[0, 0])
+            bottom_set.add(act[0])
+        elif n == 2:
+            if spatial:
+                gs = fig.add_gridspec(2, 1, hspace=0.45, wspace=0.22)
+                ax_map[act[0]] = fig.add_subplot(gs[0, 0])
+                ax_map[act[1]] = fig.add_subplot(gs[1, 0])
+                bottom_set.add(act[1])
+            else:
+                gs = fig.add_gridspec(1, 2, hspace=0.45, wspace=0.22)
+                ax_map[act[0]] = fig.add_subplot(gs[0, 0])
+                ax_map[act[1]] = fig.add_subplot(gs[0, 1])
+                bottom_set.update(act)
+        elif n == 3:
+            if spatial:
+                gs = fig.add_gridspec(3, 1, hspace=0.45, wspace=0.22)
+                for r_i, ch in enumerate(act):
+                    ax_map[ch] = fig.add_subplot(gs[r_i, 0])
+                bottom_set.add(act[2])
+            else:
+                gs = fig.add_gridspec(1, 3, hspace=0.45, wspace=0.22)
+                for c_i, ch in enumerate(act):
+                    ax_map[ch] = fig.add_subplot(gs[0, c_i])
+                bottom_set.update(act)
+        elif n == 4:
+            gs = fig.add_gridspec(2, 2, hspace=0.45, wspace=0.22)
+            coords = ((0, 0), (0, 1), (1, 0), (1, 1))
+            for ch, (r_i, c_i) in zip(act, coords):
+                ax_map[ch] = fig.add_subplot(gs[r_i, c_i])
+                if r_i == 1:
+                    bottom_set.add(ch)
+        elif n == 5:
+            gs = fig.add_gridspec(2, 6, hspace=0.45, wspace=0.22)
+            ax_map[act[0]] = fig.add_subplot(gs[0, 0:2])
+            ax_map[act[1]] = fig.add_subplot(gs[0, 2:4])
+            ax_map[act[2]] = fig.add_subplot(gs[0, 4:6])
+            ax_map[act[3]] = fig.add_subplot(gs[1, 0:3])
+            ax_map[act[4]] = fig.add_subplot(gs[1, 3:6])
+            bottom_set.update((act[3], act[4]))
+        else:
+            gs = fig.add_gridspec(2, 3, hspace=0.45, wspace=0.22)
+            coords = ((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2))
+            for ch, (r_i, c_i) in zip(act[:6], coords):
+                ax_map[ch] = fig.add_subplot(gs[r_i, c_i])
+                if r_i == 1:
+                    bottom_set.add(ch)
+        return ax_map, bottom_set
+
+    @staticmethod
+    def _style_industrial_2d_axis(ax, title_text, is_bottom=True):
+        ax.set_facecolor("#FFFFFF")
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_color("#CBD5E1")
+        ax.spines["left"].set_linewidth(0.9)
+        ax.spines["bottom"].set_color("#CBD5E1")
+        ax.spines["bottom"].set_linewidth(0.9)
+        ax.minorticks_on()
+        ax.grid(True, which="major", color="#E2E8F0", linewidth=0.75, linestyle="-")
+        ax.grid(True, which="minor", color="#F1F5F9", linewidth=0.5, linestyle="-")
+        ax.set_axisbelow(True)
+        ax.set_title(title_text, loc="left", pad=6, fontsize=10, fontweight="bold", color="#0F172A")
+        if is_bottom:
+            ax.set_xlabel("Thời gian (s)", fontsize=8.5, labelpad=3, color="#334155")
+        else:
+            ax.set_xlabel("")
+        ax.tick_params(axis="both", which="major", labelsize=8.2, colors="#334155")
+
+    @staticmethod
+    def _apply_header_strip_legend(ax, visible=True, combined=False, compact=False):
+        ax._header_legend_combined = bool(combined)
+        ax._header_legend_compact = bool(compact)
+        if combined:
+            handles, _ = ax.get_legend_handles_labels()
+            comb_ncol = max(1, min(6, len(handles))) if handles else 6
+            leg_kw = dict(
+                loc="lower right",
+                bbox_to_anchor=(1.0, 1.01),
+                ncol=comb_ncol,
+                fontsize=6.6,
+                borderaxespad=0.1,
+                borderpad=0.25,
+                handlelength=1.2,
+                handletextpad=0.35,
+                columnspacing=0.6,
+            )
+        elif compact:
+            leg_kw = dict(
+                loc="lower right",
+                bbox_to_anchor=(1.0, 1.01),
+                ncol=3,
+                fontsize=7.5,
+                borderaxespad=0.1,
+                borderpad=0.25,
+                handlelength=1.1,
+                handletextpad=0.35,
+                columnspacing=0.55,
+            )
+        else:
+            leg_kw = dict(
+                loc="lower right",
+                bbox_to_anchor=(1.0, 1.01),
+                ncol=3,
+                fontsize=7.5,
+                borderaxespad=0.1,
+                borderpad=0.25,
+                handlelength=1.4,
+                handletextpad=0.4,
+                columnspacing=0.75,
+            )
+        leg = ax.legend(
+            frameon=True,
+            fancybox=True,
+            facecolor="#FFFFFF",
+            edgecolor="#CBD5E1",
+            framealpha=0.92,
+            **leg_kw,
+        )
+        if leg is not None:
+            leg.set_visible(bool(visible))
+        return leg
+
+    @staticmethod
+    def _apply_industrial_subplots_layout(fig, combined=None):
+        try:
+            is_comb = (
+                bool(combined)
+                if combined is not None
+                else any(bool(getattr(ax, "_header_legend_combined", False)) for ax in getattr(fig, "axes", ()))
+            )
+            top_val = 0.83 if is_comb else 0.868
+            fig.subplots_adjust(left=0.055, right=0.985, top=top_val, bottom=0.118, hspace=0.45, wspace=0.22)
+        except Exception:
+            pass
+
+    def _clamped_toplevel_geometry(self, w, h, x=20, y=12):
+        try:
+            sw = int(self.root.winfo_screenwidth())
+            sh = int(self.root.winfo_screenheight())
+        except Exception:
+            sw, sh = 1366, 768
+        if sw <= 0:
+            sw = 1366
+        if sh <= 0:
+            sh = 768
+        cw = min(int(w), max(640, sw - 40))
+        ch = min(int(h), max(480, sh - 70))
+        cx = max(0, min(int(x), max(0, sw - cw)))
+        cy = max(0, min(int(y), max(0, sh - ch)))
+        return f"{cw}x{ch}+{cx}+{cy}"
+
     def _show_path(self):
         try:
             d = self.__dict__
@@ -9777,13 +10730,13 @@ class App(metaclass=_AppMeta):
 
     def _get_motor_ppr(self):
         var = self.__dict__.get("motor_ppr_var")
-        raw = var.get().strip() if var is not None else "400"
+        raw = var.get().strip() if var is not None else "4000"
         if not raw:
-            return 400
+            return 4000
         try:
             return self._parse_hbs57_ppr_int(raw, allow_follow_global=False)
         except ValueError:
-            return int(self.__dict__.get("_active_motor_ppr") or 400)
+            return int(self.__dict__.get("_active_motor_ppr") or 4000)
 
     def _get_k6_motor_ppr_override(self):
         var = self.__dict__.get("k6_ppr_var")
@@ -9960,10 +10913,11 @@ class App(metaclass=_AppMeta):
         k6_deg_step = 360.0 / float(axis_pprs[5])
         rehome_hint = ""
         if bool(d.get("homed", False)) and prev_scales and len(prev_scales) == 6:
-            old_home = tuple(round(HOME_ANGLE[i] * prev_scales[i]) for i in range(6))
-            new_home = tuple(round(HOME_ANGLE[i] * scales[i]) for i in range(6))
+            ref_org = d.get("_encoder_origin_deg") or HOME_ANGLE
+            old_home = tuple(round(float(ref_org[i]) * prev_scales[i]) for i in range(6))
+            new_home = tuple(round(float(ref_org[i]) * scales[i]) for i in range(6))
             if old_home != new_home and d.get("link") is not None and bool(getattr(d.get("link"), "is_open", False)):
-                rehome_hint = " · Lưu ý: bấm 'Set gốc' để đồng bộ bộ đếm Home trên STM32 theo vi bước mới"
+                rehome_hint = " · Lưu ý: bấm 'Set gốc' hoặc 'Set góc đang đứng' để đồng bộ bộ đếm trên STM32 theo vi bước mới"
         self._note_src(
             f"Đã cập nhật vi bước Driver sang {ppr_lbl} (K6: {k6_deg_step:.4g}°/xung) · STEP/độ: {', '.join(f'{x:.6f}' for x in scales)}{rehome_hint}",
             "QUỸ ĐẠO",
@@ -10230,22 +11184,26 @@ class App(metaclass=_AppMeta):
     @staticmethod
     def _parse_dh_profile_key(val):
         if val is None:
-            return "standard_136"
+            return "file_default"
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             fv = float(val)
-            if abs(fv - 258.62) <= 1.0 or fv >= 200.0:
+            if abs(fv - 258.6148) <= 1.0 or fv >= 200.0:
                 return "solidworks_2024_brush_258"
             return "standard_136"
         raw = str(val).strip().lower()
-        if ("258" in raw) or ("brush" in raw) or ("solidworks" in raw) or ("cad" in raw):
+        if raw in ("file_default", "thong_so_robot", "mặc định", "mac dinh"):
+            return "file_default"
+        if ("258" in raw) or ("brush" in raw) or ("solidworks" in raw) or ("cad" in raw) or ("lqr" in raw):
             return "solidworks_2024_brush_258"
-        return "standard_136"
+        if ("136" in raw) or ("standard" in raw) or ("chuẩn" in raw) or ("chuan" in raw):
+            return "standard_136"
+        return "file_default"
 
     def _get_dh_profile_key(self):
         v = self.__dict__.get("dh_profile_var")
         if v is not None:
             return self._parse_dh_profile_key(v.get())
-        return str(self.__dict__.get("_dh_profile_key_val", "standard_136"))
+        return str(self.__dict__.get("_dh_profile_key_val", "file_default"))
 
     def set_dh_profile(self, val):
         if self._is_motion_active():
@@ -10253,13 +11211,13 @@ class App(metaclass=_AppMeta):
             cur_k = self._get_dh_profile_key()
             v_cur = self.__dict__.get("dh_profile_var")
             if v_cur is not None:
-                v_cur.set("Bút CAD 258.62 mm" if cur_k == "solidworks_2024_brush_258" else "Chuẩn 136.0 mm")
+                v_cur.set("Chuẩn 136.0 mm" if cur_k == "standard_136" else "Bút CAD 258.6148 mm")
             return cur_k
         prof_key = self._parse_dh_profile_key(val)
         from modules import thong_so_robot as _tsr
         if hasattr(_tsr, "set_active_dh_profile"):
             _tsr.set_active_dh_profile(prof_key)
-        lbl = "Bút CAD 258.62 mm" if prof_key == "solidworks_2024_brush_258" else "Chuẩn 136.0 mm"
+        lbl = "Chuẩn 136.0 mm" if prof_key == "standard_136" else "Bút CAD 258.6148 mm"
         v = self.__dict__.get("dh_profile_var")
         if v is not None and v.get() != lbl:
             v.set(lbl)
@@ -10272,8 +11230,8 @@ class App(metaclass=_AppMeta):
 
     def _on_dh_profile_selected(self, _event=None):
         v = self.__dict__.get("dh_profile_var")
-        prof_key = self.set_dh_profile(v.get() if v is not None else "standard_136")
-        d6_txt = "258.62 mm (Bút CAD SolidWorks)" if prof_key == "solidworks_2024_brush_258" else "136.0 mm (Chuẩn mặt bích)"
+        prof_key = self.set_dh_profile(v.get() if v is not None else "file_default")
+        d6_txt = "136.0 mm (Chuẩn mặt bích)" if prof_key == "standard_136" else "258.6148 mm (Chuẩn LQR / Bút CAD)"
         self._note_src(f"Đã chuyển hồ sơ DH d6 sang {d6_txt} · Bấm 'Tính thời gian' hoặc 'Kiểm tra quỹ đạo' để cập nhật IK", "HỆ THỐNG")
         return prof_key
 
@@ -13398,7 +14356,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             shaper_w = str(d.get("_shaper_mode_code", "OFF") or "OFF")
             blend_w = float(d.get("_corner_blend_mm_val", 0.0) or 0.0)
             comp_ff_w = float(d.get("_compliance_ff_scale_val", 0.0) or 0.0)
-            dh_prof_w = str(d.get("_dh_profile_key_val", "standard_136") or "standard_136")
+            dh_prof_w = str(d.get("_dh_profile_key_val", "file_default") or "file_default")
             toppra_w = bool(d.get("_use_toppra_bool", False))
             lag_w = float(d.get("_brush_lag_mm_val", 0.0) or 0.0)
             t0_ik_w = time.perf_counter()
@@ -14122,8 +15080,16 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             if (faults_val if not d.get("bypass_warnings", False) else faults_val & ~63):
                 raise ValueError("Không thể chạy tay: còn cảnh báo hoặc lỗi encoder chưa được bỏ qua")
             cmd_now = d.get("commanded") or self.commanded
+            lt_cur = d.get("last_target")
+            has_lt_cur = isinstance(lt_cur, (tuple, list)) and len(lt_cur) == 6
             current = [
-                float(target[i]) if int(round(float(target[i]) * float(scales[i]))) == int(cmd_now[i]) else (cmd_now[i] / scales[i])
+                float(target[i])
+                if int(round(float(target[i]) * float(scales[i]))) == int(cmd_now[i])
+                else (
+                    float(lt_cur[i])
+                    if (has_lt_cur and _isfinite(float(lt_cur[i])) and int(round(float(lt_cur[i]) * float(scales[i]))) == int(cmd_now[i]))
+                    else (cmd_now[i] / scales[i])
+                )
                 for i in range(6)
             ]
             ppr_m = self._get_motor_ppr()
@@ -14375,7 +15341,14 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         try:
             from modules import dh_nghich, dh_thuan
             scales = self._scales(d.get("step_entry") or self.step_entry)
-            q0_deg = np.array([cmd_now[i] / scales[i] for i in range(6)], dtype=np.float64)
+            lt_jog = d.get("last_target")
+            has_lt_jog = isinstance(lt_jog, (tuple, list)) and len(lt_jog) == 6
+            q0_deg = np.array([
+                float(lt_jog[i])
+                if (has_lt_jog and math.isfinite(float(lt_jog[i])) and int(round(float(lt_jog[i]) * float(scales[i]))) == int(cmd_now[i]))
+                else (cmd_now[i] / scales[i])
+                for i in range(6)
+            ], dtype=np.float64)
             q0_rad = np.radians(q0_deg)
             T0 = dh_thuan.fk_all(q0_rad)[-1]
             dxyz = np.array([float(dx_mm), float(dy_mm), float(dz_mm)], dtype=np.float64)
@@ -14924,6 +15897,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             self.set_home_seq = seq
             self.zero_pending_seq = seq
             self._pending_home_steps = home_steps
+            self._pending_home_angles = tuple(float(x) for x in HOME_ANGLE)
+            self._pending_home_is_custom = False
             if seq is not None:
                 self._record_ctrl_pending("zero", seq)
                 if btn_zero is not None:
@@ -14935,6 +15910,129 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             if btn_zero is not None:
                 self._set_widget_config_if_dirty(btn_zero, f"motion_btn_{id(btn_zero)}", bg="#334155", fg="white", state="normal")
             self._note_src(str(exc), "ĐIỀU KHIỂN")
+
+    def _set_current_pose_as_origin(self, angles_deg=None):
+        """Đặt 6 góc khớp đang đứng (từ khung Chạy tay hoặc angles_deg) làm tọa độ hiện tại và mốc Encoder cho STM32."""
+        from modules.thong_so_robot import Q_MIN_DO, Q_MAX_DO
+        d = self.__dict__
+        parsed_q = []
+        if angles_deg is not None:
+            try:
+                raw_seq = list(angles_deg)
+            except TypeError:
+                self._note_src("Không thể set góc đang đứng: tham số angles_deg không phải dãy 6 góc hợp lệ", "ĐIỀU KHIỂN")
+                return False
+            if len(raw_seq) != 6:
+                self._note_src(f"Không thể set góc đang đứng: cần đủ 6 góc K1..K6 (nhận {len(raw_seq)})", "ĐIỀU KHIỂN")
+                return False
+            for idx_a, raw_v in enumerate(raw_seq):
+                if isinstance(raw_v, bool):
+                    self._note_src(f"Không thể set góc đang đứng: góc trục K{idx_a + 1} không hợp lệ ({raw_v!r})", "ĐIỀU KHIỂN")
+                    return False
+                try:
+                    val_f = float(str(raw_v).strip().replace(",", ".")) if isinstance(raw_v, str) else float(raw_v)
+                except (TypeError, ValueError):
+                    self._note_src(f"Không thể set góc đang đứng: góc trục K{idx_a + 1} không hợp lệ ({raw_v!r})", "ĐIỀU KHIỂN")
+                    return False
+                parsed_q.append(val_f)
+        else:
+            jog_ents = d.get("jog_entries") or getattr(self, "jog_entries", ())
+            if len(jog_ents) != 6:
+                self._note_src("Không thể set góc đang đứng: chưa khởi tạo đủ 6 ô góc K1..K6 trong khung Chạy tay", "ĐIỀU KHIỂN")
+                return False
+            for idx_a, ent in enumerate(jog_ents):
+                raw_s = (ent.get() if hasattr(ent, "get") else str(ent)).strip().replace(",", ".")
+                if not raw_s:
+                    self._note_src(f"Không thể set góc đang đứng: ô góc trục K{idx_a + 1} đang để trống", "ĐIỀU KHIỂN")
+                    return False
+                try:
+                    val_f = float(raw_s)
+                except ValueError:
+                    self._note_src(f"Không thể set góc đang đứng: ô góc trục K{idx_a + 1} không phải số hợp lệ ({raw_s!r})", "ĐIỀU KHIỂN")
+                    return False
+                parsed_q.append(val_f)
+        for idx_a, val_f in enumerate(parsed_q):
+            if not math.isfinite(val_f):
+                self._note_src(f"Không thể set góc đang đứng: góc trục K{idx_a + 1} không hữu hạn ({val_f!r})", "ĐIỀU KHIỂN")
+                return False
+            q_lo = float(Q_MIN_DO[idx_a])
+            q_hi = float(Q_MAX_DO[idx_a])
+            if not (q_lo <= val_f <= q_hi):
+                self._note_src(
+                    f"Không thể set góc đang đứng: góc trục K{idx_a + 1} = {val_f:.4f}° vượt giới hạn khớp [{q_lo:g}°, {q_hi:g}°]",
+                    "ĐIỀU KHIỂN",
+                )
+                return False
+        q_cur = tuple(float(x) for x in parsed_q)
+        sh_seq = d.get("set_home_seq")
+        if sh_seq is not None and self._is_ctrl_pending_stale("zero", sh_seq):
+            self.set_home_seq = None
+            self.zero_pending_seq = None
+        if (
+            d.get("running", False)
+            or d.get("paused", False)
+            or d.get("pausing", False)
+            or d.get("arm_seq") is not None
+            or d.get("queue_estimate", 0)
+            or d.get("firmware_moving", False)
+        ):
+            self._note_src("Chưa set góc đang đứng: robot đang chạy hoặc còn lệnh trong hàng đợi; hãy đợi dừng hẳn rồi bấm lại", "ĐIỀU KHIỂN")
+            return False
+        last_st = d.get("last_status", 0.0)
+        if not last_st or (time.monotonic() - last_st > 0.5):
+            self._note_src("Chưa set góc đang đứng: kết nối COM và đợi STATUS mới từ STM32", "ĐIỀU KHIỂN")
+            return False
+        if not self._is_ping_link_active():
+            self._note_src("Chưa set góc đang đứng: chưa có ACK PING mới từ STM32", "ĐIỀU KHIỂN")
+            return False
+        if d.get("firmware_version") != FIRMWARE_VERSION:
+            self._note_src(self._firmware_version_message(), "ĐIỀU KHIỂN")
+            return False
+        if not d.get("on", False):
+            self._note_src("Chưa set góc đang đứng: hãy bật Phanh + ENA + ON (hoặc bấm ⚡ Bật sẵn sàng) rồi bấm lại", "ĐIỀU KHIỂN")
+            return False
+        faults_val = d.get("faults", 0)
+        if (faults_val if not d.get("bypass_warnings", False) else (faults_val & ~63)):
+            alm_mask = faults_val & 63
+            alarms = _ALARMS_LOOKUP[alm_mask].replace(",", ", ") if alm_mask else ""
+            self._note_src(f"Chưa set góc đang đứng: xử lý ALM trục {alarms or 'E-STOP/encoder'} rồi thử lại", "ĐIỀU KHIỂN")
+            return False
+        try:
+            self._reset_feed_override_to_100(send_if_open=True)
+            scales = self._scales(d.get("step_entry") or self.step_entry)
+            origin_steps = tuple(int(round(float(q_cur[i]) * float(scales[i]))) for i in range(6))
+            payload = struct.pack("<6i", *origin_steps)
+            seq = self._send(HOME, payload)
+            self.set_home_seq = seq
+            self.zero_pending_seq = seq
+            self._pending_home_steps = origin_steps
+            self._pending_home_angles = q_cur
+            self._pending_home_is_custom = True
+            if seq is not None:
+                self._record_ctrl_pending("zero", seq)
+                if angles_deg is not None:
+                    jog_ents = d.get("jog_entries") or ()
+                    if len(jog_ents) == 6:
+                        try:
+                            for idx_e, ent in enumerate(jog_ents):
+                                fmt_v = f"{q_cur[idx_e]:.4f}"
+                                if hasattr(ent, "delete") and hasattr(ent, "insert"):
+                                    ent.delete(0, tk.END)
+                                    ent.insert(0, fmt_v)
+                                elif hasattr(ent, "set"):
+                                    ent.set(fmt_v)
+                        except Exception:
+                            pass
+                q_fmt = ", ".join(f"{v:.4f}" for v in q_cur)
+                self._note_src(
+                    f"Đã gửi yêu cầu Set góc đang đứng ({q_fmt})° (HOME, seq {seq}) tới STM32; chờ ACK",
+                    "ĐIỀU KHIỂN",
+                )
+                return True
+            return False
+        except (ValueError, struct.error) as exc:
+            self._note_src(str(exc), "ĐIỀU KHIỂN")
+            return False
     def _stop(self):
         d = self.__dict__
         link = d.get("link") or self.link
@@ -15455,6 +16553,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                         elif item[0]=="notice":
                             self._note(item[1])
                         elif item[0] == "disconnect":
+                            self._preserve_pose_to_jog_entries_on_disconnect()
                             try:
                                 link.cancel_stream()
                                 link.close()
@@ -15616,41 +16715,86 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                 if sent and sent[0] == ENABLE:
                                     self._driver_reply(seq, kind == ACK, payload)
                                 if sent and sent[0] == HOME and seq == d.get('set_home_seq'):
+                                    _pending_steps = d.get("_pending_home_steps")
+                                    _pending_angles = d.get("_pending_home_angles")
+                                    _is_custom_home = bool(d.get("_pending_home_is_custom", False))
                                     self.set_home_seq = None
                                     self.zero_pending_seq = None
+                                    self._pending_home_angles = None
+                                    self._pending_home_is_custom = False
                                     meta = d.get("_ctrl_pending_meta")
                                     if isinstance(meta, dict):
                                         meta.pop("zero", None)
                                     mb = d.get("motion_buttons")
                                     btn_zero = d.get("btn_set_zero_ctrl") or (mb.get("Set gốc") if isinstance(mb, dict) else None)
                                     if kind == ACK:
-                                        _pending_steps = d.get("_pending_home_steps")
-                                        self.commanded = _pending_steps if (_pending_steps is not None and len(_pending_steps) == 6) else (0,) * 6
-                                        self.last_target = (
-                                            float(HOME_ANGLE[0]),
-                                            float(HOME_ANGLE[1]),
-                                            float(HOME_ANGLE[2]),
-                                            float(HOME_ANGLE[3]),
-                                            float(HOME_ANGLE[4]),
-                                            float(HOME_ANGLE[5]),
+                                        ack_steps = tuple(int(x) for x in _pending_steps) if (_pending_steps is not None and len(_pending_steps) == 6) else (0,) * 6
+                                        ack_angles = (
+                                            tuple(float(x) for x in _pending_angles)
+                                            if (_pending_angles is not None and len(_pending_angles) == 6)
+                                            else tuple(float(x) for x in HOME_ANGLE)
                                         )
+                                        self.commanded = ack_steps
+                                        self.homed = True
+                                        self.last_target = ack_angles
+                                        self._last_known_pose_deg = ack_angles
+                                        self._encoder_origin_deg = ack_angles
+                                        self._custom_origin_pose = (ack_steps, ack_angles) if _is_custom_home else None
                                         self._last_cmd_q100 = None
+                                        self._last_joint_q100 = None
+                                        self._last_rendered_cmd_raw = None
+                                        self._last_rendered_enc_raw = None
+                                        self._last_rendered_enc_origin = None
+                                        self._last_cmd_raw = None
+                                        self._last_cmd_target = None
+                                        self._last_act_raw = None
+                                        self._last_act_actual = None
+                                        self._last_act_origin = None
                                         self._last_trail_cmd_raw = None
+                                        self._last_trail_act_raw = None
                                         cmd_trail = d.get("commanded_trail")
                                         if cmd_trail is not None:
                                             cmd_trail.clear()
-                                        for _lbl in d.get("steps", ()):
-                                            _lbl._last_val = "góc đi từ home: +0.000°"
-                                            _lbl.set("góc đi từ home: +0.000°")
+                                        enc_trail_ack = d.get("encoder_trail")
+                                        if enc_trail_ack is not None:
+                                            enc_trail_ack.clear()
+                                        if _is_custom_home:
+                                            for idx_s, _lbl in enumerate(d.get("steps", ())[:6]):
+                                                _txt_cur = f"{ack_angles[idx_s]:+.2f}°"
+                                                _lbl._last_val = _txt_cur
+                                                _lbl.set(_txt_cur)
+                                        else:
+                                            for _lbl in d.get("steps", ()):
+                                                _lbl._last_val = "góc đi từ home: +0.000°"
+                                                _lbl.set("góc đi từ home: +0.000°")
+                                        rwin_ack = d.get("robot_window")
+                                        if rwin_ack is not None:
+                                            try:
+                                                rview_ack = rwin_ack[1] if isinstance(rwin_ack, tuple) and len(rwin_ack) > 1 else rwin_ack
+                                                upd_fn_ack = getattr(rview_ack, "update_angles", None) or getattr(rview_ack, "set_angles", None)
+                                                if callable(upd_fn_ack):
+                                                    upd_fn_ack(ack_angles, d.get("last_actual"))
+                                            except Exception:
+                                                pass
+                                        self._schedule_view_refresh(16)
                                         self._motion_button_confirm('Set gốc')
                                         if btn_zero is not None:
                                             self._set_widget_config_if_dirty(btn_zero, f"motion_btn_{id(btn_zero)}", bg="#15803d", fg="white", state="normal")
-                                        self._note_src("STM32 ACK lệnh Set gốc (HOME); đã đồng bộ mốc Home (0, 90, 0, 0, -90, 0)° và bộ đếm xung", "STM32")
+                                        self._update_control_buttons_interlock()
+                                        if _is_custom_home:
+                                            q_ack_fmt = ", ".join(f"{v:.4f}" for v in ack_angles)
+                                            self._note_src(
+                                                f"STM32 ACK lệnh Set góc đang đứng (HOME); đã đồng bộ tọa độ hiện tại ({q_ack_fmt})° và mốc Encoder",
+                                                "STM32",
+                                            )
+                                        else:
+                                            self._note_src("STM32 ACK lệnh Set gốc (HOME); đã đồng bộ mốc Home (0, 90, 0, 0, -90, 0)° và bộ đếm xung", "STM32")
                                     else:
                                         if btn_zero is not None:
                                             self._set_widget_config_if_dirty(btn_zero, f"motion_btn_{id(btn_zero)}", bg="#334155", fg="white", state="normal")
                                         _, reason_txt = self._decode_nack_detail(payload)
-                                        self._note_src(f"NACK lệnh Set gốc (HOME, seq {seq}): {reason_txt}", "STM32")
+                                        _home_lbl = "Set góc đang đứng" if _is_custom_home else "Set gốc"
+                                        self._note_src(f"NACK lệnh {_home_lbl} (HOME, seq {seq}): {reason_txt}", "STM32")
                                 if sent and sent[0] == CLEAR_HELD and seq == d.get("clear_held_seq"):
                                     self.clear_held_seq = None
                                     action = d.get("pending_held_action")
@@ -16217,6 +17361,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     if kind == HOME and seq == d.get("set_home_seq"):
                         self.set_home_seq = None
                         self.zero_pending_seq = None
+                        self._pending_home_angles = None
+                        self._pending_home_is_custom = False
                         mb_dict = d.get("motion_buttons")
                         btn_zero = d.get("btn_set_zero_ctrl") or (mb_dict.get("Set gốc") if isinstance(mb_dict, dict) else None)
                         if btn_zero is not None:
@@ -16782,6 +17928,21 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         self._last_live_cmd_raw = cmd_tup
         self._last_live_enc_raw = act_tup
         homed_now = homed_flag
+        if not homed_now and d.get("_custom_origin_pose") is not None:
+            self._custom_origin_pose = None
+        _raw_enc_org = d.get("_encoder_origin_deg")
+        enc_org = (
+            tuple(float(x) for x in _raw_enc_org)
+            if (isinstance(_raw_enc_org, (tuple, list)) and len(_raw_enc_org) == 6)
+            else HOME_ANGLE
+        )
+        cust_pose = d.get("_custom_origin_pose")
+        if isinstance(cust_pose, tuple) and len(cust_pose) == 2 and homed_now and cmd_tup == cust_pose[0]:
+            exact_pose_deg = cust_pose[1]
+        else:
+            exact_pose_deg = None
+            if cust_pose is not None and cmd_tup != cust_pose[0]:
+                self._custom_origin_pose = None
         enc_calib_ok = (not ignore_enc_active and homed_now and enc_calib_confirmed and
                         enc_sig_confirmed and not encoder_range_error and
                         not comm_locked and enc_scale is not None)
@@ -16793,18 +17954,28 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             last_rendered_enc_scale = d.get("_last_rendered_enc_scale")
             last_rendered_homed = d.get("_last_rendered_homed")
             last_calib_ok = d.get("_last_rendered_calib_ok")
+            last_rendered_enc_origin = d.get("_last_rendered_enc_origin")
 
             cmd_changed = (cmd_tup != last_rendered_cmd or step_scale != last_rendered_step_scale or homed_now != last_rendered_homed)
-            enc_changed = (act_tup != last_rendered_enc or enc_scale != last_rendered_enc_scale or enc_calib_ok != last_calib_ok)
+            enc_changed = (
+                act_tup != last_rendered_enc
+                or enc_scale != last_rendered_enc_scale
+                or enc_calib_ok != last_calib_ok
+                or enc_org != last_rendered_enc_origin
+            )
 
             if cmd_changed:
                 q100_cmd = (
-                    int(round(cmd_raw[0] * inv_step[0] * 1000)),
-                    int(round(cmd_raw[1] * inv_step[1] * 1000)),
-                    int(round(cmd_raw[2] * inv_step[2] * 1000)),
-                    int(round(cmd_raw[3] * inv_step[3] * 1000)),
-                    int(round(cmd_raw[4] * inv_step[4] * 1000)),
-                    int(round(cmd_raw[5] * inv_step[5] * 1000)),
+                    tuple(int(round(float(exact_pose_deg[k]) * 1000)) for k in range(6))
+                    if exact_pose_deg is not None
+                    else (
+                        int(round(cmd_raw[0] * inv_step[0] * 1000)),
+                        int(round(cmd_raw[1] * inv_step[1] * 1000)),
+                        int(round(cmd_raw[2] * inv_step[2] * 1000)),
+                        int(round(cmd_raw[3] * inv_step[3] * 1000)),
+                        int(round(cmd_raw[4] * inv_step[4] * 1000)),
+                        int(round(cmd_raw[5] * inv_step[5] * 1000)),
+                    )
                 ) if step_scale is not None and inv_step else None
                 last_cmd_q1000 = d.get("_last_cmd_q100")
                 if q100_cmd != last_cmd_q1000 or step_scale != last_rendered_step_scale or homed_now != last_rendered_homed:
@@ -16820,7 +17991,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             if isinstance(step_tips, list) and i < len(step_tips):
                                 step_tips[i] = f"Trục K{i+1}: Chưa có tỉ số STEP/độ hợp lệ (xung thô: {cmd_raw[i]} STEP)"
                         else:
-                            deg_cmd_i = cmd_raw[i] * inv_step[i]
+                            deg_cmd_i = float(exact_pose_deg[i]) if exact_pose_deg is not None else (cmd_raw[i] * inv_step[i])
                             travelled = deg_cmd_i - HOME_ANGLE[i]
                             _safe_set(steps_vars[i], f"{deg_cmd_i:+.2f}°")
                             if isinstance(step_tips, list) and i < len(step_tips):
@@ -16829,24 +18000,30 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
 
             if enc_changed:
                 q100_enc = (
-                    int(round((HOME_ANGLE[0] + enc_raw[0] * inv_enc[0]) * 100)),
-                    int(round((HOME_ANGLE[1] + enc_raw[1] * inv_enc[1]) * 100)),
-                    int(round((HOME_ANGLE[2] + enc_raw[2] * inv_enc[2]) * 100)),
-                    int(round((HOME_ANGLE[3] + enc_raw[3] * inv_enc[3]) * 100)),
-                    int(round((HOME_ANGLE[4] + enc_raw[4] * inv_enc[4]) * 100)),
-                    int(round((HOME_ANGLE[5] + enc_raw[5] * inv_enc[5]) * 100)),
+                    int(round((enc_org[0] + enc_raw[0] * inv_enc[0]) * 100)),
+                    int(round((enc_org[1] + enc_raw[1] * inv_enc[1]) * 100)),
+                    int(round((enc_org[2] + enc_raw[2] * inv_enc[2]) * 100)),
+                    int(round((enc_org[3] + enc_raw[3] * inv_enc[3]) * 100)),
+                    int(round((enc_org[4] + enc_raw[4] * inv_enc[4]) * 100)),
+                    int(round((enc_org[5] + enc_raw[5] * inv_enc[5]) * 100)),
                 ) if enc_calib_ok and inv_enc else None
                 last_q100 = d.get("_last_joint_q100")
-                if q100_enc != last_q100 or enc_scale != last_rendered_enc_scale or enc_calib_ok != last_calib_ok:
+                if (
+                    q100_enc != last_q100
+                    or enc_scale != last_rendered_enc_scale
+                    or enc_calib_ok != last_calib_ok
+                    or enc_org != last_rendered_enc_origin
+                ):
                     self._last_rendered_enc_raw = act_tup
                     self._last_rendered_enc_scale = enc_scale
                     self._last_rendered_calib_ok = enc_calib_ok
+                    self._last_rendered_enc_origin = enc_org
                     self._last_joint_q100 = q100_enc
                     enc_vars = d.get("enc_scale") or self.enc_scale
                     enc_tips = d.get("_fb_enc_detail_texts")
                     for i in range(6):
                         if enc_calib_ok:
-                            deg_enc_i = HOME_ANGLE[i] + enc_raw[i] * inv_enc[i]
+                            deg_enc_i = enc_org[i] + enc_raw[i] * inv_enc[i]
                             _safe_set(enc_vars[i], f"{deg_enc_i:+.2f}°")
                             if isinstance(enc_tips, list) and i < len(enc_tips):
                                 enc_tips[i] = f"Trục K{i+1}: Đo thực tế = {deg_enc_i:+.3f}° (Δ {enc_raw[i]} count · 4000 counts/vòng TI12 x4)"
@@ -16859,7 +18036,11 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         can_compute_target = (inv_step is not None)
         if inv_step is not None and can_compute_target:
             try:
-                if d.get("_last_cmd_raw") == cmd_tup and d.get("_last_cmd_target") is not None:
+                if exact_pose_deg is not None:
+                    target = exact_pose_deg
+                    self._last_cmd_raw = cmd_tup
+                    self._last_cmd_target = target
+                elif d.get("_last_cmd_raw") == cmd_tup and d.get("_last_cmd_target") is not None:
                     target = d.get("_last_cmd_target")
                 else:
                     target = (
@@ -16881,18 +18062,19 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         fk_fn = None
         if enc_calib_ok and inv_enc is not None and inv_step is not None:
             try:
-                if d.get("_last_act_raw") == act_tup and d.get("_last_act_actual") is not None:
+                if d.get("_last_act_raw") == act_tup and d.get("_last_act_origin") == enc_org and d.get("_last_act_actual") is not None:
                     actual = d.get("_last_act_actual")
                 else:
                     actual = (
-                        HOME_ANGLE[0] + enc_raw[0] * inv_enc[0],
-                        HOME_ANGLE[1] + enc_raw[1] * inv_enc[1],
-                        HOME_ANGLE[2] + enc_raw[2] * inv_enc[2],
-                        HOME_ANGLE[3] + enc_raw[3] * inv_enc[3],
-                        HOME_ANGLE[4] + enc_raw[4] * inv_enc[4],
-                        HOME_ANGLE[5] + enc_raw[5] * inv_enc[5],
+                        enc_org[0] + enc_raw[0] * inv_enc[0],
+                        enc_org[1] + enc_raw[1] * inv_enc[1],
+                        enc_org[2] + enc_raw[2] * inv_enc[2],
+                        enc_org[3] + enc_raw[3] * inv_enc[3],
+                        enc_org[4] + enc_raw[4] * inv_enc[4],
+                        enc_org[5] + enc_raw[5] * inv_enc[5],
                     )
                     self._last_act_raw = act_tup
+                    self._last_act_origin = enc_org
                     self._last_act_actual = actual
                 self.last_actual, self.last_target = actual, target
                 if model_ver:
@@ -17004,6 +18186,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 elif self._stream_plot_frozen and not defer_ui:
                     self._request_graph_refresh()
             self.last_target = target
+            if homed_now and target is not None:
+                self._last_known_pose_deg = tuple(float(v) for v in target)
             if target is not None and model_ver:
                 cmd_trail = d.get("commanded_trail") or self.commanded_trail
                 if not cmd_trail or d.get("_last_trail_cmd_raw") != cmd_tup:
@@ -18097,7 +19281,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     return tuple(round(max(1e-9, abs(float(x))), 9) for x in inv_vals[:6])
             except Exception:
                 pass
-        return tuple(round(360.0 / (400.0 * r), 9) for r in self._DEFAULT_GEAR_RATIOS)
+        return tuple(round(360.0 / (4000.0 * r), 9) for r in self._DEFAULT_GEAR_RATIOS)
 
     def _get_encoder_quanta_deg(self):
         d = self.__dict__
@@ -18581,7 +19765,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             mode_val = self._CARTESIAN_TO_JOINT_MODE_MAP[mode_val]
         win = tk.Toplevel(self.root)
         win.title(f"Đồ thị độc lập · {mode_val} · {joint_choice_init}")
-        win.geometry("1220x800+40+16")
+        win.geometry(self._clamped_toplevel_geometry(1220, 800, 40, 16))
         controls = ttk.Frame(win, padding=(14, 8, 14, 4))
         controls.pack(fill="x")
         controls_r1 = ttk.Frame(controls)
@@ -18603,6 +19787,23 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         extra_spatial_bar = ttk.Frame(controls_r1)
         extra_spatial_comb_var = tk.BooleanVar(master=win, value=False)
         extra_spatial_idx = [None]
+        extra_visible_joints = [True] * 6
+        if str(joint_choice_init).startswith("Khớp "):
+            try:
+                _init_ji = max(0, min(5, int(str(joint_choice_init).split()[-1]) - 1))
+                extra_visible_joints = [i == _init_ji for i in range(6)]
+            except Exception:
+                pass
+        extra_visible_spatial = [True, True, True]
+        extra_joint_pill_btns = []
+        extra_sp_btns = []
+
+        def _sync_extra_pills():
+            for idx_j, b_j in enumerate(extra_joint_pill_btns):
+                self._style_pill_button(b_j, bool(extra_visible_joints[idx_j]))
+            for idx_s, b_s in enumerate(extra_sp_btns):
+                self._style_pill_button(b_s, bool(extra_visible_spatial[idx_s]))
+
         joint_selector = ttk.Combobox(
             extra_joint_bar,
             textvariable=joint_var,
@@ -18615,59 +19816,128 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         def _select_extra_joint(choice):
             joint_var.set(choice)
             comb_var.set(choice == "Gộp 6 khớp")
+            if choice == "Tất cả 6 khớp" or choice == "Gộp 6 khớp":
+                for _k in range(6):
+                    extra_visible_joints[_k] = True
+            elif str(choice).startswith("Khớp "):
+                try:
+                    _ji = max(0, min(5, int(str(choice).split()[-1]) - 1))
+                    for _k in range(6):
+                        extra_visible_joints[_k] = (_k == _ji)
+                except Exception:
+                    pass
+            _sync_extra_pills()
+            _rebuild_extra()
+
+        def _toggle_extra_joint_pill(j_idx):
+            extra_visible_joints[j_idx] = not extra_visible_joints[j_idx]
+            comb_var.set(False)
+            act = [i for i, v in enumerate(extra_visible_joints) if v]
+            if len(act) == 1:
+                joint_var.set(f"Khớp {act[0] + 1}")
+            else:
+                joint_var.set("Tất cả 6 khớp")
+            _sync_extra_pills()
+            _rebuild_extra()
+
+        def _set_all_extra_joints(flag):
+            for _k in range(6):
+                extra_visible_joints[_k] = bool(flag)
+            comb_var.set(False)
+            joint_var.set("Tất cả 6 khớp")
+            _sync_extra_pills()
             _rebuild_extra()
 
         def _on_extra_comb_check():
             if comb_var.get():
                 joint_var.set("Gộp 6 khớp")
+                for _k in range(6):
+                    extra_visible_joints[_k] = True
             elif joint_var.get() == "Gộp 6 khớp":
                 joint_var.set("Tất cả 6 khớp")
+            _sync_extra_pills()
             _rebuild_extra()
 
         ttk.Checkbutton(extra_joint_bar, text="Gộp 6 khớp", variable=comb_var, command=_on_extra_comb_check).pack(side="left", padx=3)
         for _j_idx in range(6):
-            ttk.Button(
+            _bj = tk.Button(
                 extra_joint_bar,
                 text=f"K{_j_idx + 1}",
                 width=3,
-                command=lambda j=_j_idx: _select_extra_joint(f"Khớp {j + 1}"),
-            ).pack(side="left", padx=1)
-        ttk.Button(
-            extra_joint_bar,
-            text="6 khớp",
-            width=6,
-            command=lambda: _select_extra_joint("Tất cả 6 khớp"),
-        ).pack(side="left", padx=1)
+                font=("Segoe UI", 8, "bold"),
+                cursor="hand2",
+                command=lambda j=_j_idx: _toggle_extra_joint_pill(j),
+            )
+            _bj.pack(side="left", padx=1, pady=1)
+            extra_joint_pill_btns.append(_bj)
+        ttk.Button(extra_joint_bar, text="Hiện hết", width=7, command=lambda: _set_all_extra_joints(True)).pack(side="left", padx=(3, 1))
+        ttk.Button(extra_joint_bar, text="Ẩn hết", width=6, command=lambda: _set_all_extra_joints(False)).pack(side="left", padx=1)
 
         def _select_extra_spatial(ax_idx):
             extra_spatial_idx[0] = ax_idx
             if ax_idx is not None:
                 extra_spatial_comb_var.set(False)
+                for _k in range(3):
+                    extra_visible_spatial[_k] = (_k == ax_idx)
+            else:
+                for _k in range(3):
+                    extra_visible_spatial[_k] = True
+            _sync_extra_pills()
+            _rebuild_extra()
+
+        def _toggle_extra_spatial_pill(s_idx):
+            extra_visible_spatial[s_idx] = not extra_visible_spatial[s_idx]
+            extra_spatial_comb_var.set(False)
+            act_s = [i for i, v in enumerate(extra_visible_spatial) if v]
+            extra_spatial_idx[0] = act_s[0] if len(act_s) == 1 else None
+            _sync_extra_pills()
+            _rebuild_extra()
+
+        def _set_all_extra_spatial(flag):
+            for _k in range(3):
+                extra_visible_spatial[_k] = bool(flag)
+            extra_spatial_comb_var.set(False)
+            extra_spatial_idx[0] = None
+            _sync_extra_pills()
             _rebuild_extra()
 
         def _on_extra_spatial_comb():
             if extra_spatial_comb_var.get():
                 extra_spatial_idx[0] = None
+                for _k in range(3):
+                    extra_visible_spatial[_k] = True
+            _sync_extra_pills()
             _rebuild_extra()
 
         ttk.Checkbutton(extra_spatial_bar, text="Gộp 3 trục", variable=extra_spatial_comb_var, command=_on_extra_spatial_comb).pack(side="left", padx=3)
-        extra_sp_btns = []
         for _s_idx in range(3):
-            _b_sp = ttk.Button(
+            _b_sp = tk.Button(
                 extra_spatial_bar,
                 text=("X", "Y", "Z")[_s_idx],
-                width=5,
-                command=lambda si=_s_idx: _select_extra_spatial(si),
+                width=4,
+                font=("Segoe UI", 8, "bold"),
+                cursor="hand2",
+                command=lambda si=_s_idx: _toggle_extra_spatial_pill(si),
             )
-            _b_sp.pack(side="left", padx=1)
+            _b_sp.pack(side="left", padx=1, pady=1)
             extra_sp_btns.append(_b_sp)
-        btn_extra_sp_all = ttk.Button(
-            extra_spatial_bar,
-            text="3 trục XYZ",
-            width=10,
-            command=lambda: _select_extra_spatial(None),
-        )
-        btn_extra_sp_all.pack(side="left", padx=2)
+        ttk.Button(extra_spatial_bar, text="Hiện hết", width=7, command=lambda: _set_all_extra_spatial(True)).pack(side="left", padx=(3, 1))
+        ttk.Button(extra_spatial_bar, text="Ẩn hết", width=6, command=lambda: _set_all_extra_spatial(False)).pack(side="left", padx=1)
+        _sync_extra_pills()
+        extra_cursor_en_var = tk.BooleanVar(master=win, value=True)
+        extra_cursor_status_var = tk.StringVar(master=win, value=_MatlabDataCursor._DEFAULT_STATUS)
+        extra_cursor_ref = [None]
+        ttk.Checkbutton(
+            controls_r2,
+            text="Bắt điểm",
+            variable=extra_cursor_en_var,
+            command=lambda: extra_cursor_ref[0].set_enabled(extra_cursor_en_var.get()) if extra_cursor_ref[0] is not None else None,
+        ).pack(side="left", padx=2)
+        ttk.Button(
+            controls_r2,
+            text="Xóa ghim",
+            command=lambda: extra_cursor_ref[0].clear_pins() if extra_cursor_ref[0] is not None else None,
+        ).pack(side="left", padx=2)
         ttk.Button(controls_r2, text="Làm mới dữ liệu", command=lambda: _rebuild_extra()).pack(side="left", padx=2)
         btn_extra_open_single_j = ttk.Button(
             controls_r2,
@@ -18686,10 +19956,9 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             if is_sp:
                 if extra_joint_bar.winfo_manager():
                     extra_joint_bar.pack_forget()
-                names_sp = ("Roll", "Pitch", "Yaw") if is_rpy else ("X", "Y", "Z")
+                names_sp = ("R", "P", "Y") if is_rpy else ("X", "Y", "Z")
                 for idx_b, b_w in enumerate(extra_sp_btns):
-                    b_w.configure(text=names_sp[idx_b], width=6 if is_rpy else 4)
-                btn_extra_sp_all.configure(text="3 trục RPY" if is_rpy else "3 trục XYZ")
+                    b_w.configure(text=names_sp[idx_b], width=4)
                 if not extra_spatial_bar.winfo_manager():
                     extra_spatial_bar.pack(side="left", padx=2)
                 if btn_extra_open_single_j.winfo_manager():
@@ -18701,7 +19970,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     extra_joint_bar.pack(side="left", padx=0)
                 if not btn_extra_open_single_j.winfo_manager():
                     btn_extra_open_single_j.pack(side="left", padx=2)
-        fig = Figure(figsize=(11.0, 6.0), dpi=100)
+        fig = Figure(figsize=(11.0, 6.0), dpi=100, facecolor="#F8FAFC")
         canvas = FigureCanvasTkAgg(fig, master=win)
         extra_axes = []
         extra_lines = []
@@ -18727,7 +19996,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
 
         def _unlock_extra_view():
             extra_state["view_locked"] = False
-            for ax in dict.fromkeys(extra_axes):
+            for ax in dict.fromkeys(a for a in extra_axes if a is not None):
                 ax.relim(visible_only=True)
                 ax.autoscale(enable=True)
                 self._enforce_min_yspan_on_axis(ax, mode_var.get())
@@ -18738,15 +20007,41 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             win,
             fig,
             canvas,
-            lambda: extra_axes,
+            lambda: tuple(dict.fromkeys(a for a in extra_axes if a is not None)),
             is_3d=False,
             on_view_changed=_lock_extra_view,
             on_reset=_unlock_extra_view,
         )
+        extra_cursor_bar = tk.Label(
+            win,
+            textvariable=extra_cursor_status_var,
+            width=1,
+            anchor="w",
+            bg="#0F172A",
+            fg="#F8FAFC",
+            font=("Segoe UI", 9),
+            padx=10,
+            pady=3,
+        )
+        extra_cursor_bar.pack(side="bottom", fill="x")
         toolbar = NavigationToolbar2Tk(canvas, win, pack_toolbar=False)
         toolbar.update()
         toolbar.pack(side="bottom", fill="x")
         canvas.get_tk_widget().pack(fill="both", expand=True)
+        _ext_unit_map = {
+            "Góc": "độ", "Vận tốc góc": "độ/s", "Gia tốc góc": "độ/s²",
+            "XYZ": "mm", "Vận tốc XYZ": "mm/s", "Gia tốc XYZ": "mm/s²",
+            "RPY": "độ", "Vận tốc RPY": "độ/s", "Gia tốc RPY": "độ/s²",
+        }
+        extra_cursor_ref[0] = self._attach_matlab_data_cursor(
+            win,
+            fig,
+            canvas,
+            lambda: tuple(dict.fromkeys(a for a in extra_axes if a is not None)),
+            status_var=extra_cursor_status_var,
+            get_unit_fn=lambda: _ext_unit_map.get(mode_var.get(), ""),
+            enabled_var=extra_cursor_en_var,
+        )
 
         def _on_extra_scroll(event):
             ax = getattr(event, "inaxes", None)
@@ -18763,18 +20058,56 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             extra_state["view_locked"] = True
             extra_state["in_refresh"] = True
             try:
-                for _ax_s in dict.fromkeys(extra_axes):
+                for _ax_s in dict.fromkeys(a for a in extra_axes if a is not None):
                     _ax_s.set_xlim(new_xlim)
                 ax.set_ylim(new_ylim)
             finally:
                 extra_state["in_refresh"] = False
             _refresh_extra_data(force=True)
 
+        extra_pan_state = [None]
+
         def _on_extra_release(_event):
+            was_pan = extra_pan_state[0] is not None and extra_pan_state[0].get("dragging", False)
+            extra_pan_state[0] = None
+            if was_pan:
+                if not extra_state.get("in_refresh", False):
+                    _refresh_extra_data(force=True)
+                return
             if bool(toolbar is not None and getattr(toolbar, "mode", "")):
                 extra_state["view_locked"] = True
                 if not extra_state.get("in_refresh", False):
                     _refresh_extra_data(force=True)
+
+        def _on_extra_pan_motion(event):
+            ps = extra_pan_state[0]
+            if ps is None or getattr(event, "x", None) is None or getattr(event, "y", None) is None:
+                return
+            dx_px = float(event.x) - ps["x0"]
+            dy_px = float(event.y) - ps["y0"]
+            if not ps["dragging"]:
+                if (dx_px * dx_px + dy_px * dy_px) < 16.0:
+                    return
+                ps["dragging"] = True
+                extra_state["view_locked"] = True
+            ax_p = ps["ax"]
+            bb = ax_p.bbox
+            if bb.width <= 1.0 or bb.height <= 1.0:
+                return
+            xl0, xl1 = ps["xlim"]
+            yl0, yl1 = ps["ylim"]
+            dx_d = -dx_px / float(bb.width) * (xl1 - xl0)
+            dy_d = -dy_px / float(bb.height) * (yl1 - yl0)
+            new_xl = (xl0 + dx_d, xl1 + dx_d)
+            new_yl = (yl0 + dy_d, yl1 + dy_d)
+            extra_state["in_refresh"] = True
+            try:
+                for _ax_p in dict.fromkeys(a for a in extra_axes if a is not None):
+                    _ax_p.set_xlim(new_xl)
+                ax_p.set_ylim(new_yl)
+            finally:
+                extra_state["in_refresh"] = False
+            canvas.draw_idle()
 
         def _on_extra_pick(event):
             mev = getattr(event, "mouseevent", None)
@@ -18796,40 +20129,66 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     extra_hidden_keys.add(g_k)
             if ev_artist in extra_legend_map:
                 ev_artist.set_alpha(1.0 if new_vis else 0.25)
-            for _ax in dict.fromkeys(extra_axes):
+            for _ax in dict.fromkeys(a for a in extra_axes if a is not None):
                 _ax.relim(visible_only=True)
                 if not extra_state.get("view_locked", False):
                     _ax.autoscale(enable=True)
                     self._enforce_min_yspan_on_axis(_ax, mode_var.get())
+            if extra_cursor_ref[0] is not None:
+                extra_cursor_ref[0]._on_draw()
             canvas.draw_idle()
 
         def _on_extra_press(event):
-            if not getattr(event, "dblclick", False) or getattr(event, "robot_graph_handled", False):
+            if getattr(event, "robot_graph_handled", False):
                 return
             ax = getattr(event, "inaxes", None)
             if ax is None or ax not in extra_axes:
                 return
-            m_now = mode_var.get()
-            if m_now in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY"):
+            if getattr(event, "dblclick", False):
+                extra_pan_state[0] = None
+                if extra_state.get("view_locked", False):
+                    extra_state["view_locked"] = False
+                    if isinstance(extra_state.get("ylim_hysteresis"), dict):
+                        extra_state["ylim_hysteresis"].clear()
+                    _refresh_extra_data(force=True)
+                    return
+                m_now = mode_var.get()
+                if m_now in ("XYZ", "Vận tốc XYZ", "Gia tốc XYZ", "RPY", "Vận tốc RPY", "Gia tốc RPY"):
+                    if extra_state.get("single_joint_idx") is not None:
+                        _select_extra_spatial(None)
+                    elif len(dict.fromkeys(extra_axes)) == 3:
+                        try:
+                            _select_extra_spatial(extra_axes.index(ax))
+                        except ValueError:
+                            pass
+                    return
                 if extra_state.get("single_joint_idx") is not None:
-                    _select_extra_spatial(None)
-                elif len(dict.fromkeys(extra_axes)) == 3:
+                    _select_extra_joint("Tất cả 6 khớp")
+                elif len(dict.fromkeys(extra_axes)) == 6:
                     try:
-                        _select_extra_spatial(extra_axes.index(ax))
+                        j_idx = extra_axes.index(ax)
+                        _select_extra_joint(f"Khớp {j_idx + 1}")
                     except ValueError:
                         pass
                 return
-            if extra_state.get("single_joint_idx") is not None:
-                _select_extra_joint("Tất cả 6 khớp")
-            elif len(dict.fromkeys(extra_axes)) == 6:
-                try:
-                    j_idx = extra_axes.index(ax)
-                    _select_extra_joint(f"Khớp {j_idx + 1}")
-                except ValueError:
-                    pass
+            btn = getattr(event, "button", None)
+            is_shift = ("shift" in str(getattr(event, "key", "") or "").lower()) or bool(
+                getattr(getattr(event, "guiEvent", None), "state", 0) & 0x0001
+            )
+            if btn == 1 and not is_shift and not (toolbar is not None and getattr(toolbar, "mode", "")):
+                if getattr(event, "x", None) is not None and getattr(event, "y", None) is not None:
+                    extra_pan_state[0] = {
+                        "ax": ax,
+                        "x0": float(event.x),
+                        "y0": float(event.y),
+                        "xlim": ax.get_xlim(),
+                        "ylim": ax.get_ylim(),
+                        "dragging": False,
+                    }
 
         scroll_cid = canvas.mpl_connect("scroll_event", _on_extra_scroll)
         release_cid = canvas.mpl_connect("button_release_event", _on_extra_release)
+        pan_motion_cid = canvas.mpl_connect("motion_notify_event", _on_extra_pan_motion)
         pick_cid = canvas.mpl_connect("pick_event", _on_extra_pick)
         press_cid = canvas.mpl_connect("button_press_event", _on_extra_press)
 
@@ -18850,7 +20209,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             if tb_busy:
                 extra_state["view_locked"] = True
             view_locked_now = bool(extra_state.get("view_locked", False))
-            uniq_extra_axes = tuple(dict.fromkeys(extra_axes))
+            uniq_extra_axes = tuple(dict.fromkeys(a for a in extra_axes if a is not None))
             pre_zvd_arr = d_app.get("_last_pre_zvd_points")
             zvd_on = bool(d_app.get("use_zvd_var") is not None and d_app["use_zvd_var"].get())
             pre_zvd_sig = (zvd_on, id(pre_zvd_arr), len(pre_zvd_arr) if pre_zvd_arr is not None else 0)
@@ -19040,12 +20399,16 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
 
                 single_j = extra_state.get("single_joint_idx")
                 for i, rows in enumerate(extra_lines):
+                    if not rows or len(rows) < 3:
+                        continue
                     if single_j is not None and i != single_j:
                         rows[0].set_data((), ())
                         rows[1].set_data((), ())
                         rows[2].set_data((), ())
                         continue
-                    ax_i = extra_axes[i] if i < len(extra_axes) else (extra_axes[0] if extra_axes else None)
+                    ax_i = extra_axes[i] if (i < len(extra_axes) and extra_axes[i] is not None) else (uniq_extra_axes[0] if uniq_extra_axes else None)
+                    if ax_i is None:
+                        continue
                     v_key_i = (
                         (round(float(ax_i.get_xlim()[0]), 9), round(float(ax_i.get_xlim()[1]), 9))
                         if (view_locked_now and ax_i is not None)
@@ -19071,6 +20434,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                                 pz_series = self._compute_mode_series(pt_pz_base, pre_zvd_arr[:n_pz], m, model_verified=True)
                         except Exception:
                             pz_series = None
+                    pz_leg_dirty_axes = []
                     for i_pz, pz_ln in enumerate(extra_pre_zvd_lines):
                         if pz_ln is None:
                             continue
@@ -19080,6 +20444,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             if (view_locked_now and ax_i is not None)
                             else None
                         )
+                        is_comb_ax = bool(getattr(ax_i, "_header_legend_combined", False)) if ax_i is not None else False
                         if pz_series is not None and (single_j is None or i_pz == single_j):
                             pz_t, pz_v = slice_fn(pt_pz_base, pz_series[:, i_pz], v_key_i) if v_key_i is not None else (pt_pz_base, pz_series[:, i_pz])
                             if pz_v is not None and len(pz_t) > 2000:
@@ -19088,15 +20453,35 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             pz_ln.set_data(pz_t if has_pz_pts else (), pz_v if has_pz_pts else ())
                             pz_vis = bool(has_pz_pts and getattr(pz_ln, "graph_key", None) not in extra_hidden_keys)
                             pz_ln.set_visible(pz_vis)
-                            prx = extra_legend_proxies.get(pz_ln)
-                            if prx is not None:
-                                prx.set_alpha(1.0 if pz_vis else 0.25)
+                            want_lbl = "Trước ZVD (chưa lọc)" if (has_pz_pts and pz_vis and not is_comb_ax) else "_nolegend_"
                         else:
                             pz_ln.set_data((), ())
                             pz_ln.set_visible(False)
-                            prx = extra_legend_proxies.get(pz_ln)
-                            if prx is not None:
-                                prx.set_alpha(0.25)
+                            pz_vis = False
+                            want_lbl = "_nolegend_"
+                        if str(pz_ln.get_label()) != want_lbl:
+                            pz_ln.set_label(want_lbl)
+                            if ax_i is not None and ax_i not in pz_leg_dirty_axes:
+                                pz_leg_dirty_axes.append(ax_i)
+                        prx = extra_legend_proxies.get(pz_ln)
+                        if prx is not None:
+                            prx.set_alpha(1.0 if pz_vis else 0.25)
+                    if pz_leg_dirty_axes:
+                        leg_vis_now = bool(getattr(win, "_unified_legend_var", None).get()) if hasattr(win, "_unified_legend_var") else True
+                        for _ax_d in pz_leg_dirty_axes:
+                            leg_d = self._apply_header_strip_legend(
+                                _ax_d,
+                                visible=leg_vis_now,
+                                combined=bool(getattr(_ax_d, "_header_legend_combined", False)),
+                                compact=bool(getattr(_ax_d, "_header_legend_compact", False)),
+                            )
+                            if leg_d is not None:
+                                orig_d = [ln for ln in _ax_d.get_lines() if not str(ln.get_label()).startswith("_")]
+                                for prx_d, ln_d in zip(leg_d.get_lines(), orig_d):
+                                    prx_d.set_picker(5)
+                                    extra_legend_map[prx_d] = ln_d
+                                    extra_legend_proxies[ln_d] = prx_d
+                                    prx_d.set_alpha(1.0 if ln_d.get_visible() else 0.25)
 
                 if not tb_busy and not view_locked_now:
                     has_hist_t = len(t_arr) > 0
@@ -19136,12 +20521,12 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             if ax.get_xlim() != (0.0, xlim_max_f):
                                 ax.set_xlim(0.0, xlim_max_f)
                 ext_blit_done = False
-                if is_running and not tb_busy:
+                if is_running and not tb_busy and uniq_extra_axes:
                     try:
                         ext_fc = extra_state.get("fast_blit_cache")
                         if ext_fc is None or ext_fc.axes != uniq_extra_axes:
                             ext_dyn = [ln for row in extra_lines for ln in row] + [ln for ln in (extra_pre_zvd_lines or ()) if ln is not None]
-                            ext_fc = _FastMultiAxisBlitCache(uniq_extra_axes, canvas, ext_dyn)
+                            ext_fc = _FastMultiAxisBlitCache(uniq_extra_axes, canvas, ext_dyn, cursor=extra_cursor_ref[0])
                             extra_state["fast_blit_cache"] = ext_fc
                         ext_blit_done = ext_fc.render_frame()
                     except Exception:
@@ -19168,11 +20553,14 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 except Exception:
                     single_joint_idx = None
             win.title(f"Đồ thị độc lập · {m} · {j_choice}")
+            if extra_cursor_ref[0] is not None:
+                extra_cursor_ref[0].invalidate_layout()
             for a in extra_axes:
-                try:
-                    a.cla()
-                except Exception:
-                    pass
+                if a is not None:
+                    try:
+                        a.cla()
+                    except Exception:
+                        pass
             extra_axes.clear()
             extra_lines.clear()
             extra_pre_zvd_lines.clear()
@@ -19193,63 +20581,76 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 extra_state["last_spatial_family"] = "RPY" if rpy_mode else ("XYZ" if spatial else "JOINT")
                 extra_spatial_idx[0] = None
             _sync_extra_axis_bar(m)
-            if spatial:
-                single_joint_idx = extra_spatial_idx[0]
-                sp_title_lbl = (("Roll", "Pitch", "Yaw") if rpy_mode else ("X", "Y", "Z"))[single_joint_idx] if single_joint_idx is not None else ("Gộp 3 trục" if extra_spatial_comb_var.get() else ("3 trục RPY" if rpy_mode else "3 trục XYZ"))
-                win.title(f"Đồ thị độc lập · {m} · {sp_title_lbl}")
-            extra_state["single_joint_idx"] = single_joint_idx
             cnt = 3 if spatial else 6
-            comb = (bool(extra_spatial_comb_var.get()) if spatial else bool(comb_var.get())) and (single_joint_idx is None)
-            if single_joint_idx is not None:
-                axes_l = [fig.add_subplot(111)] * cnt
-            elif comb:
-                axes_l = [fig.add_subplot(111)] * cnt
-            elif spatial:
-                axes_l = [fig.add_subplot(3, 1, i + 1) for i in range(cnt)]
+            if spatial:
+                if extra_spatial_idx[0] is not None:
+                    single_joint_idx = int(extra_spatial_idx[0])
+                    active_indices = [single_joint_idx]
+                    for _k in range(3):
+                        extra_visible_spatial[_k] = (_k == single_joint_idx)
+                elif extra_spatial_comb_var.get():
+                    single_joint_idx = None
+                    active_indices = [0, 1, 2]
+                else:
+                    active_indices = [i for i in range(3) if extra_visible_spatial[i]]
+                    single_joint_idx = active_indices[0] if len(active_indices) == 1 else None
+                sp_title_lbl = (("Roll", "Pitch", "Yaw") if rpy_mode else ("X", "Y", "Z"))[single_joint_idx] if single_joint_idx is not None else ("Gộp 3 trục" if extra_spatial_comb_var.get() else (f"{len(active_indices)} trục RPY" if rpy_mode else f"{len(active_indices)} trục XYZ"))
+                win.title(f"Đồ thị độc lập · {m} · {sp_title_lbl}")
             else:
-                axes_l = [fig.add_subplot(3, 2, i + 1) for i in range(cnt)]
+                if single_joint_idx is not None:
+                    active_indices = [single_joint_idx]
+                    for _k in range(6):
+                        extra_visible_joints[_k] = (_k == single_joint_idx)
+                elif comb_var.get():
+                    active_indices = list(range(6))
+                else:
+                    active_indices = [i for i in range(6) if extra_visible_joints[i]]
+                    if len(active_indices) == 1:
+                        single_joint_idx = active_indices[0]
+            _sync_extra_pills()
+            extra_state["single_joint_idx"] = single_joint_idx
+            comb = (bool(extra_spatial_comb_var.get()) if spatial else bool(comb_var.get())) and (single_joint_idx is None) and (len(active_indices) > 0)
+            ax_map, bottom_set = self._create_reflow_axes(fig, active_indices, spatial=spatial, combined=comb)
+            axes_l = [ax_map.get(i) for i in range(cnt)]
             extra_axes.extend(axes_l)
-            unit = {
-                "Góc": "độ", "Vận tốc góc": "độ/s", "Gia tốc góc": "độ/s²",
-                "XYZ": "mm", "Vận tốc XYZ": "mm/s", "Gia tốc XYZ": "mm/s²",
-                "RPY": "độ", "Vận tốc RPY": "độ/s", "Gia tốc RPY": "độ/s²",
-            }[m]
-            labels = ("Kế hoạch (đường tính toán)", "Thực tế STM32 gửi lên", "Encoder đo trục")
+            unit = _ext_unit_map[m]
+            labels = ("Lý thuyết", "STM32", "Encoder")
+            tech_styles = (
+                dict(color="#2563EB", linestyle="-", linewidth=1.85),
+                dict(color="#059669", linestyle="--", linewidth=1.65),
+                dict(color="#EA580C", linestyle=":", linewidth=1.60),
+            )
+            comb_palette = ("#2563EB", "#059669", "#EA580C", "#7C3AED", "#DB2777", "#0891B2")
+            is_compact_3col = (not spatial) and (not comb) and (len(active_indices) in (3, 5, 6))
             for i, ax in enumerate(axes_l):
-                name = ("Roll", "Pitch", "Yaw")[i] if rpy_mode else ("XYZ"[i] if spatial else f"Khớp {i + 1}")
+                if ax is None:
+                    extra_lines.append(())
+                    continue
+                name = ("Roll", "Pitch", "Yaw")[i] if rpy_mode else ("XYZ"[i] if spatial else (f"K{i + 1}" if is_compact_3col else f"Khớp {i + 1}"))
                 is_active_single = (single_joint_idx is not None and i == single_joint_idx)
-                is_hidden_single = (single_joint_idx is not None and i != single_joint_idx)
-                if not is_hidden_single:
-                    ax.set_title(
-                        f"{name} · {m} ({unit})" if is_active_single else (f"{m} ({unit})" if comb else f"{name} ({unit})"),
-                        fontsize=9.5, pad=4, fontweight="semibold",
-                    )
-                    is_bottom_ext = bool(is_active_single or comb or (spatial and i == cnt - 1) or ((not spatial) and i >= 4))
-                    if is_bottom_ext:
-                        ax.set_xlabel("Thời gian (s)", fontsize=8.5, labelpad=3)
-                    else:
-                        ax.set_xlabel("")
-                    ax.tick_params(axis="both", labelsize=8)
-                    ax.grid(alpha=0.3)
+                ttl_str = f"{name} · {m} ({unit})" if is_active_single else (f"{m} ({unit})" if comb else f"{name} ({unit})")
+                if (not comb) or i == active_indices[0]:
+                    ax._graph_mode = m
+                    ax._graph_ch_idx = None if comb else i
+                    self._style_industrial_2d_axis(ax, ttl_str, is_bottom=(i in bottom_set))
                     self._configure_2d_axis_plain_y(ax)
                 rows = []
                 ig_enc_now = bool(self.__dict__.get("ignore_encoder_hil", False))
                 for j, lbl in enumerate(labels):
-                    opts = dict(color=f"C{i}", linestyle=("-", "--", ":")[j]) if comb else dict(color=("C0", "C1", "C2")[j])
-                    line_lbl = "_nolegend_" if is_hidden_single else (f"{name} {lbl}" if comb else lbl)
+                    opts = dict(color=comb_palette[i % len(comb_palette)], linestyle=("-", "--", ":")[j], linewidth=(1.85, 1.55, 1.45)[j]) if comb else dict(tech_styles[j])
+                    line_lbl = f"{name} {lbl}" if comb else lbl
                     ln, = ax.plot([], [], label=line_lbl, picker=5, **opts)
-                    ln._is_hidden_single = is_hidden_single
+                    ln._is_hidden_single = False
                     ln.graph_key = (m, i, j)
-                    if is_hidden_single or (j == 2 and ig_enc_now) or ((m, i, j) in extra_hidden_keys):
+                    if (j == 2 and ig_enc_now) or ((m, i, j) in extra_hidden_keys):
                         ln.set_visible(False)
                     rows.append(ln)
                 extra_lines.append(rows)
             for i_pz, ax_pz in enumerate(axes_l):
-                if spatial or (single_joint_idx is not None and i_pz != single_joint_idx):
+                if spatial or ax_pz is None or (single_joint_idx is not None and i_pz != single_joint_idx):
                     extra_pre_zvd_lines.append(None)
                     continue
-                pz_lbl = "_nolegend_" if comb else "Trước ZVD (chưa lọc)"
-                pz_ln, = ax_pz.plot([], [], label=pz_lbl, color="#94a3b8", linestyle="--", linewidth=1.1, alpha=0.8, picker=5)
+                pz_ln, = ax_pz.plot([], [], label="_nolegend_", color="#94a3b8", linestyle="--", linewidth=1.1, alpha=0.8, picker=5)
                 pz_ln.graph_key = (m, "pre_zvd", i_pz)
                 pz_ln.set_visible(False)
                 extra_pre_zvd_lines.append(pz_ln)
@@ -19262,22 +20663,24 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     _refresh_extra_data(force=True)
 
             leg_vis = bool(getattr(win, "_unified_legend_var", tk.BooleanVar(master=win, value=True)).get())
-            for ax in dict.fromkeys(axes_l):
+            for ax in dict.fromkeys(a for a in axes_l if a is not None):
                 ax.callbacks.connect("xlim_changed", _on_extra_xlim_changed)
-                leg = ax.legend(fontsize=6.5, framealpha=0.82, ncol=2 if comb else 1)
+                leg = self._apply_header_strip_legend(ax, visible=leg_vis, combined=comb, compact=is_compact_3col)
                 if leg is not None:
-                    leg.set_visible(leg_vis)
                     originals = [ln for ln in ax.get_lines() if not str(ln.get_label()).startswith("_")]
                     for proxy, original in zip(leg.get_lines(), originals):
                         proxy.set_picker(5)
                         extra_legend_map[proxy] = original
                         extra_legend_proxies[original] = proxy
                         proxy.set_alpha(1.0 if original.get_visible() else 0.25)
-            try:
-                fig.tight_layout(pad=0.9, h_pad=1.35, w_pad=1.1, rect=(0.01, 0.025, 0.995, 0.99))
-            except Exception:
-                fig.tight_layout()
+            self._apply_industrial_subplots_layout(fig, combined=comb)
             _refresh_extra_data(force=True)
+            if extra_cursor_ref[0] is not None:
+                try:
+                    if extra_cursor_ref[0].restore_pins(m, axes_l) > 0:
+                        canvas.draw_idle()
+                except Exception:
+                    pass
 
         _last_ext_cv_sz = [0, 0]
         def _on_extra_canvas_configure(ev):
@@ -19285,7 +20688,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 _last_ext_cv_sz[0], _last_ext_cv_sz[1] = ev.width, ev.height
                 extra_state["fast_blit_cache"] = None
                 try:
-                    fig.tight_layout(pad=0.9, h_pad=1.35, w_pad=1.1, rect=(0.01, 0.025, 0.995, 0.99))
+                    self._apply_industrial_subplots_layout(fig)
                     canvas.draw_idle()
                 except Exception:
                     pass
@@ -19293,15 +20696,18 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
 
         win._refresh_extra_cb = _refresh_extra_data
         win._rebuild_extra_cb = _rebuild_extra
+        win._extra_axes_ref = extra_axes
         win._extra_lines_ref = extra_lines
         win._extra_pre_zvd_lines_ref = extra_pre_zvd_lines
         win._extra_legend_map_ref = extra_legend_map
         win._extra_hidden_keys_ref = extra_hidden_keys
+        win._extra_visible_joints = extra_visible_joints
+        win._extra_visible_spatial = extra_visible_spatial
         win.mode_var = mode_var
         win.joint_var = joint_var
         win.comb_var = comb_var
         selector.bind("<<ComboboxSelected>>", _rebuild_extra)
-        joint_selector.bind("<<ComboboxSelected>>", _rebuild_extra)
+        joint_selector.bind("<<ComboboxSelected>>", lambda _e: _select_extra_joint(joint_var.get()))
         if not hasattr(self, "extra_graph_windows") or self.extra_graph_windows is None:
             self.extra_graph_windows = []
         self.extra_graph_windows.append(win)
@@ -19310,17 +20716,22 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             try:
                 if win in (self.__dict__.get("extra_graph_windows") or ()):
                     self.extra_graph_windows.remove(win)
+                if extra_cursor_ref[0] is not None:
+                    extra_cursor_ref[0].close()
+                    extra_cursor_ref[0] = None
                 canvas.mpl_disconnect(scroll_cid)
                 canvas.mpl_disconnect(release_cid)
+                canvas.mpl_disconnect(pan_motion_cid)
                 canvas.mpl_disconnect(pick_cid)
                 canvas.mpl_disconnect(press_cid)
                 toolbar.destroy()
                 canvas.get_tk_widget().destroy()
                 for _ax_e in extra_axes:
-                    try:
-                        _ax_e.cla()
-                    except Exception:
-                        pass
+                    if _ax_e is not None:
+                        try:
+                            _ax_e.cla()
+                        except Exception:
+                            pass
                 extra_axes.clear()
                 extra_lines.clear()
                 extra_legend_map.clear()
@@ -19335,6 +20746,21 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             except Exception:
                 pass
 
+        def _on_destroy_extra(event=None):
+            if event is not None and getattr(event, "widget", None) is not win:
+                return
+            eg_list = self.__dict__.get("extra_graph_windows")
+            if isinstance(eg_list, list):
+                try:
+                    eg_list[:] = [w for w in eg_list if w is not win and (hasattr(w, "winfo_exists") and w.winfo_exists())]
+                except Exception:
+                    try:
+                        if win in eg_list:
+                            eg_list.remove(win)
+                    except Exception:
+                        pass
+
+        win.bind("<Destroy>", _on_destroy_extra, add="+")
         win.bind("<Escape>", lambda _e: self._stop_motion_command(), add="+")
         win._on_close_cb = _on_close_extra
         win.protocol("WM_DELETE_WINDOW", _on_close_extra)
@@ -19349,7 +20775,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             return
         win = tk.Toplevel(self.root)
         win.title('Quỹ đạo tính toán / STM32 / encoder')
-        win.geometry('1240x820+20+12')
+        win.geometry(self._clamped_toplevel_geometry(1240, 820, 20, 12))
         controls = ttk.Frame(win, padding=(14, 8, 14, 4))
         controls.pack(fill='x')
         controls_r1 = ttk.Frame(controls)
@@ -19392,6 +20818,15 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         self.graph_spatial_ctrl_frame = spatial_ctrl_bar
         self._graph_spatial_axis_idx = None
         self._graph_last_axis_family = None
+        self._graph_visible_joints = [True] * 6
+        self._graph_visible_spatial = [True, True, True]
+
+        def _sync_main_pills():
+            for idx_j, b_j in enumerate(self.__dict__.get('graph_joint_buttons') or ()):
+                self._style_pill_button(b_j, bool(self._graph_visible_joints[idx_j]))
+            for idx_s, b_s in enumerate(self.__dict__.get('graph_spatial_buttons') or ()):
+                self._style_pill_button(b_s, bool(self._graph_visible_spatial[idx_s]))
+        self._sync_main_graph_pills = _sync_main_pills
 
         joint_selector = ttk.Combobox(
             joint_ctrl_bar,
@@ -19417,47 +20852,85 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         def _on_main_comb_toggle():
             if self.graph_combined.get():
                 self.graph_selected_joint.set('Gộp 6 khớp')
+                self._graph_visible_joints = [True] * 6
             elif self.graph_selected_joint.get() == 'Gộp 6 khớp':
                 self.graph_selected_joint.set('Tất cả 6 khớp')
+            _sync_main_pills()
             self._rebuild_graph()
 
         def _select_main_joint(choice):
             self.graph_selected_joint.set(choice)
             self.graph_combined.set(choice == 'Gộp 6 khớp')
+            if choice in ('Tất cả 6 khớp', 'Gộp 6 khớp'):
+                self._graph_visible_joints = [True] * 6
+            elif str(choice).startswith('Khớp '):
+                try:
+                    _ji = max(0, min(5, int(str(choice).split()[-1]) - 1))
+                    self._graph_visible_joints = [k == _ji for k in range(6)]
+                except Exception:
+                    pass
+            _sync_main_pills()
+            self._rebuild_graph()
+
+        def _toggle_main_joint_pill(j_idx):
+            self._graph_visible_joints[j_idx] = not self._graph_visible_joints[j_idx]
+            self.graph_combined.set(False)
+            act_j = [i for i, v in enumerate(self._graph_visible_joints) if v]
+            if len(act_j) == 1:
+                self.graph_selected_joint.set(f'Khớp {act_j[0] + 1}')
+            else:
+                self.graph_selected_joint.set('Tất cả 6 khớp')
+            _sync_main_pills()
+            self._rebuild_graph()
+
+        def _set_all_main_joints(flag):
+            self._graph_visible_joints = [bool(flag)] * 6
+            self.graph_combined.set(False)
+            self.graph_selected_joint.set('Tất cả 6 khớp')
+            _sync_main_pills()
             self._rebuild_graph()
 
         ttk.Checkbutton(joint_ctrl_bar, text='Gộp 6 khớp', variable=self.graph_combined, command=_on_main_comb_toggle).pack(side='left', padx=2)
         self.graph_joint_buttons = []
         for _j_idx in range(6):
-            _btn_j = ttk.Button(
+            _btn_j = tk.Button(
                 joint_ctrl_bar,
                 text=f'K{_j_idx + 1}',
                 width=3,
-                command=lambda j=_j_idx: _select_main_joint(f'Khớp {j + 1}'),
+                font=('Segoe UI', 8, 'bold'),
+                cursor='hand2',
+                command=lambda j=_j_idx: _toggle_main_joint_pill(j),
             )
-            _btn_j.pack(side='left', padx=1)
+            _btn_j.pack(side='left', padx=1, pady=1)
             self.graph_joint_buttons.append(_btn_j)
-        ttk.Button(
-            joint_ctrl_bar,
-            text='6 khớp',
-            width=6,
-            command=lambda: _select_main_joint('Tất cả 6 khớp'),
-        ).pack(side='left', padx=1)
+        ttk.Button(joint_ctrl_bar, text='Hiện hết', width=7, command=lambda: _set_all_main_joints(True)).pack(side='left', padx=(3, 1))
+        ttk.Button(joint_ctrl_bar, text='Ẩn hết', width=6, command=lambda: _set_all_main_joints(False)).pack(side='left', padx=1)
 
         if d.get('graph_spatial_combined') is None:
             self.graph_spatial_combined = tk.BooleanVar(master=self.root, value=False)
         else:
             self.graph_spatial_combined.set(False)
 
-        def _select_main_spatial_axis(ax_idx):
-            self._graph_spatial_axis_idx = ax_idx
-            if ax_idx is not None:
-                self.graph_spatial_combined.set(False)
+        def _toggle_main_spatial_pill(sp_idx):
+            self._graph_visible_spatial[sp_idx] = not self._graph_visible_spatial[sp_idx]
+            self.graph_spatial_combined.set(False)
+            act_s = [i for i, v in enumerate(self._graph_visible_spatial) if v]
+            self._graph_spatial_axis_idx = act_s[0] if len(act_s) == 1 else None
+            _sync_main_pills()
+            self._rebuild_graph()
+
+        def _set_all_main_spatial(flag):
+            self._graph_visible_spatial = [bool(flag)] * 3
+            self.graph_spatial_combined.set(False)
+            self._graph_spatial_axis_idx = None
+            _sync_main_pills()
             self._rebuild_graph()
 
         def _on_main_spatial_comb_toggle():
             if self.graph_spatial_combined.get():
                 self._graph_spatial_axis_idx = None
+                self._graph_visible_spatial = [True, True, True]
+            _sync_main_pills()
             self._rebuild_graph()
 
         ttk.Checkbutton(
@@ -19468,21 +20941,19 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         ).pack(side='left', padx=2)
         self.graph_spatial_buttons = []
         for _sp_idx in range(3):
-            _btn_sp = ttk.Button(
+            _btn_sp = tk.Button(
                 spatial_ctrl_bar,
                 text=('X', 'Y', 'Z')[_sp_idx],
                 width=4,
-                command=lambda si=_sp_idx: _select_main_spatial_axis(si),
+                font=('Segoe UI', 8, 'bold'),
+                cursor='hand2',
+                command=lambda si=_sp_idx: _toggle_main_spatial_pill(si),
             )
-            _btn_sp.pack(side='left', padx=1)
+            _btn_sp.pack(side='left', padx=1, pady=1)
             self.graph_spatial_buttons.append(_btn_sp)
-        self.btn_graph_spatial_all = ttk.Button(
-            spatial_ctrl_bar,
-            text='3 trục XYZ',
-            width=10,
-            command=lambda: _select_main_spatial_axis(None),
-        )
-        self.btn_graph_spatial_all.pack(side='left', padx=2)
+        ttk.Button(spatial_ctrl_bar, text='Hiện hết', width=7, command=lambda: _set_all_main_spatial(True)).pack(side='left', padx=(3, 1))
+        ttk.Button(spatial_ctrl_bar, text='Ẩn hết', width=6, command=lambda: _set_all_main_spatial(False)).pack(side='left', padx=1)
+        _sync_main_pills()
         if d.get('graph_follow') is None:
             self.graph_follow = tk.BooleanVar(master=self.root, value=True)
         else:
@@ -19494,6 +20965,19 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             _graph_trace_handles.append((self.graph_follow, _tid))
         except Exception:
             pass
+        self.graph_cursor_enabled = tk.BooleanVar(master=win, value=True)
+        self.graph_cursor_status = tk.StringVar(master=win, value=_MatlabDataCursor._DEFAULT_STATUS)
+        ttk.Checkbutton(
+            controls_r2,
+            text='Bắt điểm',
+            variable=self.graph_cursor_enabled,
+            command=lambda: self._graph_cursor.set_enabled(self.graph_cursor_enabled.get()) if self.__dict__.get('_graph_cursor') is not None else None,
+        ).pack(side='left', padx=2)
+        ttk.Button(
+            controls_r2,
+            text='Xóa ghim',
+            command=lambda: self._graph_cursor.clear_pins() if self.__dict__.get('_graph_cursor') is not None else None,
+        ).pack(side='left', padx=2)
         self.chk_graph_follow = ttk.Checkbutton(
             controls_r2,
             text='Tự xem toàn bộ',
@@ -19532,7 +21016,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         ToolTip(lbl_graph_status, lambda: str(self.__dict__.get('_graph_status_full_detail') or self.graph_status.get() or ''))
         selector.bind('<<ComboboxSelected>>', lambda event: self._rebuild_graph())
         joint_selector.bind('<<ComboboxSelected>>', lambda event: _select_main_joint(self.graph_selected_joint.get()))
-        fig = Figure(figsize=(11.2, 6.2), dpi=100)
+        fig = Figure(figsize=(11.2, 6.2), dpi=100, facecolor='#F8FAFC')
         canvas = FigureCanvasTkAgg(fig, master=win)
         def _on_main_graph_view_changed():
             self._last_rendered_state = None
@@ -19541,14 +21025,43 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
 
         self._attach_unified_plot_controls(
             win, fig, canvas,
-            lambda: self.__dict__.get('_graph_unique_axes') or self.__dict__.get('graph_axes') or (),
+            lambda: tuple(dict.fromkeys(a for a in (self.__dict__.get('_graph_unique_axes') or self.__dict__.get('graph_axes') or ()) if a is not None)),
             is_3d=False,
             on_view_changed=_on_main_graph_view_changed,
         )
+        main_cursor_bar = tk.Label(
+            win,
+            textvariable=self.graph_cursor_status,
+            width=1,
+            anchor='w',
+            bg='#0F172A',
+            fg='#F8FAFC',
+            font=('Segoe UI', 9),
+            padx=10,
+            pady=3,
+        )
+        main_cursor_bar.pack(side='bottom', fill='x')
         self.graph_toolbar = NavigationToolbar2Tk(canvas, win, pack_toolbar=False)
         self.graph_toolbar.update()
         self.graph_toolbar.pack(side='bottom', fill='x')
         canvas.get_tk_widget().pack(fill='both', expand=True)
+        _main_unit_map = {
+            'Góc': 'độ', 'Vận tốc góc': 'độ/s', 'Gia tốc góc': 'độ/s²',
+            'XYZ': 'mm', 'Vận tốc XYZ': 'mm/s', 'Gia tốc XYZ': 'mm/s²',
+            'RPY': 'độ', 'Vận tốc RPY': 'độ/s', 'Gia tốc RPY': 'độ/s²',
+        }
+        self._graph_cursor = self._attach_matlab_data_cursor(
+            win,
+            fig,
+            canvas,
+            lambda: tuple(dict.fromkeys(a for a in (self.__dict__.get('_graph_unique_axes') or self.__dict__.get('graph_axes') or ()) if a is not None)),
+            status_var=self.graph_cursor_status,
+            get_unit_fn=lambda: _main_unit_map.get(
+                self.__dict__.get('_graph_mode_val') or (self.graph_mode.get() if self.__dict__.get('graph_mode') is not None else 'Góc'),
+                '',
+            ),
+            enabled_var=self.graph_cursor_enabled,
+        )
         _last_main_cv_sz = [0, 0]
         def _on_main_graph_cv_configure(ev):
             if abs(ev.width - _last_main_cv_sz[0]) >= 12 or abs(ev.height - _last_main_cv_sz[1]) >= 12:
@@ -19556,7 +21069,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                 self._fast_blit_cache_2d = None
                 self._fast_multi_blit_cache_2d = None
                 try:
-                    fig.tight_layout(pad=0.9, h_pad=1.35, w_pad=1.1, rect=(0.01, 0.025, 0.995, 0.99))
+                    self._apply_industrial_subplots_layout(fig)
                     canvas.draw_idle()
                 except Exception:
                     pass
@@ -19566,6 +21079,46 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         self.graph_canvas = canvas
         self.graph_pick = canvas.mpl_connect('pick_event', self._toggle_graph_line)
         self.graph_btn_press = canvas.mpl_connect('button_press_event', self._graph_navigate)
+        self._graph_pan_state = None
+        def _on_graph_pan_motion(event):
+            ps = self.__dict__.get('_graph_pan_state')
+            if ps is None or getattr(event, 'x', None) is None or getattr(event, 'y', None) is None:
+                return
+            dx_px = float(event.x) - ps['x0']
+            dy_px = float(event.y) - ps['y0']
+            if not ps['dragging']:
+                if (dx_px * dx_px + dy_px * dy_px) < 16.0:
+                    return
+                ps['dragging'] = True
+                gf_p = self.__dict__.get('graph_follow')
+                if gf_p is not None:
+                    gf_p.set(False)
+            ax_p = ps['ax']
+            bb = ax_p.bbox
+            if bb.width <= 1.0 or bb.height <= 1.0:
+                return
+            xl0, xl1 = ps['xlim']
+            yl0, yl1 = ps['ylim']
+            dx_d = -dx_px / float(bb.width) * (xl1 - xl0)
+            dy_d = -dy_px / float(bb.height) * (yl1 - yl0)
+            new_xl = (xl0 + dx_d, xl1 + dx_d)
+            new_yl = (yl0 + dy_d, yl1 + dy_d)
+            self._in_graph_scroll_sync = True
+            try:
+                for a in (self.__dict__.get('_graph_unique_axes') or dict.fromkeys(x for x in self.__dict__.get('graph_axes', ()) if x is not None)):
+                    if a is not None:
+                        a.set_xlim(new_xl)
+                ax_p.set_ylim(new_yl)
+            finally:
+                self._in_graph_scroll_sync = False
+            canvas.draw_idle()
+        def _on_graph_pan_release(_event):
+            ps = self.__dict__.get('_graph_pan_state')
+            self._graph_pan_state = None
+            if ps is not None and ps.get('dragging', False):
+                self._request_graph_refresh()
+        self.graph_pan_motion_cid = canvas.mpl_connect('motion_notify_event', _on_graph_pan_motion)
+        self.graph_pan_release_cid = canvas.mpl_connect('button_release_event', _on_graph_pan_release)
         def _on_graph_scroll(event):
             ax = getattr(event, 'inaxes', None)
             if ax is None or ax not in d.get('graph_axes', ()) or d.get('_in_graph_scroll_sync', False):
@@ -19581,8 +21134,9 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             self._in_graph_scroll_sync = True
             try:
                 self.graph_follow.set(False)
-                for a in (d.get('_graph_unique_axes') or dict.fromkeys(d.get('graph_axes', ()))):
-                    a.set_xlim(new_xlim)
+                for a in (d.get('_graph_unique_axes') or dict.fromkeys(x for x in d.get('graph_axes', ()) if x is not None)):
+                    if a is not None:
+                        a.set_xlim(new_xlim)
                 ax.set_ylim(new_ylim)
             finally:
                 self._in_graph_scroll_sync = False
@@ -19606,6 +21160,13 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     except Exception:
                         pass
                     self._fast_blit_cache_2d = None
+                gc_cur = d.get('_graph_cursor')
+                if gc_cur is not None:
+                    try:
+                        gc_cur.close()
+                    except Exception:
+                        pass
+                    self._graph_cursor = None
                 gc_obj = d.get('graph_canvas')
                 if d.get('graph_scroll_cid') is not None and gc_obj is not None:
                     try:
@@ -19625,6 +21186,19 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     except Exception:
                         pass
                     self.graph_btn_press = None
+                if d.get('graph_pan_motion_cid') is not None and gc_obj is not None:
+                    try:
+                        gc_obj.mpl_disconnect(self.graph_pan_motion_cid)
+                    except Exception:
+                        pass
+                    self.graph_pan_motion_cid = None
+                if d.get('graph_pan_release_cid') is not None and gc_obj is not None:
+                    try:
+                        gc_obj.mpl_disconnect(self.graph_pan_release_cid)
+                    except Exception:
+                        pass
+                    self.graph_pan_release_cid = None
+                self._graph_pan_state = None
                 gt_obj = d.get('graph_toolbar')
                 if gt_obj is not None:
                     try:
@@ -19638,10 +21212,11 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     except Exception:
                         pass
                 for a in d.get('graph_axes', ()):
-                    try:
-                        a.cla()
-                    except Exception:
-                        pass
+                    if a is not None:
+                        try:
+                            a.cla()
+                        except Exception:
+                            pass
                 fig.clf()
                 _plt_mod = sys.modules.get('matplotlib.pyplot')
                 if _plt_mod is not None:
@@ -19782,42 +21357,75 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             if gf is not None:
                 gf.set(False)
             return
-        if getattr(event, 'dblclick', False) and not getattr(event, 'robot_graph_handled', False):
-            ax = getattr(event, 'inaxes', None)
-            g_axes = d.get('graph_axes') or ()
-            if ax is not None and ax in g_axes:
-                mode = d.get('_graph_mode_val') if d.get('graph_mode') is d.get('_graph_mode_traced') else (self.graph_mode.get() if d.get('graph_mode') is not None else 'Góc')
-                if mode in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ', 'RPY', 'Vận tốc RPY', 'Gia tốc RPY'):
-                    if d.get('_graph_single_joint_idx') is not None:
-                        self._graph_spatial_axis_idx = None
+        if getattr(event, 'robot_graph_handled', False):
+            return
+        ax = getattr(event, 'inaxes', None)
+        g_axes = d.get('graph_axes') or ()
+        if ax is None or ax not in g_axes:
+            return
+        if getattr(event, 'dblclick', False):
+            self._graph_pan_state = None
+            gf_var = d.get('graph_follow')
+            follow_now = bool(
+                d.get('_graph_follow_val')
+                if gf_var is d.get('_graph_follow_traced') and gf_var is not None
+                else (gf_var.get() if gf_var is not None else True)
+            )
+            if not follow_now:
+                self._graph_all()
+                return
+            mode = d.get('_graph_mode_val') if d.get('graph_mode') is d.get('_graph_mode_traced') else (self.graph_mode.get() if d.get('graph_mode') is not None else 'Góc')
+            if mode in ('XYZ', 'Vận tốc XYZ', 'Gia tốc XYZ', 'RPY', 'Vận tốc RPY', 'Gia tốc RPY'):
+                if d.get('_graph_single_joint_idx') is not None:
+                    self._graph_spatial_axis_idx = None
+                    self._graph_visible_spatial = [True, True, True]
+                    self._rebuild_graph()
+                elif len(dict.fromkeys(a for a in g_axes if a is not None)) >= 2:
+                    try:
+                        s_idx = list(g_axes).index(ax)
+                        self._graph_spatial_axis_idx = s_idx
+                        self._graph_visible_spatial = [k == s_idx for k in range(3)]
+                        if d.get('graph_spatial_combined') is not None:
+                            d['graph_spatial_combined'].set(False)
                         self._rebuild_graph()
-                    elif len(dict.fromkeys(g_axes)) == 3:
-                        try:
-                            self._graph_spatial_axis_idx = list(g_axes).index(ax)
-                            if d.get('graph_spatial_combined') is not None:
-                                d['graph_spatial_combined'].set(False)
-                            self._rebuild_graph()
-                        except ValueError:
-                            pass
-                else:
-                    gsj = d.get('graph_selected_joint')
-                    gcomb = d.get('graph_combined')
-                    if d.get('_graph_single_joint_idx') is not None:
+                    except ValueError:
+                        pass
+            else:
+                gsj = d.get('graph_selected_joint')
+                gcomb = d.get('graph_combined')
+                if d.get('_graph_single_joint_idx') is not None:
+                    self._graph_visible_joints = [True] * 6
+                    if gsj is not None:
+                        gsj.set('Tất cả 6 khớp')
+                    if gcomb is not None:
+                        gcomb.set(False)
+                    self._rebuild_graph()
+                elif len(dict.fromkeys(a for a in g_axes if a is not None)) >= 2:
+                    try:
+                        j_idx = list(g_axes).index(ax)
+                        self._graph_visible_joints = [k == j_idx for k in range(6)]
                         if gsj is not None:
-                            gsj.set('Tất cả 6 khớp')
+                            gsj.set(f'Khớp {j_idx + 1}')
                         if gcomb is not None:
                             gcomb.set(False)
                         self._rebuild_graph()
-                    elif len(dict.fromkeys(g_axes)) == 6:
-                        try:
-                            j_idx = list(g_axes).index(ax)
-                            if gsj is not None:
-                                gsj.set(f'Khớp {j_idx + 1}')
-                            if gcomb is not None:
-                                gcomb.set(False)
-                            self._rebuild_graph()
-                        except ValueError:
-                            pass
+                    except ValueError:
+                        pass
+            return
+        btn = getattr(event, 'button', None)
+        is_shift = ('shift' in str(getattr(event, 'key', '') or '').lower()) or bool(
+            getattr(getattr(event, 'guiEvent', None), 'state', 0) & 0x0001
+        )
+        if btn == 1 and not is_shift:
+            if getattr(event, 'x', None) is not None and getattr(event, 'y', None) is not None:
+                self._graph_pan_state = {
+                    'ax': ax,
+                    'x0': float(event.x),
+                    'y0': float(event.y),
+                    'xlim': ax.get_xlim(),
+                    'ylim': ax.get_ylim(),
+                    'dragging': False,
+                }
 
     def _graph_all(self):
         self._graph_auto_lims = None
@@ -20407,12 +22015,9 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             if spatial:
                 if j_bar.winfo_manager():
                     j_bar.pack_forget()
-                sp_names = ('Roll', 'Pitch', 'Yaw') if rpy_mode else ('X', 'Y', 'Z')
+                sp_names = ('R', 'P', 'Y') if rpy_mode else ('X', 'Y', 'Z')
                 for idx_s, b_s in enumerate(d.get('graph_spatial_buttons') or ()):
-                    b_s.configure(text=sp_names[idx_s], width=6 if rpy_mode else 4)
-                btn_sp_all = d.get('btn_graph_spatial_all')
-                if btn_sp_all is not None:
-                    btn_sp_all.configure(text='3 trục RPY' if rpy_mode else '3 trục XYZ')
+                    b_s.configure(text=sp_names[idx_s], width=4)
                 if not sp_bar.winfo_manager():
                     sp_bar.pack(side='left', padx=2)
                 if btn_single_j is not None and btn_single_j.winfo_manager():
@@ -20445,11 +22050,18 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         self._graph_telemetry_cache_key = None
         self._graph_auto_lims = None
         self._last_rendered_state = None
-        for a in d.get('graph_axes', ()):
+        gc_cur = d.get('_graph_cursor')
+        if gc_cur is not None:
             try:
-                a.cla()
+                gc_cur.invalidate_layout()
             except Exception:
                 pass
+        for a in d.get('graph_axes', ()):
+            if a is not None:
+                try:
+                    a.cla()
+                except Exception:
+                    pass
         self.graph_axes = []
         fig = d['graph_canvas'].figure
         fig.clear()
@@ -20462,11 +22074,27 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             self._graph_spatial_axis_idx = None
         self._sync_graph_axis_toolbar(mode)
         count = 3 if spatial else 6
+        if not isinstance(d.get('_graph_visible_joints'), list) or len(d['_graph_visible_joints']) != 6:
+            self._graph_visible_joints = [True] * 6
+        if not isinstance(d.get('_graph_visible_spatial'), list) or len(d['_graph_visible_spatial']) != 3:
+            self._graph_visible_spatial = [True, True, True]
         if spatial:
             sp_idx = d.get('_graph_spatial_axis_idx')
-            single_joint_idx = int(sp_idx) if (sp_idx in (0, 1, 2)) else None
             sp_comb_var = d.get('graph_spatial_combined')
-            combined = bool(sp_comb_var.get() if sp_comb_var is not None else False) and (single_joint_idx is None)
+            sp_comb = bool(sp_comb_var.get() if sp_comb_var is not None else False)
+            if sp_idx in (0, 1, 2):
+                single_joint_idx = int(sp_idx)
+                active_indices = [single_joint_idx]
+                self._graph_visible_spatial = [k == single_joint_idx for k in range(3)]
+                combined = False
+            elif sp_comb:
+                single_joint_idx = None
+                active_indices = [0, 1, 2]
+                combined = True
+            else:
+                active_indices = [i for i in range(3) if self._graph_visible_spatial[i]]
+                single_joint_idx = active_indices[0] if len(active_indices) == 1 else None
+                combined = False
         else:
             j_choice = str(
                 d.get('_graph_selected_joint_val')
@@ -20484,15 +22112,24 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     single_joint_idx = max(0, min(5, int(j_choice.split()[-1]) - 1))
                 except Exception:
                     single_joint_idx = None
+            if single_joint_idx is not None:
+                active_indices = [single_joint_idx]
+                self._graph_visible_joints = [k == single_joint_idx for k in range(6)]
+                combined = False
+            elif combined:
+                active_indices = list(range(6))
+                self._graph_visible_joints = [True] * 6
+            else:
+                active_indices = [i for i in range(6) if self._graph_visible_joints[i]]
+                if len(active_indices) == 1:
+                    single_joint_idx = active_indices[0]
+        sync_pills_fn = d.get('_sync_main_graph_pills')
+        if callable(sync_pills_fn):
+            sync_pills_fn()
         self._graph_single_joint_idx = single_joint_idx
-        if single_joint_idx is not None:
-            axes_list = [fig.add_subplot(111)] * count
-        elif combined:
-            axes_list = [fig.add_subplot(111)] * count
-        elif spatial:
-            axes_list = [fig.add_subplot(3, 1, i + 1) for i in range(count)]
-        else:
-            axes_list = [fig.add_subplot(3, 2, i + 1) for i in range(count)]
+        eff_combined = bool(combined and single_joint_idx is None and len(active_indices) > 0)
+        ax_map, bottom_set = self._create_reflow_axes(fig, active_indices, spatial=spatial, combined=eff_combined)
+        axes_list = [ax_map.get(i) for i in range(count)]
         self.graph_axes = axes_list
         lines_list = []
         lines_append = lines_list.append
@@ -20500,51 +22137,53 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         legend_map = {}
         self.graph_legend_map = legend_map
         hidden_set = d.get('graph_hidden') or self.graph_hidden
-        labels = ('Kế hoạch (đường tính toán)', 'Thực tế STM32 gửi lên (độ đầu ra hộp số)', 'Encoder đo trục (tham khảo)')
+        labels = ('Lý thuyết', 'STM32', 'Encoder')
+        tech_styles = (
+            dict(color='#2563EB', linestyle='-', linewidth=1.85),
+            dict(color='#059669', linestyle='--', linewidth=1.65),
+            dict(color='#EA580C', linestyle=':', linewidth=1.60),
+        )
+        comb_palette = ('#2563EB', '#059669', '#EA580C', '#7C3AED', '#DB2777', '#0891B2')
         unit = {
             'Góc': 'độ', 'Vận tốc góc': 'độ/s', 'Gia tốc góc': 'độ/s²',
             'XYZ': 'mm', 'Vận tốc XYZ': 'mm/s', 'Gia tốc XYZ': 'mm/s²',
             'RPY': 'độ', 'Vận tốc RPY': 'độ/s', 'Gia tốc RPY': 'độ/s²',
         }[mode]
+        is_compact_3col = (not spatial) and (not eff_combined) and (len(active_indices) in (3, 5, 6))
         for i, ax in enumerate(axes_list):
-            name = ('Roll', 'Pitch', 'Yaw')[i] if rpy_mode else ('XYZ'[i] if spatial else f'Khớp {i + 1}')
+            if ax is None:
+                lines_append(())
+                continue
+            name = ('Roll', 'Pitch', 'Yaw')[i] if rpy_mode else ('XYZ'[i] if spatial else (f'K{i + 1}' if is_compact_3col else f'Khớp {i + 1}'))
             is_active_single = (single_joint_idx is not None and i == single_joint_idx)
-            is_hidden_single = (single_joint_idx is not None and i != single_joint_idx)
-            if not is_hidden_single:
-                ax.set_title(
-                    f'{name} · {mode} ({unit})' if is_active_single else (f'{mode} ({unit})' if combined else f'{name} ({unit})'),
-                    fontsize=9.5, pad=4, fontweight='semibold',
-                )
-                is_bottom_main = bool(is_active_single or (combined and single_joint_idx is None) or (spatial and i == count - 1) or ((not spatial) and i >= 4))
-                if is_bottom_main:
-                    ax.set_xlabel('Thời gian (s)', fontsize=8.5, labelpad=3)
-                else:
-                    ax.set_xlabel('')
-                ax.tick_params(axis='both', labelsize=8)
-                ax.grid(alpha=0.3)
+            ttl_str = f'{name} · {mode} ({unit})' if is_active_single else (f'{mode} ({unit})' if eff_combined else f'{name} ({unit})')
+            if (not eff_combined) or i == active_indices[0]:
+                ax._graph_mode = mode
+                ax._graph_ch_idx = None if eff_combined else i
+                self._style_industrial_2d_axis(ax, ttl_str, is_bottom=(i in bottom_set))
                 self._configure_2d_axis_plain_y(ax)
             rows = []
             rows_append = rows.append
             for j, label in enumerate(labels):
-                options = dict(color=f'C{i}', linestyle=('-', '--', ':')[j]) if (combined and single_joint_idx is None) else dict(color=('C0', 'C1', 'C2')[j])
-                line_lbl = '_nolegend_' if is_hidden_single else (f'{name} {label}' if (combined and single_joint_idx is None) else label)
+                options = dict(color=comb_palette[i % len(comb_palette)], linestyle=('-', '--', ':')[j], linewidth=(1.85, 1.55, 1.45)[j]) if eff_combined else dict(tech_styles[j])
+                line_lbl = f'{name} {label}' if eff_combined else label
                 line, = ax.plot([], [], label=line_lbl, picker=5, **options)
                 g_key = (mode, i, j)
                 line.graph_key = g_key
-                line.set_visible(False if is_hidden_single else (g_key not in hidden_set))
+                line.set_visible(g_key not in hidden_set)
                 rows_append(line)
             lines_append(rows)
         pre_zvd_lines = []
         for i_pz, ax_pz in enumerate(axes_list):
-            if spatial or (single_joint_idx is not None and i_pz != single_joint_idx):
+            if spatial or ax_pz is None or (single_joint_idx is not None and i_pz != single_joint_idx):
                 pre_zvd_lines.append(None)
                 continue
-            pz_ln, = ax_pz.plot([], [], label='_nolegend_' if (combined and single_joint_idx is None) else 'Trước ZVD (chưa lọc)', color='#94a3b8', linestyle='--', linewidth=1.1, alpha=0.8, picker=5)
+            pz_ln, = ax_pz.plot([], [], label='_nolegend_', color='#94a3b8', linestyle='--', linewidth=1.1, alpha=0.8, picker=5)
             pz_ln.graph_key = (mode, 'pre_zvd', i_pz)
             pz_ln.set_visible(False)
             pre_zvd_lines.append(pz_ln)
         self.graph_pre_zvd_lines = pre_zvd_lines
-        unique_axes = tuple(dict.fromkeys(axes_list))
+        unique_axes = tuple(dict.fromkeys(a for a in axes_list if a is not None))
         self._graph_unique_axes = unique_axes
         legend_proxies = {}
         self._graph_legend_proxies = legend_proxies
@@ -20552,28 +22191,37 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         leg_vis = bool(getattr(gwin_cur, '_unified_legend_var', None).get()) if (gwin_cur is not None and hasattr(gwin_cur, '_unified_legend_var')) else True
         for ax in unique_axes:
             ax.callbacks.connect('xlim_changed', lambda changed: self._request_graph_refresh() if (not d.get('_in_graph_scroll_sync', False) and not (d.get('_graph_follow_val') if d.get('graph_follow') is d.get('_graph_follow_traced') else self.graph_follow.get())) else None)
-            legend = ax.legend(fontsize=6.5, framealpha=0.82, ncol=2 if (combined and single_joint_idx is None) else 1)
+            legend = self._apply_header_strip_legend(ax, visible=leg_vis, combined=eff_combined, compact=is_compact_3col)
             if legend is not None:
-                legend.set_visible(leg_vis)
-            originals = [ln for ln in ax.get_lines() if not str(ln.get_label()).startswith('_')]
-            for proxy, original in zip(legend.get_lines(), originals):
-                proxy.set_picker(5)
-                legend_map[proxy] = original
-                legend_proxies[original] = proxy
-                proxy.set_alpha(1.0 if original.get_visible() else 0.25)
-        try:
-            fig.tight_layout(pad=0.9, h_pad=1.35, w_pad=1.1, rect=(0.01, 0.025, 0.995, 0.99))
-        except Exception:
-            fig.tight_layout()
+                originals = [ln for ln in ax.get_lines() if not str(ln.get_label()).startswith('_')]
+                for proxy, original in zip(legend.get_lines(), originals):
+                    proxy.set_picker(5)
+                    legend_map[proxy] = original
+                    legend_proxies[original] = proxy
+                    proxy.set_alpha(1.0 if original.get_visible() else 0.25)
+        self._apply_industrial_subplots_layout(fig, combined=eff_combined)
         self._refresh_graph()
+        gc_cur_rest = d.get('_graph_cursor')
+        if gc_cur_rest is not None:
+            try:
+                if gc_cur_rest.restore_pins(mode, axes_list) > 0:
+                    g_cv_r = d.get('graph_canvas')
+                    if g_cv_r is not None:
+                        g_cv_r.draw_idle()
+            except Exception:
+                pass
 
     def _toggle_graph_line(self, event):
         d = self.__dict__
         legend_map = d.get('graph_legend_map') or {}
         mev = getattr(event, 'mouseevent', None)
-        if not getattr(mev, 'dblclick', False) or getattr(mev, 'robot_graph_handled', False):
-            return
-        mev.robot_graph_handled = True
+        if mev is not None:
+            if getattr(mev, 'robot_graph_handled', False):
+                return
+            btn = getattr(mev, 'button', 1)
+            if btn not in (None, 1):
+                return
+            mev.robot_graph_handled = True
         ev_artist = event.artist
         artist = legend_map.get(ev_artist, ev_artist)
         new_vis = not artist.get_visible()
@@ -20586,10 +22234,12 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             else:
                 gh.add(key)
         if ev_artist in legend_map:
-            ev_artist.set_alpha(1 if new_vis else 0.25)
+            ev_artist.set_alpha(1.0 if new_vis else 0.25)
         cur_m_tog = d.get('_graph_mode_val') if d.get('graph_mode') is d.get('_graph_mode_traced') else (self.graph_mode.get() if d.get('graph_mode') is not None else 'Góc')
         follow_tog = bool(d.get('_graph_follow_val') if d.get('graph_follow') is d.get('_graph_follow_traced') else (self.graph_follow.get() if d.get('graph_follow') is not None else True))
-        for _ax in d.get('_graph_unique_axes') or dict.fromkeys(d.get('graph_axes', ())):
+        for _ax in (d.get('_graph_unique_axes') or dict.fromkeys(a for a in d.get('graph_axes', ()) if a is not None)):
+            if _ax is None:
+                continue
             _ax.relim(visible_only=True)
             if hasattr(_ax, 'get_autoscaley_on') and _ax.get_autoscaley_on():
                 _ax.autoscale_view(scalex=False, scaley=True)
@@ -20601,6 +22251,9 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         mfb_cache = d.get('_fast_multi_blit_cache_2d')
         if mfb_cache is not None and hasattr(mfb_cache, 'mark_dirty'):
             mfb_cache.mark_dirty()
+        gc_cur = d.get('_graph_cursor')
+        if gc_cur is not None:
+            gc_cur._on_draw()
         gc_obj = d.get('graph_canvas') or self.graph_canvas
         gc_obj.draw_idle()
 
@@ -20775,7 +22428,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         d_min = math.inf
         d_max = -math.inf
         for ln in ax.get_lines():
-            if not ln.get_visible():
+            if not ln.get_visible() or getattr(ln, "_is_cursor_artist", False):
                 continue
             yd = ln.get_ydata(orig=False)
             if yd is None or len(yd) == 0:
@@ -20817,7 +22470,7 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             if math.isfinite(pb_hi) and pb_hi > d_max:
                 d_max = pb_hi
         for ln in ax.get_lines():
-            if not ln.get_visible():
+            if not ln.get_visible() or getattr(ln, "_is_cursor_artist", False):
                 continue
             yd = ln.get_ydata(orig=False)
             if yd is None or len(yd) == 0:
@@ -20899,8 +22552,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
             pass
         mode = d.get('_graph_mode_val') if d.get('graph_mode') is d.get('_graph_mode_traced') else self.graph_mode.get()
         unique_axes = d.get('_graph_unique_axes')
-        if not unique_axes:
-            unique_axes = tuple(dict.fromkeys(d.get('graph_axes', ())))
+        if unique_axes is None:
+            unique_axes = tuple(dict.fromkeys(a for a in d.get('graph_axes', ()) if a is not None))
             self._graph_unique_axes = unique_axes
         follow_val = d.get('_graph_follow_val') if d.get('graph_follow') is d.get('_graph_follow_traced') else self.graph_follow.get()
         auto_map = d.get('_graph_auto_lims')
@@ -21190,12 +22843,16 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
 
         g_lines = d.get('graph_lines') or self.graph_lines
         for i, rows in enumerate(g_lines):
+            if not rows or len(rows) < 3:
+                continue
             if single_j is not None and i != single_j:
                 rows[0].set_data([], [])
                 rows[1].set_data([], [])
                 rows[2].set_data([], [])
                 continue
-            ax_i = g_axes[i] if (g_axes and i < len(g_axes)) else (g_axes[0] if g_axes else None)
+            ax_i = g_axes[i] if (g_axes and i < len(g_axes) and g_axes[i] is not None) else (unique_axes[0] if unique_axes else None)
+            if ax_i is None:
+                continue
             v_key_i = (
                 (round(float(ax_i.get_xlim()[0]), 9), round(float(ax_i.get_xlim()[1]), 9))
                 if (not (follow and not toolbar_busy) and ax_i is not None)
@@ -21245,22 +22902,50 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                     pz_series = None
             pz_proxies = d.get('_graph_legend_proxies') or {}
             pz_hidden = d.get('graph_hidden') or ()
+            pz_dirty_axes = []
             for i_pz, pz_ln in enumerate(pz_lines):
                 if pz_ln is None:
                     continue
-                if pz_series is not None and (single_j is None or i_pz == single_j):
+                ax_pz_i = getattr(pz_ln, 'axes', None)
+                is_comb_pz = bool(getattr(ax_pz_i, '_header_legend_combined', False)) if ax_pz_i is not None else False
+                if pz_series is not None and (single_j is None or i_pz == single_j) and len(pt_pz) > 0:
                     pz_ln.set_data(pt_pz, pz_series[:, i_pz])
                     vis_pz = getattr(pz_ln, 'graph_key', None) not in pz_hidden
                     pz_ln.set_visible(vis_pz)
-                    prx = pz_proxies.get(pz_ln)
-                    if prx is not None:
-                        prx.set_alpha(1.0 if vis_pz else 0.25)
+                    want_lbl = 'Trước ZVD (chưa lọc)' if (vis_pz and not is_comb_pz) else '_nolegend_'
                 else:
                     pz_ln.set_data([], [])
                     pz_ln.set_visible(False)
-                    prx = pz_proxies.get(pz_ln)
-                    if prx is not None:
-                        prx.set_alpha(0.25)
+                    vis_pz = False
+                    want_lbl = '_nolegend_'
+                if str(pz_ln.get_label()) != want_lbl:
+                    pz_ln.set_label(want_lbl)
+                    if ax_pz_i is not None and ax_pz_i not in pz_dirty_axes:
+                        pz_dirty_axes.append(ax_pz_i)
+                prx = pz_proxies.get(pz_ln)
+                if prx is not None:
+                    prx.set_alpha(1.0 if vis_pz else 0.25)
+            if pz_dirty_axes:
+                gwin_pz = d.get('graph_window')
+                leg_vis_pz = bool(getattr(gwin_pz, '_unified_legend_var', None).get()) if (gwin_pz is not None and hasattr(gwin_pz, '_unified_legend_var')) else True
+                lmap_pz = d.get('graph_legend_map')
+                if lmap_pz is None:
+                    lmap_pz = {}
+                    self.graph_legend_map = lmap_pz
+                for _ax_d in pz_dirty_axes:
+                    leg_d = self._apply_header_strip_legend(
+                        _ax_d,
+                        visible=leg_vis_pz,
+                        combined=bool(getattr(_ax_d, '_header_legend_combined', False)),
+                        compact=bool(getattr(_ax_d, '_header_legend_compact', False)),
+                    )
+                    if leg_d is not None:
+                        orig_d = [ln for ln in _ax_d.get_lines() if not str(ln.get_label()).startswith('_')]
+                        for prx_d, ln_d in zip(leg_d.get_lines(), orig_d):
+                            prx_d.set_picker(5)
+                            lmap_pz[prx_d] = ln_d
+                            pz_proxies[ln_d] = prx_d
+                            prx_d.set_alpha(1.0 if ln_d.get_visible() else 0.25)
         has_pt = len(pt) > 0
         any_avail_data = avail_plan or avail_rep or avail_enc
         if follow and (not toolbar_busy):
@@ -21288,6 +22973,8 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
                             if single_j is not None and j_b != single_j:
                                 continue
                             ax_b = g_axes[j_b]
+                            if ax_b is None:
+                                continue
                             col_b = pf_arr[:, j_b]
                             try:
                                 lo_b, hi_b = float(np.nanmin(col_b)), float(np.nanmax(col_b))
@@ -21333,19 +23020,22 @@ _APP_DEFERRED_UI_SRC = r'''class _AppDeferredUI:
         fast_blit_done = False
         g_canvas = d.get('graph_canvas') or self.graph_canvas
         try:
-            if not follow and len(unique_axes) == 1 and g_axes:
+            gc_cur_r = d.get('_graph_cursor')
+            if not follow and len(unique_axes) == 1 and unique_axes[0] is not None:
                 fast_cache = d.get('_fast_blit_cache_2d')
-                if fast_cache is None or getattr(fast_cache, 'ax', None) is not g_axes[0]:
+                if fast_cache is None or getattr(fast_cache, 'ax', None) is not unique_axes[0]:
                     from modules.views import FastBlitAxisCache
                     flat_lines = [line for row in g_lines for line in row] + [ln for ln in (pz_lines or ()) if ln is not None]
-                    fast_cache = FastBlitAxisCache(g_axes[0], g_canvas, flat_lines)
+                    fast_cache = FastBlitAxisCache(unique_axes[0], g_canvas, flat_lines)
                     self._fast_blit_cache_2d = fast_cache
+                if gc_cur_r is not None:
+                    gc_cur_r.hide_hover(draw=False)
                 fast_blit_done = fast_cache.render_frame()
             elif is_running and not toolbar_busy and unique_axes:
                 multi_fc = d.get('_fast_multi_blit_cache_2d')
                 if multi_fc is None or multi_fc.axes != unique_axes:
                     flat_lines = [line for row in g_lines for line in row] + [ln for ln in (pz_lines or ()) if ln is not None]
-                    multi_fc = _FastMultiAxisBlitCache(unique_axes, g_canvas, flat_lines)
+                    multi_fc = _FastMultiAxisBlitCache(unique_axes, g_canvas, flat_lines, cursor=gc_cur_r)
                     self._fast_multi_blit_cache_2d = multi_fc
                 fast_blit_done = multi_fc.render_frame()
         except Exception:

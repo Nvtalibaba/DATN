@@ -1,4 +1,4 @@
-/* v460 */
+/* STM32H723 Robot 6-DOF Firmware — version SSOT: Core/Inc/robot_app_version.h */
 /* USER CODE BEGIN Header */
 /* USER CODE END Header */
 /* Robot application: protocol, hardware setup, interrupts and realtime loop.
@@ -34,12 +34,16 @@ enum robot_type { ROBOT_PING=1, ROBOT_ARM, ROBOT_HOME, ROBOT_MOVE,
                   ROBOT_DIAGNOSTIC, ROBOT_ENABLE, ROBOT_APP_VERSION_QUERY, ROBOT_APP_VERSION_REPLY,
                   ROBOT_BENCH, ROBOT_PAUSE, ROBOT_RESUME, ROBOT_CLEAR_HELD, ROBOT_BRAKE=18, ROBOT_BYPASS=19,
                   ROBOT_PVT=0x26u, ROBOT_SET_BAUD=0x27u, ROBOT_FEED_OVERRIDE=0x28u, ROBOT_PVT_BATCH=0x29u, ROBOT_PVT_Q46=0x2Au,
-                  ROBOT_STREAM_SEQ_LOCK=0x2Bu };
+                  ROBOT_STREAM_SEQ_LOCK=0x2Bu, ROBOT_GET_DISCONNECT_POSE=0x2Du, ROBOT_CLEAR_DISCONNECT_POSE=0x2Eu,
+                  ROBOT_DISCONNECT_POSE=0x95u };
 #define ROBOT_FEED_OVERRIDE 0x28u
 #define ROBOT_PVT_BATCH 0x29u
 #define ROBOT_PVT_Q46 0x2Au
 #define ROBOT_STREAM_SEQ 0x2Bu
 #define ROBOT_STREAM_SEQ_LOCK 0x2Bu
+#define ROBOT_GET_DISCONNECT_POSE 0x2Du
+#define ROBOT_CLEAR_DISCONNECT_POSE 0x2Eu
+#define ROBOT_DISCONNECT_POSE 0x95u
 #define NACK_OUT_OF_ORDER 10u
 typedef struct { uint8_t type, seq; uint16_t len; uint8_t payload[ROBOT_MAX_PAYLOAD]; } robot_frame;
 typedef struct { uint8_t data[ROBOT_FRAME_MAX]; uint16_t len; uint32_t bad; } robot_decoder;
@@ -250,6 +254,8 @@ static inline bool robot_frame_len_plausible(uint8_t type, uint16_t size) {
     if(type == ROBOT_PVT_BATCH) return (size <= ROBOT_MAX_PAYLOAD);
     if(type == ROBOT_PVT_Q46) return (size <= ROBOT_MAX_PAYLOAD);
     if(type == ROBOT_STREAM_SEQ_LOCK) return (size <= 2u);
+    if(type == ROBOT_GET_DISCONNECT_POSE || type == ROBOT_CLEAR_DISCONNECT_POSE) return (size == 0u);
+    if(type == ROBOT_DISCONNECT_POSE) return (size == 49u);
     if(type == ROBOT_DIAGNOSTIC) return (size == 0u || size == 120u);
     if(size > ROBOT_MAX_PAYLOAD || type == 0u || type > 19u) return false;
     if(type == ROBOT_STATUS) return (size == 56u || size == 57u);
@@ -930,7 +936,10 @@ static void adc3_poll_internal_sensors_1hz(uint32_t now_ms) {
 #define ACCEL_LIMIT_HZ_S 20000u
 /* USER CODE BEGIN PD */
 #define WATCHDOG_MS 200u
-#define IWDG_TIMEOUT_MS 150u
+#ifndef ROBOT_ENABLE_IWDG
+#define ROBOT_ENABLE_IWDG 0
+#endif
+#define IWDG_TIMEOUT_MS 16000u
 #define DMA_BSRR_SLOT_US 5u
 #define TIM8_DMA_SLOT_ARR 1374u
 #define TIM8_PVT_SLOT_ARR 686u
@@ -947,7 +956,7 @@ static void adc3_poll_internal_sensors_1hz(uint32_t now_ms) {
 /* USER CODE END PD */
 
 typedef struct { GPIO_TypeDef *port; uint8_t pin; } io_pin;
-typedef struct { TIM_TypeDef *tim; io_pin a,b; uint8_t afa,afb, bits; } enc_cfg;
+typedef struct { TIM_TypeDef *tim; io_pin a,b; uint8_t afa,afb, bits, invert; } enc_cfg;
 typedef struct {
     int32_t target[AXES];
     int32_t dp[AXES];
@@ -1005,12 +1014,12 @@ static volatile uint8_t  dma_diag_safe_pass = 1;
 static volatile uint32_t brake_response_time_us;
 static volatile uint8_t  brake_timing_pass = 1;
 static const enc_cfg enc[AXES]={
-    {TIM1,{GPIOA,8},{GPIOE,11},1,1,16},
-    {TIM2,{GPIOA,15},{GPIOB,3},1,1,32},
-    {TIM3,{GPIOA,6},{GPIOA,7},2,2,16},
-    {TIM4,{GPIOB,6},{GPIOB,7},2,2,16},
-    {TIM23,{GPIOF,0},{GPIOF,1},13,13,32},
-    {TIM24,{GPIOF,11},{GPIOF,12},14,14,32}
+    {TIM1,{GPIOA,8},{GPIOE,11},1,1,16,1u},
+    {TIM2,{GPIOA,15},{GPIOB,3},1,1,32,1u},
+    {TIM3,{GPIOA,6},{GPIOA,7},2,2,16,0u},
+    {TIM4,{GPIOB,6},{GPIOB,7},2,2,16,0u},
+    {TIM23,{GPIOF,0},{GPIOF,1},13,13,32,1u},
+    {TIM24,{GPIOF,11},{GPIOF,12},14,14,32,1u}
 };
 #if !defined(ROBOT_PROTOCOL_HOST_TEST) && !defined(ROBOT_RUNTIME_TEST)
 #define ROBOT_DMA_ALIGN32 __attribute__((aligned(32)))
@@ -1049,6 +1058,9 @@ static uint32_t previous_raw[AXES];
 static int64_t encoder_count[AXES], encoder_zero[AXES];
 static volatile uint8_t encoder_overrange;
 static volatile uint8_t on_enabled ROBOT_SEC_DTCM;
+static volatile uint8_t disconnect_saved_valid;
+static volatile int32_t disconnect_saved_steps[AXES];
+static volatile int32_t disconnect_saved_enc[AXES];
 /* A feed override slows the logical DDA clock without changing STEP pulse
  * width, path targets or the queued six-axis segments.  STOP remains immediate. */
 #define FEED_ONE (1u<<24)
@@ -1566,6 +1578,28 @@ ROBOT_ITCM_FUNC static void stop_now(void) {
     __enable_irq();
 #endif
 }
+ROBOT_ITCM_FUNC static void capture_disconnect_pose_snapshot(void) {
+#ifndef ROBOT_RUNTIME_TEST
+    uint32_t snap_prev_mask = __get_PRIMASK();
+#endif
+    __disable_irq();
+    sample_encoders();
+    for(unsigned i = 0u; i < AXES; i++) {
+        int64_t diff = encoder_count[i] - encoder_zero[i];
+        int32_t diff32 = (diff < (-2147483647LL - 1LL)) ? (-2147483647 - 1)
+                       : ((diff > 2147483647LL) ? 2147483647 : (int32_t)diff);
+        disconnect_saved_steps[i] = commanded[i];
+        disconnect_saved_enc[i] = diff32;
+    }
+    disconnect_saved_valid = 1u;
+    __DMB();
+#ifndef ROBOT_RUNTIME_TEST
+    __DSB();
+    __set_PRIMASK(snap_prev_mask);
+#else
+    __enable_irq();
+#endif
+}
 #ifndef ROBOT_RUNTIME_TEST
 static void pin_mode(io_pin p,uint8_t mode,uint8_t af,uint8_t pull) {
     uint32_t sh=2u*p.pin;
@@ -2060,7 +2094,7 @@ static void init_hardware(void) { /* enc_init */
         /* RM0468 §40.4.7 @ tim_ker_clk=275 MHz (CKD=0): IC1F=IC2F=9 (f_DTS/8, N=8 -> 64/275 MHz = 232.7 ns)
          * rejects <=230 ns HBS57 MOSFET/optocoupler EMI glitches while keeping >10.7x margin vs 2.5 us jittered edges @ 3000 RPM (1000 PPR x4 = 200k counts/s). */
         t->CCMR1=TIM_CCMR1_CC1S_0|(9u<<TIM_CCMR1_IC1F_Pos)|TIM_CCMR1_CC2S_0|(9u<<TIM_CCMR1_IC2F_Pos);
-        t->CCER=0; t->SMCR=TIM_SMCR_SMS_0|TIM_SMCR_SMS_1; /* encoder mode TI12 */
+        t->CCER = enc[i].invert ? TIM_CCER_CC1P : 0u; t->SMCR=TIM_SMCR_SMS_0|TIM_SMCR_SMS_1; /* encoder mode TI12 */
         t->EGR=TIM_EGR_UG; t->CR1=TIM_CR1_CEN;
         previous_raw[i]=t->CNT;
     }
@@ -2295,10 +2329,15 @@ ROBOT_ITCM_FUNC void TIM6_DAC_IRQHandler(void) {
     (void)read_alarm_majority3();
     const uint8_t any_live_state = (uint8_t)(on_enabled || armed || homed || moving || paused || pause_requested ||
                                              count || dma_running || dma_generating || brake_released || driver_mask || brake_hold_ena_ticks);
+    const uint8_t wd_disconnect_active = (uint8_t)(wd_expired && (on_enabled || armed || moving || paused || pause_requested ||
+                                                   count || dma_running || dma_generating || brake_released));
     if(ROBOT_UNLIKELY((estop_active && any_live_state) ||
                       (on_enabled && (wd_expired || dma_fault || (!bench_active && encoder_overrange))) ||
-                      (brake_released && wd_expired))) {
+                      wd_disconnect_active)) {
         stop_now();
+        if(wd_disconnect_active) {
+            capture_disconnect_pose_snapshot();
+        }
     }
     if(ROBOT_UNLIKELY((estop_active || dma_fault) && brake_hold_ena_ticks > 0u)) {
         brake_hold_ena_ticks=0u; driver_mask=0; enable_drivers(0);
@@ -2332,8 +2371,15 @@ ROBOT_ITCM_FUNC void TIM6_DAC_IRQHandler(void) {
     uint8_t estop_active = (!bypass_alarm && !bench_active && raw_estop);
     const uint8_t rt_any_live = (uint8_t)(on_enabled || armed || homed || moving || paused || pause_requested ||
                                           count || dma_running || dma_generating || brake_released || driver_mask || brake_hold_ena_ticks);
+    const uint8_t rt_wd_disconnect_active = (uint8_t)(wd_expired && (on_enabled || armed || moving || paused || pause_requested ||
+                                                      count || dma_running || dma_generating || brake_released));
     if((estop_active && rt_any_live) || (on_enabled && ((!bench_active && encoder_overrange) || wd_expired)) ||
-       (brake_released && wd_expired)) { stop_now(); }
+       rt_wd_disconnect_active) {
+        stop_now();
+        if(rt_wd_disconnect_active) {
+            capture_disconnect_pose_snapshot();
+        }
+    }
     if((estop_active || dma_fault) && brake_hold_ena_ticks > 0u) {
         brake_hold_ena_ticks=0u; driver_mask=0; enable_drivers(0);
     } else if(brake_hold_ena_ticks > 0u && !on_enabled) {
@@ -2603,12 +2649,9 @@ static void uart_send(const uint8_t *data,size_t n) {
             __DMB();
             if(((tx_tail+UART_TX_RING_MASK-tx_head)&UART_TX_RING_MASK)<(uint16_t)need) {
                 usart1_tx_kick_dma();
-                if(((tx_tail+UART_TX_RING_MASK-tx_head)&UART_TX_RING_MASK)<(uint16_t)need) {
-                    __DSB();
-                    __WFI();
-                }
             }
             __set_PRIMASK(tx_wait_mask);
+            __NOP();
             iwdg1_refresh();
             if(tx_tail!=last_seen_tail) {
                 last_seen_tail=tx_tail;
@@ -2891,16 +2934,31 @@ static void MX_TIM8_Init(void) {
     TIM8->CNT = TIM8_DMA_SLOT_ARR;
     TIM8->SR = 0u;
 }
-static inline void iwdg1_init(void) {
-    /* RM0468 §47.3.2: Enable LSI & start IWDG (0xCCCC) before unlocking PR/RLR (0x5555), wait SR==0, then reload (0xAAAA). */
-    RCC->CSR |= RCC_CSR_LSION;
-    for(uint32_t lsi_wait=0u; lsi_wait<100000u && !(RCC->CSR & RCC_CSR_LSIRDY); lsi_wait++) {}
-    IWDG1->KR = 0xCCCCu;
-    IWDG1->KR = 0x5555u;
-    IWDG1->PR = 4u;
-    IWDG1->RLR = (uint32_t)((IWDG_TIMEOUT_MS * 500u) / 1000u - 1u);
-    for(uint32_t sr_wait=0u; sr_wait<100000u && ((IWDG1->SR & 7u) != 0u); sr_wait++) {}
+static inline void iwdg1_stretch_if_active_from_warm_reset(void) {
+    /* RM0468 §47.4.1: Writing 0x5555 / 0xAAAA NEVER starts IWDG1 on cold POR (only 0xCCCC starts it).
+     * If IWDG1 was already running across a warm reset from older firmware, stretch timeout to ~32.7 s
+     * (PR=6 => /256, RLR=4095) so CubeIDE RAM Flash Loader (.stldr ~1.0-2.5 s 128 KB sector erase)
+     * never gets reset mid-flash ("Error finishing flash operation"). */
     IWDG1->KR = 0xAAAAu;
+    IWDG1->KR = 0x5555u;
+    IWDG1->PR = 6u;
+    IWDG1->RLR = 4095u;
+    IWDG1->KR = 0xAAAAu;
+}
+static inline void iwdg1_init(void) {
+    iwdg1_stretch_if_active_from_warm_reset();
+#if ROBOT_ENABLE_IWDG
+    if((CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) == 0u) {
+        RCC->CSR |= RCC_CSR_LSION;
+        for(uint32_t lsi_wait=0u; lsi_wait<100000u && !(RCC->CSR & RCC_CSR_LSIRDY); lsi_wait++) {}
+        IWDG1->KR = 0xCCCCu;
+        IWDG1->KR = 0x5555u;
+        IWDG1->PR = 6u;
+        IWDG1->RLR = (uint32_t)(((uint64_t)IWDG_TIMEOUT_MS * 125ULL) / 1000ULL - 1ULL);
+        for(uint32_t sr_wait=0u; sr_wait<100000u && ((IWDG1->SR & 7u) != 0u); sr_wait++) {}
+        IWDG1->KR = 0xAAAAu;
+    }
+#endif
 }
 #endif
 
@@ -4348,7 +4406,7 @@ static bool command(const robot_frame *f,void *ctx) {
         return true;
     }
     if(f->type == ROBOT_STATUS || f->type == ROBOT_ACK || f->type == ROBOT_NACK ||
-       f->type == ROBOT_APP_VERSION_REPLY) {
+       f->type == ROBOT_APP_VERSION_REPLY || f->type == ROBOT_DISCONNECT_POSE) {
         return true; /* Echoed telemetry/reply frames are not host commands; do not clear baud_confirm_pending or ACK */
     }
 #ifndef ROBOT_RUNTIME_TEST
@@ -4385,6 +4443,7 @@ static bool command(const robot_frame *f,void *ctx) {
     case ROBOT_ACK:
     case ROBOT_NACK:
     case ROBOT_APP_VERSION_REPLY:
+    case ROBOT_DISCONNECT_POSE:
     case 10: /* Diagnostic telemetry echoed by wiring/bridges is not a command. */
         return true; /* Do not ACK it or refresh the command watchdog. */
     case ROBOT_DMA_TEST:
@@ -5066,6 +5125,68 @@ static bool command(const robot_frame *f,void *ctx) {
 #endif
         }
         break;
+    case ROBOT_GET_DISCONNECT_POSE:
+        if(ROBOT_UNLIKELY(f->len != 0u)) {
+            reason = 1u;
+        } else {
+            uint8_t payload[49];
+            uint8_t snap_valid;
+            int32_t snap_steps[AXES];
+            int32_t snap_enc[AXES];
+#ifndef ROBOT_RUNTIME_TEST
+            uint32_t gdp_mask = __get_PRIMASK();
+#endif
+            __disable_irq();
+            snap_valid = disconnect_saved_valid ? 1u : 0u;
+            for(unsigned i = 0u; i < AXES; i++) {
+                snap_steps[i] = disconnect_saved_steps[i];
+                snap_enc[i] = disconnect_saved_enc[i];
+            }
+#ifndef ROBOT_RUNTIME_TEST
+            __set_PRIMASK(gdp_mask);
+#else
+            __enable_irq();
+#endif
+            payload[0] = snap_valid;
+            for(unsigned i = 0u; i < AXES; i++) {
+                put32(payload + 1u + 4u * i, (uint32_t)snap_steps[i]);
+                put32(payload + 25u + 4u * i, (uint32_t)snap_enc[i]);
+            }
+            uint8_t wire[ROBOT_FRAME_MAX];
+            size_t n = robot_pack(ROBOT_DISCONNECT_POSE, f->seq, payload, sizeof payload, wire, sizeof wire);
+#ifndef ROBOT_RUNTIME_TEST
+            if(!uart_try_send_nonblock(wire, n, (uint16_t)n)) {
+                uart_send(wire, n);
+            }
+#else
+            uart_send(wire, n);
+#endif
+            last_rx_ms = HAL_GetTick();
+            return true;
+        }
+        break;
+    case ROBOT_CLEAR_DISCONNECT_POSE:
+        if(ROBOT_UNLIKELY(f->len != 0u)) {
+            reason = 1u;
+        } else {
+#ifndef ROBOT_RUNTIME_TEST
+            uint32_t cdp_mask = __get_PRIMASK();
+#endif
+            __disable_irq();
+            disconnect_saved_valid = 0u;
+            for(unsigned i = 0u; i < AXES; i++) {
+                disconnect_saved_steps[i] = 0;
+                disconnect_saved_enc[i] = 0;
+            }
+            __DMB();
+#ifndef ROBOT_RUNTIME_TEST
+            __DSB();
+            __set_PRIMASK(cdp_mask);
+#else
+            __enable_irq();
+#endif
+        }
+        break;
     default: reason=6; break;
     }
     if(!reason) last_rx_ms=HAL_GetTick();
@@ -5131,9 +5252,14 @@ static __attribute__((noinline)) void send_rx_diagnostics(void) {
 /* USER CODE END Init */
 int main(void) {
     /* Sanitize CPU, SysTick, NVIC & Flash error flags after ROM UART/DFU Bootloader soft-jump (Go 0x08000000),
-     * and reload IWDG1 immediately across warm physical NRST / SYSRESETREQ resets (no-op on cold POR). */
+     * stretch any warm-reset active IWDG1 to ~32.7 s (no-op on cold POR), and keep D1/D3 SWD clocks always active. */
     __disable_irq();
-    IWDG1->KR = 0xAAAAu;
+    iwdg1_stretch_if_active_from_warm_reset();
+    DBGMCU->CR |= (DBGMCU_CR_DBG_SLEEPD1 | DBGMCU_CR_DBG_STOPD1 | DBGMCU_CR_DBG_STANDBYD1 |
+                   DBGMCU_CR_DBG_CKD1EN  | DBGMCU_CR_DBG_CKD3EN);
+    DBGMCU->APB4FZ1  |= DBGMCU_APB4FZ1_DBG_IWDG1;
+    DBGMCU->APB1LFZ1 |= DBGMCU_APB1LFZ1_DBG_TIM6;
+    DBGMCU->APB2FZ1  |= DBGMCU_APB2FZ1_DBG_TIM8;
     SysTick->CTRL = 0u;
     SysTick->LOAD = 0u;
     SysTick->VAL  = 0u;
@@ -5272,17 +5398,17 @@ int main(void) {
             if(send_status()) last_status=now;
         }
         if((uint32_t)(now-last_diagnostics)>=1000u) { send_rx_diagnostics(); if(last_diag_sent) last_diagnostics=now; }
-        uint32_t sleep_mask=__get_PRIMASK();
-        __disable_irq();
+        /* Never execute __WFI(): keep Cortex-M7 D1 clock & AHB-AP SWD debug bus 100% awake so STM32CubeIDE
+         * ST-Link GDB Server ('load ENCODER.elf') always halts, erases, programs, and verifies without SWD drop. */
         usart1_dma_sync_rx_head();
         if(tx_tail != tx_head && !tx_dma_busy) {
-            usart1_tx_kick_dma();
+            uint32_t kick_mask = __get_PRIMASK();
+            __disable_irq();
+            if(tx_tail != tx_head && !tx_dma_busy) {
+                usart1_tx_kick_dma();
+            }
+            __set_PRIMASK(kick_mask);
         }
-        __DMB();
-        if(rx_tail==rx_head && !rx_overflow && !ctrl_tx_has_pending() && (tx_tail==tx_head || tx_dma_busy)) {
-            __WFI();
-        }
-        __set_PRIMASK(sleep_mask);
     /* USER CODE END WHILE */
     }
 }

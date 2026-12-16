@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "S")(type "KiCad")(uri "${KIPRJMOD}/S.kicad_sym")(options "")(descr "Thu vien bo test 2 IC ULN2803APG + TXS0108E + LXB723ZG-P1"))
+)

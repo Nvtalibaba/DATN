@@ -23,17 +23,26 @@ FEED_OVERRIDE = CMD_FEED_OVERRIDE = ROBOT_FEED_OVERRIDE = 0x28
 PVT_BATCH = CMD_PVT_BATCH = ROBOT_PVT_BATCH = 0x29
 PVT_Q46 = CMD_PVT_Q46 = ROBOT_PVT_Q46 = 0x2A
 STREAM_SEQ = CMD_STREAM_SEQ = ROBOT_STREAM_SEQ = STREAM_SEQ_LOCK = CMD_STREAM_SEQ_LOCK = ROBOT_STREAM_SEQ_LOCK = 0x2B
+GET_DISCONNECT_POSE = CMD_GET_DISCONNECT_POSE = ROBOT_GET_DISCONNECT_POSE = 0x2D
+CLEAR_DISCONNECT_POSE = CMD_CLEAR_DISCONNECT_POSE = ROBOT_CLEAR_DISCONNECT_POSE = 0x2E
+DISCONNECT_POSE = RESP_DISCONNECT_POSE = ROBOT_DISCONNECT_POSE = 0x95
+DISCONNECT_POSE_PAYLOAD_SIZE = 49
 NACK_QUEUE_FULL, NACK_UNKNOWN_COMMAND, NACK_OUT_OF_ORDER = 4, 6, 10
 PVT_BATCH_RECORD_SIZE, PVT_BATCH_MAX_SEGS, PVT_Q46_PAYLOAD_SIZE = 40, 3, 124
 PVT_VEL_SCALE, PVT_SLOT_US = 0.16, 2.5
+DEFAULT_BAUD = DEFAULT_BAUDRATE = 460800
 SUPPORTED_BAUDS = (460800, 921600, 2000000)
+ALL_DRIVERS_MASK = 0x3F
+LINK_TEXT_CONNECTED, LINK_TEXT_DISCONNECTED = "CÓ", "CHƯA"
+STATUS_FLAG_ON, STATUS_FLAG_HOMED, STATUS_FLAG_ENC_OVERRANGE, STATUS_FLAG_MOVING = 0x01, 0x02, 0x04, 0x08
+STATUS_FLAG_UNCOMMISSIONED, STATUS_FLAG_BENCH, STATUS_FLAG_PAUSED, STATUS_FLAG_PAUSING = 0x10, 0x20, 0x40, 0x80
 MIN_PAUSE_APP_VERSION, SUPERVISOR_TIMEOUT_MS, QUEUE_CAP, FIRMWARE_VERSION = 29, 200.0, 64, 10
 FAULT_ESTOP_BIT = 0x40
 PFR1_MAGIC, PFR2_MAGIC = 0x31524650, 0x32524650
 HEADER, _CRC_STRUCT = _S("<BBH"), _S("<H")
 _VALID_FRAME_LENS = (None, (0,), (1,), (0, 24), (16, 28), (0,), (56, 57), (0,), (0, 1), (0,), (120,), (1,), (0,), (2,), (1,), (0, 24), (0,), (0,), (1,), (1,))
 _HEADER_STRUCT = HEADER
-_FMTS = {"HOME_STRUCT": "<6i", "PAUSE_CAPS_STRUCT": "<6I", "_BYTE_STRUCT": "<B", "MOVE_STRUCT": "<I6i", "PVT_STRUCT": "<I6i6h6h", "PVT_BATCH_STRUCT": "<HH6h6h6h", "PVT_Q46_STRUCT": "<HH6h6h6I6h6I6h6i", "SET_BAUD_STRUCT": "<I", "FEED_OVERRIDE_STRUCT": "<H", "APP_VERSION_STRUCT": "<H", "STATUS_STRUCT": "<IBB6i6iHB", "LEGACY_STATUS_STRUCT": "<IBB6i6iH", "RX_DIAG_STRUCT": "<10I16s16I"}
+_FMTS = {"HOME_STRUCT": "<6i", "PAUSE_CAPS_STRUCT": "<6I", "_BYTE_STRUCT": "<B", "MOVE_STRUCT": "<I6i", "PVT_STRUCT": "<I6i6h6h", "PVT_BATCH_STRUCT": "<HH6h6h6h", "PVT_Q46_STRUCT": "<HH6h6h6I6h6I6h6i", "SET_BAUD_STRUCT": "<I", "FEED_OVERRIDE_STRUCT": "<H", "APP_VERSION_STRUCT": "<H", "STATUS_STRUCT": "<IBB6i6iHB", "LEGACY_STATUS_STRUCT": "<IBB6i6iH", "RX_DIAG_STRUCT": "<10I16s16I", "DISCONNECT_POSE_STRUCT": "<B6i6i"}
 def crc16(d): return _ch(d, 0xFFFF)
 def pack_frame_into(buf, off, kind, seq, payload=b""):
     p = len(payload)
@@ -100,7 +109,7 @@ class Decoder:
                     if n - off < 8: break
                 kind = data[off + 2]
                 sz = data[off + 4] | (data[off + 5] << 8)
-                v_lens = _VALID_FRAME_LENS[kind] if kind < 20 else ((52,) if kind == 0x26 else ((4,) if kind == 0x27 else ((2,) if kind == 0x28 else ((40, 80, 120) if kind == 0x29 else ((124,) if kind == 0x2A else ((0, 1, 2) if kind == 0x2B else None))))))
+                v_lens = _VALID_FRAME_LENS[kind] if kind < 20 else ((52,) if kind == 0x26 else ((4,) if kind == 0x27 else ((2,) if kind == 0x28 else ((40, 80, 120) if kind == 0x29 else ((124,) if kind == 0x2A else ((0, 1, 2) if kind == 0x2B else ((0,) if kind in (0x2D, 0x2E) else ((49,) if kind == 0x95 else None))))))))
                 if sz > 128 or v_lens is None or sz not in v_lens:
                     self.bad_length += 1; self.resync_count += 1; nxt = dfind(SOF, off + 1)
                     if nxt >= 0: self.bad, off = self.bad + nxt - off, nxt
@@ -866,6 +875,1096 @@ def pack_command_burst_into(cmds, out_buf, offset=0):
             pos += pack_frame_into(mv, pos, c[0], c[1], pl)
     finally: mv.release()
     return pos - int(offset)
+
+STM32_USB_VID = 0x0483
+STM32_USB_PIDS = (0x374B, 0x374E, 0x374F, 0x3752, 0x3753, 0x3754, 0x5740)
+
+def parse_baudrate(raw_baud=DEFAULT_BAUD, *, default=DEFAULT_BAUD):
+    if raw_baud is None:
+        return int(default)
+    if isinstance(raw_baud, bool):
+        raise ValueError("Tốc độ baud không hợp lệ")
+    s = str(raw_baud).strip() if isinstance(raw_baud, str) else raw_baud
+    if s == "":
+        raise ValueError("Tốc độ baud không được để trống")
+    b = int(s)
+    if b <= 0:
+        raise ValueError(f"Tốc độ baud phải là số nguyên dương (nhận {raw_baud!r})")
+    return b
+
+def scan_com_ports(*, include_details=False, comports_fn=None):
+    if comports_fn is None:
+        from serial.tools import list_ports as _lp
+        comports_fn = _lp.comports
+    com_list = list(comports_fn())
+    ports = []
+    details = []
+    descriptions = {}
+    preferred = None
+    best_score = -1
+    for p in com_list:
+        pd = p.__dict__ if hasattr(p, "__dict__") else None
+        if pd is not None:
+            dev = str(pd.get("device", p))
+            vid = pd.get("vid")
+            pid = pd.get("pid")
+            desc = pd.get("description") or ""
+        else:
+            dev = str(getattr(p, "device", p))
+            vid = getattr(p, "vid", None)
+            pid = getattr(p, "pid", None)
+            desc = getattr(p, "description", "") or ""
+        ports.append(dev)
+        descriptions[dev] = desc
+        dl = desc.lower()
+        score = 0
+        if vid == STM32_USB_VID:
+            score = 100 if pid in STM32_USB_PIDS else 80
+        elif "stm32" in dl or "stlink" in dl or "st-link" in dl or "virtual com" in dl:
+            score = 70
+        elif "cp210" in dl or "ch340" in dl or "ftdi" in dl or "uart" in dl or "serial" in dl:
+            score = 50
+        elif desc and desc != "n/a":
+            score = 10
+        if score > best_score:
+            best_score = score
+            preferred = dev
+        details.append(f"{dev} ({desc})" if (desc and desc != dev and desc != "n/a") else dev)
+    if include_details:
+        return {"ports": ports, "preferred": preferred, "details": details, "descriptions": descriptions}
+    return ports
+
+def pick_preferred_com_port(ports_or_info=None, *, current=None, comports_fn=None):
+    info = scan_com_ports(include_details=True, comports_fn=comports_fn) if ports_or_info is None else (
+        ports_or_info if isinstance(ports_or_info, dict) else {"ports": list(ports_or_info), "preferred": None}
+    )
+    ports = list(info.get("ports") or ())
+    cur = str(current or "").strip()
+    if cur and cur in ports:
+        return cur
+    pref = info.get("preferred")
+    if pref and pref in ports:
+        return str(pref)
+    return str(ports[0]) if ports else ""
+
+def is_serial_port_open(port):
+    if port is None:
+        return False
+    pd = port.__dict__ if hasattr(port, "__dict__") else None
+    return bool(pd.get("is_open", getattr(port, "is_open", False)) if pd is not None else getattr(port, "is_open", False))
+
+def format_link_state_text(connected):
+    return LINK_TEXT_CONNECTED if bool(connected) else LINK_TEXT_DISCONNECTED
+
+def check_link_alive(*, port_open, now=None, last_rx_at=0.0, last_ping_ack=0.0, timeout_s=2.0, require_rx=False):
+    if not port_open:
+        return False
+    t_last = max(float(last_rx_at or 0.0), float(last_ping_ack or 0.0))
+    if t_last <= 0.0:
+        return not bool(require_rx)
+    if timeout_s is None or float(timeout_s) <= 0.0:
+        return True
+    if now is None:
+        import time as _tm
+        now = _tm.monotonic()
+    return (float(now) - t_last) <= float(timeout_s)
+
+def pack_ping(seq=0):
+    return frame(PING, int(seq) & 0xFF, b"")
+
+def pack_app_version_query(seq=0):
+    return frame(APP_VERSION_QUERY, int(seq) & 0xFF, b"")
+
+def pack_stop(seq=0):
+    return frame(STOP, int(seq) & 0xFF, b"")
+
+def arm_payload(enabled=True):
+    return bytes((1,)) if bool(enabled) else bytes((0,))
+on_payload = arm_payload
+
+def pack_arm(enabled=True, seq=0):
+    return frame(ARM, int(seq) & 0xFF, arm_payload(enabled))
+pack_on = pack_arm
+
+def brake_payload(release=False):
+    return bytes((1,)) if bool(release) else bytes((0,))
+
+def pack_brake(release=False, seq=0):
+    return frame(BRAKE, int(seq) & 0xFF, brake_payload(release))
+
+def driver_states_to_mask(states):
+    if isinstance(states, int) and not isinstance(states, bool):
+        if not (0 <= states <= ALL_DRIVERS_MASK):
+            raise ValueError(f"driver_mask phải nằm trong 0..0x3F (nhận {states!r})")
+        return int(states)
+    seq_st = tuple(states)
+    if len(seq_st) != 6:
+        raise ValueError(f"Cần đủ 6 trạng thái EN1..EN6 (nhận {len(seq_st)})")
+    mask = 0
+    for i, st in enumerate(seq_st):
+        if bool(st):
+            mask |= (1 << i)
+    return mask
+
+def driver_mask_to_states(mask):
+    m = int(mask) & ALL_DRIVERS_MASK
+    return tuple(bool((m >> i) & 1) for i in range(6))
+
+def toggle_driver_mask_bit(current_mask, axis_idx, enabled=None):
+    idx = int(axis_idx)
+    if not (0 <= idx < 6):
+        raise ValueError(f"axis_idx phải nằm trong 0..5 cho EN1..EN6 (nhận {axis_idx!r})")
+    m = driver_states_to_mask(current_mask)
+    bit = 1 << idx
+    if enabled is None:
+        return (m ^ bit) & ALL_DRIVERS_MASK
+    return ((m | bit) if bool(enabled) else (m & ~bit)) & ALL_DRIVERS_MASK
+
+def enable_payload(driver_mask=ALL_DRIVERS_MASK):
+    return bytes((driver_states_to_mask(driver_mask),))
+
+def pack_enable(driver_mask=ALL_DRIVERS_MASK, seq=0):
+    return frame(ENABLE, int(seq) & 0xFF, enable_payload(driver_mask))
+
+def pack_enable_axis(axis_idx, enabled=None, current_mask=0, *, seq=0):
+    new_mask = toggle_driver_mask_bit(current_mask, axis_idx, enabled=enabled)
+    return pack_enable(new_mask, seq=seq), new_mask
+
+def bypass_payload(enabled=True):
+    return bytes((1,)) if bool(enabled) else bytes((0,))
+
+def pack_bypass(enabled=True, seq=0):
+    return frame(BYPASS, int(seq) & 0xFF, bypass_payload(enabled))
+
+def decode_axis_alarms(status_or_faults, *, bypassed=None):
+    if isinstance(status_or_faults, (bytes, bytearray, memoryview)):
+        st = parse_status(status_or_faults)
+        raw_flt = int(st.get("faults", 0))
+        eff_byp = bool(st.get("alarm_bypassed", False)) if bypassed is None else bool(bypassed)
+    elif isinstance(status_or_faults, dict):
+        if "faults" in status_or_faults:
+            raw_flt = int(status_or_faults["faults"])
+        else:
+            raw_flt = int(status_or_faults.get("alarm_mask", 0)) & 0x3F
+            if status_or_faults.get("estop_tripped"):
+                raw_flt |= FAULT_ESTOP_BIT
+        eff_byp = bool(status_or_faults.get("alarm_bypassed", False)) if bypassed is None else bool(bypassed)
+    else:
+        raw_flt = int(status_or_faults or 0) & 0xFF
+        eff_byp = bool(bypassed) if bypassed is not None else False
+    mask6 = raw_flt & 0x3F
+    raw_6 = tuple(bool((mask6 >> i) & 1) for i in range(6))
+    eff_6 = (False, False, False, False, False, False) if eff_byp else raw_6
+    axes = tuple(i + 1 for i in range(6) if raw_6[i])
+    labels = tuple(f"K{i}" for i in axes)
+    estop = bool(raw_flt & FAULT_ESTOP_BIT)
+    blocking = bool((raw_flt & ~0x3F) if eff_byp else raw_flt)
+    return {
+        "faults": raw_flt,
+        "alarm_mask": mask6,
+        "joint_alarms": raw_6,
+        "effective_alarms": eff_6,
+        "alarmed_axes": axes,
+        "alarm_labels": labels,
+        "estop_tripped": estop,
+        "bypassed": eff_byp,
+        "has_blocking_fault": blocking,
+    }
+
+def unpack_joint_alarms(status_or_faults):
+    return decode_axis_alarms(status_or_faults)["joint_alarms"]
+
+def _resolve_joint_limits_and_scales(scales=None, *, ppr=None, k6_ppr=None):
+    from . import thong_so_robot as _tsr
+    q_min = tuple(float(x) for x in _tsr.Q_MIN_DO)
+    q_max = tuple(float(x) for x in _tsr.Q_MAX_DO)
+    if scales is not None:
+        sc = tuple(float(x) for x in scales)
+        if len(sc) != 6 or any((not _isf(v) or v <= 0.0) for v in sc):
+            raise ValueError("scales phải gồm 6 hệ số steps/deg dương hữu hạn")
+    else:
+        eff_ppr = ppr
+        if k6_ppr is not None:
+            base_ppr = float(_tsr.MOTOR_PULSES_PER_REV if ppr is None else ppr)
+            eff_ppr = (base_ppr, base_ppr, base_ppr, base_ppr, base_ppr, float(k6_ppr))
+        sc = tuple(float(x) for x in _tsr.step_scales(eff_ppr))
+    return q_min, q_max, sc, _tsr
+
+def validate_joint_angles_deg(angles_deg, *, check_limits=True):
+    try:
+        raw_seq = list(angles_deg)
+    except TypeError as exc:
+        raise ValueError("Danh sách góc phải gồm đủ 6 khớp K1..K6") from exc
+    if len(raw_seq) != 6:
+        raise ValueError(f"Cần đủ 6 góc khớp K1..K6 (nhận {len(raw_seq)})")
+    q_min, q_max, _, _ = _resolve_joint_limits_and_scales()
+    out = []
+    for i, rv in enumerate(raw_seq):
+        if isinstance(rv, bool):
+            raise ValueError(f"Góc trục K{i + 1} không hợp lệ ({rv!r})")
+        if isinstance(rv, str):
+            s = rv.strip().replace(",", ".")
+            if not s:
+                raise ValueError(f"Ô góc trục K{i + 1} đang để trống")
+            try:
+                vf = float(s)
+            except ValueError as exc:
+                raise ValueError(f"Góc trục K{i + 1} không phải số hợp lệ ({rv!r})") from exc
+        else:
+            try:
+                vf = float(rv)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Góc trục K{i + 1} không hợp lệ ({rv!r})") from exc
+        if not _isf(vf):
+            raise ValueError(f"Góc trục K{i + 1} không hữu hạn ({rv!r})")
+        if check_limits and not (q_min[i] <= vf <= q_max[i]):
+            raise ValueError(f"Góc trục K{i + 1} = {vf:.4f}° vượt giới hạn khớp [{q_min[i]:g}°, {q_max[i]:g}°]")
+        out.append(vf)
+    return tuple(out)
+
+def angles_to_origin_steps(angles_deg, scales=None, *, ppr=None, k6_ppr=None, validate_limits=True):
+    q_cur = validate_joint_angles_deg(angles_deg, check_limits=validate_limits)
+    _, _, sc, _ = _resolve_joint_limits_and_scales(scales, ppr=ppr, k6_ppr=k6_ppr)
+    steps = tuple(int(round(q_cur[i] * sc[i])) for i in range(6))
+    return q_cur, steps
+
+def steps_to_angles_deg(steps_6, scales=None, *, ppr=None, k6_ppr=None):
+    seq_s = tuple(steps_6)
+    if len(seq_s) != 6:
+        raise ValueError("Cần đủ 6 giá trị bước khớp K1..K6")
+    _, _, sc, _ = _resolve_joint_limits_and_scales(scales, ppr=ppr, k6_ppr=k6_ppr)
+    return tuple(float(seq_s[i]) / sc[i] for i in range(6))
+
+def pack_home_angles(angles_deg, *, seq=0, scales=None, ppr=None, k6_ppr=None, validate_limits=True):
+    q_cur, origin_steps = angles_to_origin_steps(
+        angles_deg, scales=scales, ppr=ppr, k6_ppr=k6_ppr, validate_limits=validate_limits
+    )
+    return pack_home(seq=int(seq) & 0xFF, origin_steps=origin_steps), origin_steps, q_cur
+
+def step_jog_angles(current_angles_deg, axis_idx, direction, step_deg=1.0, *, clamp_limits=True):
+    idx = int(axis_idx)
+    if not (0 <= idx < 6):
+        raise ValueError(f"axis_idx phải nằm trong 0..5 cho K1..K6 (nhận {axis_idx!r})")
+    q_cur = list(validate_joint_angles_deg(current_angles_deg, check_limits=False))
+    if isinstance(direction, str):
+        d_str = direction.strip()
+        if d_str in ("-", "-1", "dec", "down"):
+            sgn = -1.0
+        elif d_str in ("+", "+1", "1", "inc", "up"):
+            sgn = 1.0
+        else:
+            raise ValueError(f"Hướng jog không hợp lệ ({direction!r})")
+    else:
+        dv = float(direction)
+        if not _isf(dv) or dv == 0.0:
+            raise ValueError(f"Hướng jog phải khác 0 (nhận {direction!r})")
+        sgn = 1.0 if dv > 0.0 else -1.0
+    st = float(str(step_deg).strip().replace(",", ".")) if isinstance(step_deg, str) else float(step_deg)
+    if isinstance(step_deg, bool) or not _isf(st) or st <= 0.0:
+        raise ValueError(f"Bước jog phải là số dương hữu hạn (nhận {step_deg!r})")
+    q_min, q_max, _, _ = _resolve_joint_limits_and_scales()
+    nv = q_cur[idx] + sgn * st
+    if clamp_limits:
+        nv = max(q_min[idx], min(q_max[idx], nv))
+    q_cur[idx] = nv
+    return validate_joint_angles_deg(q_cur, check_limits=clamp_limits)
+
+def rps_limits_to_joint_and_motor(v_rps, a_rps2, *, motor_ppr=None, use_pvt=False):
+    _, _, _, _tsr = _resolve_joint_limits_and_scales(ppr=motor_ppr)
+    pprs = _tsr.normalize_motor_ppr(_tsr.MOTOR_PULSES_PER_REV if motor_ppr is None else motor_ppr)
+    ratios = tuple(float(x) for x in _tsr.GEAR_RATIOS)
+    v_seq = (float(v_rps),) * 6 if isinstance(v_rps, (int, float)) and not isinstance(v_rps, bool) else tuple(
+        float(str(x).strip().replace(",", ".")) if isinstance(x, str) else float(x) for x in v_rps
+    )
+    a_seq = (float(a_rps2),) * 6 if isinstance(a_rps2, (int, float)) and not isinstance(a_rps2, bool) else tuple(
+        float(str(x).strip().replace(",", ".")) if isinstance(x, str) else float(x) for x in a_rps2
+    )
+    if len(v_seq) != 6 or len(a_seq) != 6:
+        raise ValueError("Giới hạn v/s và v/s² phải đủ 6 trục K1..K6")
+    vmax_deg = []
+    amax_deg = []
+    rate_steps = []
+    accel_steps = []
+    for i in range(6):
+        vr, ar = v_seq[i], a_seq[i]
+        if not (_isf(vr) and vr > 0.0 and _isf(ar) and ar > 0.0):
+            raise ValueError(f"Giới hạn v/s, v/s² trục K{i + 1} phải là số dương hữu hạn")
+        cap_hz = (200000.0 if i < 3 else 50000.0) if use_pvt else 50000.0
+        cap_acc = 200000.0 if use_pvt else 20000.0
+        vmax_deg.append(min(360.0, max(1e-3, vr * 360.0 / ratios[i])))
+        amax_deg.append(min(1000.0, max(1e-3, ar * 360.0 / ratios[i])))
+        rate_steps.append(min(cap_hz, max(1.0, vr * float(pprs[i]))))
+        accel_steps.append(min(cap_acc, max(1.0, ar * float(pprs[i]))))
+    return {
+        "vmax_deg_s": tuple(vmax_deg),
+        "amax_deg_s2": tuple(amax_deg),
+        "motor_rate_steps": tuple(rate_steps),
+        "motor_accel_steps": tuple(accel_steps),
+        "axis_pprs": tuple(float(x) for x in pprs),
+    }
+
+def plan_and_pack_manual_move(
+    current_deg,
+    target_deg,
+    *,
+    v_rps=None,
+    a_rps2=None,
+    vmax_deg_s=None,
+    amax_deg_s2=None,
+    scales=None,
+    motor_ppr=None,
+    start_seq=0,
+    use_pvt=False,
+):
+    from . import manual as _man
+    q_start = validate_joint_angles_deg(current_deg, check_limits=True)
+    q_end = validate_joint_angles_deg(target_deg, check_limits=True)
+    _, _, sc, _tsr = _resolve_joint_limits_and_scales(scales, ppr=motor_ppr)
+    pprs = _tsr.normalize_motor_ppr(_tsr.MOTOR_PULSES_PER_REV if motor_ppr is None else motor_ppr)
+    ppr_arg = float(pprs[0]) if len(set(pprs)) == 1 else tuple(float(x) for x in pprs)
+    if v_rps is not None and a_rps2 is not None:
+        lim = rps_limits_to_joint_and_motor(v_rps, a_rps2, motor_ppr=ppr_arg, use_pvt=use_pvt)
+        vm = lim["vmax_deg_s"]
+        am = lim["amax_deg_s2"]
+        mr = lim["motor_rate_steps"]
+        ma = lim["motor_accel_steps"]
+    else:
+        vm = tuple(float(x) for x in (vmax_deg_s if vmax_deg_s is not None else (30.0, 30.0, 30.0, 45.0, 45.0, 60.0)))
+        am = tuple(float(x) for x in (amax_deg_s2 if amax_deg_s2 is not None else (120.0, 120.0, 120.0, 180.0, 180.0, 240.0)))
+        mr = (200000.0, 200000.0, 200000.0, 50000.0, 50000.0, 50000.0) if use_pvt else (50000.0,) * 6
+        ma = (200000.0,) * 6 if use_pvt else (20000.0,) * 6
+    target_steps = tuple(int(round(q_end[i] * sc[i])) for i in range(6))
+    start_steps = tuple(int(round(q_start[i] * sc[i])) for i in range(6))
+    if target_steps == start_steps:
+        return {
+            "points": [(0.0, *q_end)],
+            "segments": [],
+            "frames": [],
+            "cmd_kind": PVT_Q46 if use_pvt else MOVE,
+            "target_deg": q_end,
+            "target_steps": target_steps,
+            "duration_s": 0.0,
+        }
+    if use_pvt and hasattr(_man, "plan_manual_pvt"):
+        pts, pvt_segs = _man.plan_manual_pvt(
+            q_start,
+            q_end,
+            sc,
+            vm,
+            am,
+            motor_rate_steps=mr,
+            motor_accel_steps=ma,
+            motor_ppr=ppr_arg,
+            dt_s=0.010,
+            allow_above_hardware=True,
+            enable_zvd=False,
+            adaptive_coalesce=False,
+        )
+        frames = pack_pvt_q46_frames(pvt_segs, start_seq=int(start_seq) & 0xFF, as_bytes=False)
+        segs_out = list(pvt_segs)
+        cmd_k = PVT_Q46
+    else:
+        pts, mv_segs = _man.plan_manual(
+            q_start,
+            q_end,
+            sc,
+            vm,
+            am,
+            motor_rate_steps=tuple(min(float(r), 50000.0) for r in mr),
+            motor_accel_steps=tuple(min(float(a), 20000.0) for a in ma),
+            motor_ppr=ppr_arg,
+            allow_above_hardware=False,
+            fine_pvt_grid=False,
+        )
+        frames = pack_move_frames_batch(mv_segs, start_seq=int(start_seq) & 0xFF, as_bytes=False)
+        segs_out = list(mv_segs)
+        cmd_k = MOVE
+    dur = float(pts[-1][0]) if pts else 0.0
+    return {
+        "points": pts,
+        "segments": segs_out,
+        "frames": frames,
+        "cmd_kind": cmd_k,
+        "target_deg": q_end,
+        "target_steps": target_steps,
+        "duration_s": dur,
+    }
+
+class CompactSerialLink:
+    """Thread-safe non-blocking serial link for realtime_gon.py using identical STM32 wire protocol."""
+
+    def __init__(
+        self,
+        serial_factory=None,
+        *,
+        default_baud=DEFAULT_BAUD,
+        ping_interval_s=0.1,
+        heartbeat_timeout_s=None,
+    ):
+        import queue as _q_mod
+        import threading as _th_mod
+
+        self._serial_factory = serial_factory
+        self.default_baud = int(default_baud)
+        self.active_baud = int(default_baud)
+        self.port_name = ""
+        self.port = None
+        self.lock = _th_mod.RLock()
+        self.events = _q_mod.Queue(maxsize=4096)
+        self.seq = 0
+        self.generation = 0
+        self._running = False
+        self._reader_thread = None
+        self._decoder = Decoder()
+        self.ping_interval_s = float(ping_interval_s)
+        self.heartbeat_timeout_s = None if heartbeat_timeout_s is None else float(heartbeat_timeout_s)
+        self.opened_at = 0.0
+        self.last_rx_at = 0.0
+        self.last_status_at = 0.0
+        self.last_ping_ack = 0.0
+        self.last_heartbeat_tx = 0.0
+        self.two_way_verified = False
+        self.app_version = None
+        self.firmware_version = None
+        self.last_status = None
+        self.driver_mask = 0
+        self.on_enabled = False
+        self.brake_released = False
+        self.alarm_bypassed = False
+        self.last_disconnect_reason = None
+        self._stream_frames = []
+        self._stream_idx = 0
+        self._stream_unacked = set()
+        self._stream_mcu_queued = 0
+
+    @property
+    def is_open(self):
+        return bool(self._running and is_serial_port_open(self.port))
+
+    @property
+    def is_connected(self):
+        if not self.is_open:
+            return False
+        if self.heartbeat_timeout_s is not None and self.heartbeat_timeout_s > 0.0 and self.last_rx_at > 0.0:
+            import time as _tm
+            if (_tm.monotonic() - self.last_rx_at) > self.heartbeat_timeout_s:
+                return False
+        return True
+
+    @property
+    def status_text(self):
+        return format_link_state_text(self.is_connected)
+
+    def _open_port_instance(self, name, baud_int):
+        if self._serial_factory is not None:
+            return self._serial_factory(name, baud_int)
+        import serial as _ser_mod
+        ser_cls = _ser_mod.Serial
+        if getattr(ser_cls, "__module__", "").startswith("serial"):
+            p = ser_cls(None, baud_int, timeout=0.005, write_timeout=0.25, rtscts=False, dsrdtr=False)
+            p.port = name
+            try:
+                p.dtr = False
+                p.rts = False
+            except Exception:
+                pass
+            p.open()
+            return p
+        return ser_cls(name, baud_int, timeout=0.005, write_timeout=0.25)
+
+    def connect(self, port_name, baud=DEFAULT_BAUD):
+        import threading as _th_mod
+        import time as _tm
+
+        name = str(port_name or "").strip()
+        if not name:
+            raise ValueError("Chưa chọn cổng COM để kết nối")
+        baud_int = parse_baudrate(baud, default=self.default_baud)
+        self.disconnect()
+        try:
+            port = self._open_port_instance(name, baud_int)
+        except Exception as exc_open:
+            fb_chain = (921600, 460800) if baud_int >= 2000000 else ((460800,) if baud_int > 460800 else ())
+            port = None
+            for fb in fb_chain:
+                try:
+                    port = self._open_port_instance(name, fb)
+                    baud_int = fb
+                    break
+                except Exception:
+                    continue
+            if port is None:
+                raise exc_open
+        for fn_name in ("reset_input_buffer", "reset_output_buffer"):
+            fn = getattr(port, fn_name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        now = _tm.monotonic()
+        with self.lock:
+            self._decoder.reconnect_reset()
+            self.port = port
+            self.port_name = name
+            self.active_baud = baud_int
+            self._running = True
+            self.opened_at = now
+            self.last_rx_at = 0.0
+            self.last_status_at = 0.0
+            self.last_ping_ack = 0.0
+            self.last_heartbeat_tx = now
+            self.two_way_verified = False
+            self.app_version = None
+            self.firmware_version = None
+            self.last_status = None
+            self.driver_mask = 0
+            self.on_enabled = False
+            self.brake_released = False
+            self.alarm_bypassed = False
+            self.last_disconnect_reason = None
+            self._stream_frames = []
+            self._stream_idx = 0
+            self._stream_unacked.clear()
+            self._stream_mcu_queued = 0
+            gen = self.generation
+        while not self.events.empty():
+            try:
+                self.events.get_nowait()
+            except Exception:
+                break
+        t = _th_mod.Thread(target=self._reader_loop, args=(port, gen), daemon=True)
+        self._reader_thread = t
+        t.start()
+        try:
+            q_seq = self.send(APP_VERSION_QUERY)
+            self.send(PING)
+            return q_seq
+        except Exception:
+            self.disconnect()
+            raise
+
+    open = connect
+
+    def disconnect(self, reason="Disconnected"):
+        import threading as _th_mod
+
+        with self.lock:
+            self.generation += 1
+            self._running = False
+            port = self.port
+            self.port = None
+            self._stream_frames = []
+            self._stream_idx = 0
+            self._stream_unacked.clear()
+            self._stream_mcu_queued = 0
+            self.on_enabled = False
+            self.brake_released = False
+            self.driver_mask = 0
+            self.alarm_bypassed = False
+            self.last_disconnect_reason = str(reason) if reason else "Disconnected"
+        if port is not None:
+            try:
+                port.close()
+            except Exception:
+                pass
+        t = self._reader_thread
+        self._reader_thread = None
+        if t is not None and t is not _th_mod.current_thread():
+            try:
+                if t.is_alive():
+                    t.join(timeout=0.05)
+            except Exception:
+                pass
+        self._decoder.reconnect_reset()
+
+    close = disconnect
+
+    def cancel_stream(self):
+        with self.lock:
+            self._stream_frames = []
+            self._stream_idx = 0
+            self._stream_unacked.clear()
+
+    def _alloc_seq_locked(self):
+        for _ in range(256):
+            self.seq = (self.seq + 1) & 0xFF
+            if self.seq not in self._stream_unacked:
+                return self.seq
+        self.seq = (self.seq + 1) & 0xFF
+        return self.seq
+
+    def _mark_lost_locked(self, port, gen, reason):
+        import time as _tm
+
+        if gen != self.generation:
+            return
+        self._running = False
+        self._stream_frames = []
+        self._stream_idx = 0
+        self._stream_unacked.clear()
+        self.on_enabled = False
+        self.brake_released = False
+        self.driver_mask = 0
+        self.alarm_bypassed = False
+        self.last_disconnect_reason = str(reason or "Lost connection")
+        if self.port is port:
+            self.port = None
+            if port is not None:
+                try:
+                    port.close()
+                except Exception:
+                    pass
+        ev = ("disconnect", self.last_disconnect_reason, _tm.monotonic())
+        try:
+            self.events.put_nowait(ev)
+        except Exception:
+            try:
+                self.events.get_nowait()
+                self.events.put_nowait(ev)
+            except Exception:
+                pass
+
+    def send_frame(self, raw_frame):
+        with self.lock:
+            port = self.port
+            if not self._running or not is_serial_port_open(port):
+                raise ConnectionError("Chưa kết nối STM32 (cổng COM đang đóng)")
+            gen = self.generation
+            data = bytes(raw_frame)
+            try:
+                written = port.write(data)
+            except Exception as exc:
+                self._mark_lost_locked(port, gen, str(exc))
+                raise ConnectionError(f"Mất kết nối COM khi truyền dữ liệu: {exc}") from exc
+            if written is not None and int(written) != len(data):
+                self._mark_lost_locked(port, gen, "Ghi thiếu byte ra cổng COM")
+                raise ConnectionError("Cổng serial chỉ gửi được một phần gói lệnh")
+            return int(data[3]) if len(data) >= 4 else 0
+
+    def send(self, kind, payload=b"", *, seq=None):
+        with self.lock:
+            port = self.port
+            if not self._running or not is_serial_port_open(port):
+                raise ConnectionError("Chưa kết nối STM32 (cổng COM đang đóng)")
+            sq = (int(seq) & 0xFF) if seq is not None else self._alloc_seq_locked()
+            raw = frame(int(kind) & 0xFF, sq, payload)
+            self.send_frame(raw)
+            return sq
+
+    def try_send(self, kind, payload=b"", *, seq=None):
+        if not self.is_open:
+            return None
+        try:
+            return self.send(kind, payload, seq=seq)
+        except ConnectionError:
+            return None
+
+    def send_on(self, enabled=True):
+        return self.send(ARM, arm_payload(enabled))
+
+    def send_stop(self):
+        self.cancel_stream()
+        return self.send(STOP, b"")
+
+    def send_brake(self, release=False):
+        if not release:
+            self.cancel_stream()
+        return self.send(BRAKE, brake_payload(release))
+
+    def send_driver_mask(self, driver_mask=ALL_DRIVERS_MASK):
+        m = driver_states_to_mask(driver_mask)
+        return self.send(ENABLE, bytes((m,)))
+
+    def send_all_drivers(self, enabled=True):
+        return self.send_driver_mask(ALL_DRIVERS_MASK if enabled else 0)
+
+    def send_driver_axis(self, axis_idx, enabled=None, current_mask=None):
+        base_m = self.driver_mask if current_mask is None else driver_states_to_mask(current_mask)
+        new_m = toggle_driver_mask_bit(base_m, axis_idx, enabled=enabled)
+        sq = self.send(ENABLE, bytes((new_m,)))
+        return sq, new_m
+
+    def send_bypass(self, enabled=True):
+        return self.send(BYPASS, bypass_payload(enabled))
+
+    def send_home(self, origin_steps=None):
+        return self.send(HOME, home_payload(origin_steps))
+
+    def send_home_angles(self, angles_deg, scales=None, *, ppr=None, k6_ppr=None, validate_limits=True):
+        q_cur, origin_steps = angles_to_origin_steps(
+            angles_deg, scales=scales, ppr=ppr, k6_ppr=k6_ppr, validate_limits=validate_limits
+        )
+        sq = self.send(HOME, home_payload(origin_steps))
+        return sq, origin_steps, q_cur
+
+    def start_move_stream(self, segments_or_frames, *, cmd_kind=MOVE):
+        with self.lock:
+            if not self.is_open:
+                raise ConnectionError("Chưa kết nối STM32 (cổng COM đang đóng)")
+            items = list(segments_or_frames)
+            if not items:
+                self._stream_frames = []
+                self._stream_idx = 0
+                self._stream_unacked.clear()
+                return 0
+            if isinstance(items[0], (bytes, bytearray, memoryview)):
+                frames = [bytes(x) for x in items]
+            elif int(cmd_kind) == PVT_Q46:
+                start_sq = (self.seq + 1) & 0xFF
+                frames = pack_pvt_q46_frames(items, start_seq=start_sq, as_bytes=False)
+            elif int(cmd_kind) == PVT:
+                start_sq = (self.seq + 1) & 0xFF
+                frames = pack_pvt_frames_batch(items, start_seq=start_sq, as_bytes=False)
+            else:
+                start_sq = (self.seq + 1) & 0xFF
+                frames = pack_move_frames_batch(items, start_seq=start_sq, as_bytes=False)
+            self._stream_frames = frames
+            self._stream_idx = 0
+            self._stream_unacked.clear()
+        self.service_stream()
+        return len(frames)
+
+    def service_stream(self):
+        with self.lock:
+            if not self.is_open or not self._stream_frames:
+                return 0
+            rem = len(self._stream_frames) - self._stream_idx
+            if rem <= 0:
+                self._stream_frames = []
+                self._stream_idx = 0
+                return 0
+            batch = compute_lookahead_queue_pacing_batch(
+                self._stream_mcu_queued,
+                len(self._stream_unacked),
+                rem,
+                queue_cap=QUEUE_CAP,
+                low_watermark=6,
+                high_watermark=14,
+                max_batch=8,
+            )
+            sent = 0
+            for _ in range(batch):
+                fr = bytearray(self._stream_frames[self._stream_idx])
+                sq = self._alloc_seq_locked()
+                fr[3] = sq
+                c = _ch(memoryview(fr)[2 : len(fr) - 2], 0xFFFF)
+                fr[-2] = c & 0xFF
+                fr[-1] = (c >> 8) & 0xFF
+                raw_b = bytes(fr)
+                self.send_frame(raw_b)
+                self._stream_unacked.add(sq)
+                self._stream_idx += 1
+                sent += 1
+            if self._stream_idx >= len(self._stream_frames):
+                self._stream_frames = []
+                self._stream_idx = 0
+            return sent
+
+    def run_manual_joints(
+        self,
+        current_deg,
+        target_deg,
+        *,
+        v_rps=None,
+        a_rps2=None,
+        vmax_deg_s=None,
+        amax_deg_s2=None,
+        scales=None,
+        motor_ppr=None,
+        use_pvt=False,
+    ):
+        if not self.is_open:
+            raise ConnectionError("Chưa kết nối STM32 (cổng COM đang đóng)")
+        plan = plan_and_pack_manual_move(
+            current_deg,
+            target_deg,
+            v_rps=v_rps,
+            a_rps2=a_rps2,
+            vmax_deg_s=vmax_deg_s,
+            amax_deg_s2=amax_deg_s2,
+            scales=scales,
+            motor_ppr=motor_ppr,
+            start_seq=(self.seq + 1) & 0xFF,
+            use_pvt=use_pvt,
+        )
+        if plan["frames"]:
+            self.start_move_stream(plan["frames"], cmd_kind=plan["cmd_kind"])
+        return plan
+
+    def jog_joint(self, current_deg, axis_idx, direction, step_deg=1.0, **plan_kwargs):
+        if not self.is_open:
+            raise ConnectionError("Chưa kết nối STM32 (cổng COM đang đóng)")
+        next_deg = step_jog_angles(current_deg, axis_idx, direction, step_deg=step_deg, clamp_limits=True)
+        return self.run_manual_joints(current_deg, next_deg, **plan_kwargs)
+
+    def _ingest_packet_locked(self, kind, seq, payload, stamp):
+        self.last_rx_at = stamp
+        if kind == STATUS and len(payload) in (56, 57):
+            st = parse_status(payload)
+            self.last_status = st
+            self.last_status_at = stamp
+            self.firmware_version = st.get("firmware_version")
+            self.driver_mask = int(st.get("driver_mask", 0))
+            self.on_enabled = bool(st.get("on_enabled", False))
+            self.brake_released = bool(st.get("brake_released", False))
+            if st.get("alarm_bypassed") is not None:
+                self.alarm_bypassed = bool(st["alarm_bypassed"])
+            self._stream_mcu_queued = int(st.get("queued", 0))
+            return ("status", st, stamp)
+        if kind == ACK:
+            self.two_way_verified = True
+            self.last_ping_ack = stamp
+            self._stream_unacked.discard(int(seq) & 0xFF)
+            return ("ack", int(seq) & 0xFF, payload, stamp)
+        if kind == NACK:
+            self.two_way_verified = True
+            self.last_ping_ack = stamp
+            self._stream_unacked.discard(int(seq) & 0xFF)
+            return ("nack", int(seq) & 0xFF, decode_nack_reason(payload), payload, stamp)
+        if kind == APP_VERSION_REPLY and len(payload) == 2:
+            ver = parse_app_version(payload)
+            self.app_version = ver
+            self.two_way_verified = True
+            self.last_ping_ack = stamp
+            return ("app_version", ver, stamp)
+        if kind == DISCONNECT_POSE and len(payload) == DISCONNECT_POSE_PAYLOAD_SIZE:
+            dp_info = decode_disconnect_pose_payload(payload)
+            self.last_disconnect_pose = dp_info
+            self.two_way_verified = True
+            self.last_ping_ack = stamp
+            return ("disconnect_pose", dp_info, stamp)
+        return ("packet", int(kind), int(seq) & 0xFF, payload, stamp)
+
+    def send_get_disconnect_pose(self):
+        return self.send(GET_DISCONNECT_POSE, b"")
+
+    def send_clear_disconnect_pose(self):
+        return self.send(CLEAR_DISCONNECT_POSE, b"")
+
+    def feed_rx_bytes(self, chunk, *, stamp=None):
+        """Feed raw RX bytes directly (used by background reader thread and unit tests)."""
+        import time as _tm
+
+        ts = _tm.monotonic() if stamp is None else float(stamp)
+        emitted = []
+        with self.lock:
+            packets = self._decoder.feed(chunk)
+            for kind, seq, payload in packets:
+                ev = self._ingest_packet_locked(kind, seq, payload, ts)
+                emitted.append(ev)
+                try:
+                    self.events.put_nowait(ev)
+                except Exception:
+                    if ev[0] != "status":
+                        try:
+                            self.events.get_nowait()
+                            self.events.put_nowait(ev)
+                        except Exception:
+                            pass
+        if emitted and self._stream_frames:
+            try:
+                self.service_stream()
+            except ConnectionError:
+                pass
+        return emitted
+
+    def _reader_loop(self, port, gen):
+        import time as _tm
+
+        reason = "Port closed"
+        try:
+            while self._running and gen == self.generation and is_serial_port_open(port):
+                in_w = getattr(port, "in_waiting", None)
+                if in_w is None:
+                    chunk = port.read(128)
+                elif in_w <= 0:
+                    chunk = port.read(1)
+                    if chunk:
+                        more = getattr(port, "in_waiting", 0) or 0
+                        if more > 0:
+                            chunk = chunk + port.read(255 if more >= 255 else more)
+                else:
+                    chunk = port.read(256 if in_w >= 256 else in_w)
+                if gen != self.generation:
+                    return
+                if chunk:
+                    self.feed_rx_bytes(chunk)
+                now = _tm.monotonic()
+                if self.ping_interval_s > 0.0 and (now - self.last_heartbeat_tx) >= self.ping_interval_s:
+                    self.last_heartbeat_tx = now
+                    self.send(PING)
+                if self._stream_frames:
+                    self.service_stream()
+                if not chunk:
+                    _tm.sleep(0.002)
+        except Exception as exc:
+            reason = str(exc)
+        finally:
+            with self.lock:
+                self._mark_lost_locked(port, gen, reason)
+
+    def check_watchdog(self, now=None):
+        import time as _tm
+
+        with self.lock:
+            port = self.port
+            if not self._running:
+                return False
+            if not is_serial_port_open(port):
+                self._mark_lost_locked(port, self.generation, "Cổng COM đã đóng")
+                return False
+            if self.heartbeat_timeout_s is not None and self.heartbeat_timeout_s > 0.0 and self.last_rx_at > 0.0:
+                ts = _tm.monotonic() if now is None else float(now)
+                if (ts - self.last_rx_at) > self.heartbeat_timeout_s:
+                    self._mark_lost_locked(port, self.generation, "Mất phản hồi từ STM32 (timeout)")
+                    return False
+            return True
+
+    def poll_events(self, max_events=256, *, now=None):
+        self.check_watchdog(now=now)
+        out = []
+        for _ in range(max(1, int(max_events))):
+            try:
+                out.append(self.events.get_nowait())
+            except Exception:
+                break
+        return out
+
+GonSerialLink = CompactSerialLink
+
+def pack_get_disconnect_pose(seq=0):
+    return frame(GET_DISCONNECT_POSE, int(seq) & 0xFF, b"")
+
+def pack_clear_disconnect_pose(seq=0):
+    return frame(CLEAR_DISCONNECT_POSE, int(seq) & 0xFF, b"")
+
+def disconnect_pose_payload(valid, steps, enc):
+    st_seq = tuple(int(round(float(x))) for x in steps)
+    en_seq = tuple(int(round(float(x))) for x in enc)
+    if len(st_seq) != 6 or len(en_seq) != 6:
+        raise ValueError("DISCONNECT_POSE cần đủ 6 giá trị steps và 6 giá trị enc")
+    return _st("<B6i6i").pack(1 if bool(valid) else 0, *st_seq, *en_seq)
+
+def pack_disconnect_pose_reply(valid, steps, enc, *, seq=0):
+    return frame(DISCONNECT_POSE, int(seq) & 0xFF, disconnect_pose_payload(valid, steps, enc))
+
+def decode_disconnect_pose_payload(payload, *, scales=None, ppr=None, k6_ppr=None, origin_deg=None):
+    mv = memoryview(payload)
+    if len(mv) == 57 and mv[0] == 0xA5 and mv[1] == 0x5A and mv[2] == DISCONNECT_POSE:
+        crc_exp = _ch(mv[2:55], 0xFFFF)
+        crc_got = mv[55] | (mv[56] << 8)
+        if crc_exp != crc_got:
+            raise ValueError("DISCONNECT_POSE CRC mismatch")
+        mv = mv[6:55]
+    if len(mv) != DISCONNECT_POSE_PAYLOAD_SIZE:
+        raise ValueError(f"DISCONNECT_POSE yêu cầu payload 49 byte <B6i6i> (nhận {len(mv)})")
+    u = _st("<B6i6i").unpack_from(mv, 0)
+    is_valid = bool(u[0])
+    steps_t = tuple(int(x) for x in u[1:7])
+    enc_t = tuple(int(x) for x in u[7:13])
+    _, _, sc, _tsr = _resolve_joint_limits_and_scales(scales, ppr=ppr, k6_ppr=k6_ppr)
+    step_deg = tuple(float(steps_t[i]) / sc[i] for i in range(6))
+    org = tuple(float(x) for x in (origin_deg if origin_deg is not None else getattr(_tsr, "Q_HOME_DO", (0.0, 90.0, 0.0, 0.0, -90.0, 0.0))))
+    ratios = tuple(float(x) for x in getattr(_tsr, "GEAR_RATIOS", (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)))
+    enc_cpr = float(getattr(_tsr, "ENCODER_COUNTS_PER_REV", 4000.0))
+    enc_deg = tuple(org[i] + float(enc_t[i]) * 360.0 / (ratios[i] * enc_cpr) for i in range(6))
+    return {
+        "valid": is_valid,
+        "steps": steps_t,
+        "enc": enc_t,
+        "step_deg": step_deg,
+        "enc_deg": enc_deg,
+    }
+
+parse_disconnect_pose = unpack_disconnect_pose = decode_disconnect_pose_payload
+
+def _resolve_laptop_disconnect_pose_path(path=None):
+    if path is not None:
+        return str(path)
+    import os as _os_m
+    import tempfile as _tf_m
+    return _os_m.path.join(_tf_m.gettempdir(), "stm32_robot6dof_laptop_disconnect_pose.json")
+
+def _coerce_6_deg_no_limit(seq_vals, label):
+    if seq_vals is None:
+        return None
+    vals = list(seq_vals)
+    if len(vals) != 6:
+        raise ValueError(f"{label} cần đủ 6 góc khớp K1..K6 (nhận {len(vals)})")
+    out = []
+    for i, v in enumerate(vals):
+        if isinstance(v, bool):
+            raise ValueError(f"{label} trục K{i + 1} không hợp lệ ({v!r})")
+        fv = float(str(v).strip().replace(",", ".")) if isinstance(v, str) else float(v)
+        if not _isf(fv):
+            raise ValueError(f"{label} trục K{i + 1} không hữu hạn ({v!r})")
+        out.append(fv)
+    return tuple(out)
+
+def save_laptop_disconnect_pose(step_deg, enc_deg=None, path=None):
+    import json as _js_m
+    import os as _os_m
+    import time as _tm_m
+
+    st6 = _coerce_6_deg_no_limit(step_deg, "step_deg")
+    if st6 is None:
+        raise ValueError("step_deg không được là None")
+    en6 = _coerce_6_deg_no_limit(enc_deg, "enc_deg") if enc_deg is not None else None
+    dst = _resolve_laptop_disconnect_pose_path(path)
+    parent = _os_m.path.dirname(dst)
+    if parent:
+        _os_m.makedirs(parent, exist_ok=True)
+    record = {
+        "valid": True,
+        "step_deg": list(st6),
+        "enc_deg": list(en6) if en6 is not None else None,
+        "saved_at": float(_tm_m.time()),
+    }
+    tmp = f"{dst}.{_os_m.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        _js_m.dump(record, fh, ensure_ascii=False)
+    _os_m.replace(tmp, dst)
+    return dst
+
+def load_laptop_disconnect_pose(path=None):
+    import json as _js_m
+    import os as _os_m
+
+    src = _resolve_laptop_disconnect_pose_path(path)
+    if not _os_m.path.isfile(src):
+        return None
+    try:
+        with open(src, "r", encoding="utf-8") as fh:
+            data = _js_m.load(fh)
+        if not isinstance(data, dict) or not data.get("valid", False):
+            return None
+        st6 = _coerce_6_deg_no_limit(data.get("step_deg"), "step_deg")
+        if st6 is None:
+            return None
+        raw_en = data.get("enc_deg")
+        en6 = _coerce_6_deg_no_limit(raw_en, "enc_deg") if raw_en is not None else None
+        return {
+            "valid": True,
+            "step_deg": st6,
+            "enc_deg": en6,
+            "saved_at": float(data.get("saved_at", 0.0) or 0.0),
+            "path": src,
+        }
+    except Exception:
+        return None
+
+def clear_laptop_disconnect_pose(path=None):
+    import os as _os_m
+
+    src = _resolve_laptop_disconnect_pose_path(path)
+    try:
+        if _os_m.path.exists(src):
+            _os_m.remove(src)
+            return True
+    except OSError:
+        return False
+    return False
 '''
 _EXT_DONE = False
 def __getattr__(k):

@@ -44,17 +44,13 @@ $programmerLoaders = Join-Path $programmerPlugin.FullName "tools\bin\FlashLoader
 $elf = Join-Path $debugRoot "ENCODER.elf"
 $protocol = Get-Content (Join-Path $pythonRoot "modules\protocol.py") -Raw
 $firmware = Get-Content (Join-Path $project "Core\Src\main.c") -Raw
-$firstLine = (Get-Content (Join-Path $project "Core\Src\main.c") -TotalCount 1).Trim()
-if ($firstLine -notmatch '^/\* v([1-9][0-9]*) \*/$') {
-    throw "Invalid main.c first-line application version: $firstLine"
+& python -B (Join-Path $project "tools\sync_app_version.py") | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Invalid ROBOT_APP_VERSION in Core\Inc\robot_app_version.h" }
+$versionHeader = Get-Content (Join-Path $project "Core\Inc\robot_app_version.h") -Raw
+if ($versionHeader -notmatch "#define\s+ROBOT_APP_VERSION\s+([1-9][0-9]*)u") {
+    throw "Cannot read ROBOT_APP_VERSION from Core\Inc\robot_app_version.h"
 }
 $sourceVersion = [int]$Matches[1]
-& python (Join-Path $project "tools\sync_app_version.py") | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "Cannot generate app version header" }
-$versionHeader = Get-Content (Join-Path $project "Core\Inc\robot_app_version.h") -Raw
-if ($versionHeader -notmatch "#define\s+ROBOT_APP_VERSION\s+$($sourceVersion)u") {
-    throw "Application version header differs from main.c"
-}
 if ($protocol -notmatch "FIRMWARE_VERSION\s*=\s*(\d+)") {
     throw "Cannot read Python protocol firmware version"
 }

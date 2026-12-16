@@ -6,7 +6,7 @@ Ho tro:
   * Thu muc chua cac tep .xlsx/.csv tung ky tu (nhu 1_Excel_..., 2_Excel_..., hoac thu muc tuy chon)
 - Ghep chuoi ky tu tuan tu tu Trai (+Y) sang Phai (-Y) song song truc Y de robot,
   tu dong tao cau nhac but an toan o Z_lift giua cac chu, can tam (X=400, Y=0),
-  bao toan dac tinh Z viet goc, kiem tra 100% IK 6-DOF chuan DK_robot (D6=136 mm),
+  bao toan dac tinh Z viet goc, kiem tra 100% IK 6-DOF chuan LQR/STM32 (D6=258.6148 mm),
   va xuat file .xlsx tuong thich 100% voi nut 'Nhap quy dao' cua realtime.py.
 """
 
@@ -37,9 +37,9 @@ TOOL_ROOT_DIR = TOOL_PACKAGE_DIR.parent
 DEFAULT_OUTPUT_DIR = TOOL_ROOT_DIR / "quỹ đạo sau khi ghép"
 DEFAULT_FULL_CHAR_DIR = TOOL_ROOT_DIR / "0_full kí tự"
 
-# Thong so DH chuan cua robot that (khop 100% E:\DATN\code\DK_robot\python\modules\thong_so_robot.py)
-DK_A_MM = (55.0, 320.0, 0.0, 0.0, 0.0, 0.0)
-DK_D_MM = (130.0, 0.0, 0.0, 360.0, 0.0, 136.0)
+# Thong so DH chuan LQR/STM32 (dong bo E:\DATN\LQR\mujoco\v2\thong_so_robot_ctay_rb_new5.json & bang_dh_tu_3d.csv)
+DK_A_MM = (55.0, 330.0, 0.0, 0.0, 0.0, 0.0)
+DK_D_MM = (131.0, 0.0, 0.0, 365.0, 0.0, 258.6148)
 DK_ALPHA_DO = (90.0, 0.0, 90.0, -90.0, 90.0, 0.0)
 DK_Q_MIN_DO = (-170.0, 0.0, -60.0, -180.0, -120.0, -360.0)
 DK_Q_MAX_DO = (170.0, 150.0, 90.0, 180.0, 120.0, 360.0)
@@ -61,6 +61,18 @@ _COL_RE = {
     "z": re.compile(r"^z(?:\s*\(mm\)|\s*\[mm\]|_mm|_chi_tiet_mm)?$", re.IGNORECASE),
 }
 
+_RPY_COL_RE = {
+    "rx": re.compile(r"^(?:rx|roll)(?:\s*\((?:độ|do|deg)\)|\s*\[(?:độ|do|deg)\]|_deg)?$", re.IGNORECASE),
+    "ry": re.compile(r"^(?:ry|pitch)(?:\s*\((?:độ|do|deg)\)|\s*\[(?:độ|do|deg)\]|_deg)?$", re.IGNORECASE),
+    "rz": re.compile(r"^(?:rz|yaw)(?:\s*\((?:độ|do|deg)\)|\s*\[(?:độ|do|deg)\]|_deg)?$", re.IGNORECASE),
+}
+
+_VIET_LETTER_ORDER = (
+    "a", "ă", "â", "b", "c", "d", "đ", "e", "ê", "g", "h", "i", "k", "l", "m",
+    "n", "o", "ô", "ơ", "p", "q", "r", "s", "t", "u", "ư", "v", "x", "y",
+)
+_TONE_TOKEN_ORDER = ("dau_sac", "dau_huyen", "dau_hoi", "dau_nga", "dau_nang")
+
 
 @dataclass
 class FontSourceInfo:
@@ -72,6 +84,8 @@ class FontSourceInfo:
     char_files: Dict[str, Path]
     default_z_lift: float
     z_summary: str
+    preserve_original: bool = False
+    has_rpy: bool = False
 
 
 @dataclass
@@ -85,6 +99,7 @@ class LoadedGlyph:
     z_write_min: float
     z_write_max: float
     z_lift_source: float
+    rpy_deg: Optional[np.ndarray] = None  # (N, 3) float64 if source has rx/ry/rz
 
 
 def safe_excel_stem(text: str) -> str:
@@ -120,8 +135,22 @@ def _match_xyz_cols(row: Sequence[Any]) -> Optional[Tuple[int, int, int]]:
     return cols[0], cols[1], cols[2]
 
 
-def _read_xyz_file_quick(fpath: Path) -> Tuple[np.ndarray, List[str], Optional[np.ndarray]]:
-    """Read (N, 3) XYZ points and optional per-row events & timestamps from .xlsx or .csv."""
+def _match_rpy_cols(row: Sequence[Any]) -> Optional[Tuple[int, int, int]]:
+    names = [str(v).strip() if v is not None else "" for v in row]
+    cols = []
+    for ax in ("rx", "ry", "rz"):
+        pat = _RPY_COL_RE[ax]
+        matches = [i for i, nm in enumerate(names) if nm and pat.match(nm)]
+        if len(matches) != 1:
+            return None
+        cols.append(matches[0])
+    return cols[0], cols[1], cols[2]
+
+
+def _read_xyz_file_quick(
+    fpath: Path,
+) -> Tuple[np.ndarray, List[str], Optional[np.ndarray], Optional[np.ndarray]]:
+    """Read (N, 3) XYZ points, optional events, timestamps, and optional (N, 3) RPY degrees from .xlsx or .csv."""
     suf = fpath.suffix.lower()
     if suf == ".csv":
         with fpath.open("r", encoding="utf-8-sig", newline="") as fh:
@@ -130,23 +159,28 @@ def _read_xyz_file_quick(fpath: Path) -> Tuple[np.ndarray, List[str], Optional[n
         if not rows:
             raise ValueError(f"Tệp CSV rỗng: {fpath.name}")
         cols = _match_xyz_cols(rows[0])
+        rpy_cols = _match_rpy_cols(rows[0]) if cols is not None else None
         start_r = 1 if cols is not None else 0
         if cols is None:
             cols = (0, 1, 2)
         pts_l = []
+        rpy_l = []
         for r in rows[start_r:]:
             if len(r) <= max(cols):
                 continue
             pts_l.append([float(str(r[c]).strip().replace(",", ".")) for c in cols])
+            if rpy_cols is not None and len(r) > max(rpy_cols) and not any(_is_blank(r[c]) for c in rpy_cols):
+                rpy_l.append([float(str(r[c]).strip().replace(",", ".")) for c in rpy_cols])
         pts = np.asarray(pts_l, dtype=np.float64)
-        return pts, ["WRITE"] * len(pts), None
+        rpy_arr = np.asarray(rpy_l, dtype=np.float64) if rpy_cols is not None and len(rpy_l) == len(pts) else None
+        return pts, ["WRITE"] * len(pts), None, rpy_arr
 
     from openpyxl import load_workbook
 
     wb = load_workbook(fpath, read_only=True, data_only=True)
     try:
         target_ws = None
-        for prefer in ("XYZ_SPLINE", "POINTS_XYZ_MM"):
+        for prefer in ("XYZ_SPLINE", "POINTS_XYZ_MM", "QUY_DAO"):
             if prefer in wb.sheetnames:
                 target_ws = wb[prefer]
                 break
@@ -167,14 +201,19 @@ def _read_xyz_file_quick(fpath: Path) -> Tuple[np.ndarray, List[str], Optional[n
             raise ValueError(f"File Excel '{fpath.name}' không có dữ liệu tọa độ.")
         cols = _match_xyz_cols(raw_rows[0])
         has_hdr = cols is not None
+        rpy_cols = _match_rpy_cols(raw_rows[0]) if has_hdr else None
         if cols is None:
             cols = (0, 1, 2)
         pts_l = []
+        rpy_l = []
         for r in raw_rows[1 if has_hdr else 0 :]:
             if len(r) <= max(cols) or any(_is_blank(r[c]) for c in cols):
                 continue
             pts_l.append([float(str(r[c]).strip().replace(",", ".")) for c in cols])
+            if rpy_cols is not None and len(r) > max(rpy_cols) and not any(_is_blank(r[c]) for c in rpy_cols):
+                rpy_l.append([float(str(r[c]).strip().replace(",", ".")) for c in rpy_cols])
         pts = np.asarray(pts_l, dtype=np.float64)
+        rpy_arr = np.asarray(rpy_l, dtype=np.float64) if rpy_cols is not None and len(rpy_l) == len(pts) else None
 
         events: Optional[List[str]] = None
         times: Optional[np.ndarray] = None
@@ -196,7 +235,7 @@ def _read_xyz_file_quick(fpath: Path) -> Tuple[np.ndarray, List[str], Optional[n
                             times = None
         if events is None:
             events = _infer_events_from_xyz(pts)
-        return pts, events, times
+        return pts, events, times, rpy_arr
     finally:
         wb.close()
 
@@ -236,30 +275,39 @@ def _infer_events_from_xyz(pts: np.ndarray) -> List[str]:
     return events
 
 
-def load_glyph_from_file(ch: str, fpath: Path) -> LoadedGlyph:
-    pts, events, _ = _read_xyz_file_quick(fpath)
+def load_glyph_from_file(ch: str, fpath: Path, preserve_original: bool = False) -> LoadedGlyph:
+    pts, events, _, rpy_arr = _read_xyz_file_quick(fpath)
     if len(pts) < 2 or not np.all(np.isfinite(pts)):
         raise ValueError(f"Tệp '{fpath.name}' không đủ điểm XYZ hợp lệ.")
 
     n = len(pts)
-    w_mask = np.array([str(ev).upper().startswith("WRITE") for ev in events], dtype=bool)
-    if not np.any(w_mask):
-        z_max = float(np.max(pts[:, 2]))
-        z_min = float(np.min(pts[:, 2]))
-        w_mask = pts[:, 2] <= (z_min + max(0.5, 0.4 * (z_max - z_min)))
+    if preserve_original or rpy_arr is not None:
+        # Bo chu 6D goc (vd: thu muc 'new'): Z <= 0 la net viet, Z > 0 la nhac/chuyen net
+        w_mask = pts[:, 2] <= 0.0
         if not np.any(w_mask):
-            w_mask[:] = True
+            z_min = float(np.min(pts[:, 2]))
+            w_mask = pts[:, 2] <= (z_min + 0.5)
+        events = ["WRITE" if bool(w) else "ROBOT_TRANSIT" for w in w_mask]
+        c_start, c_end = 0, n
+    else:
+        w_mask = np.array([str(ev).upper().startswith("WRITE") for ev in events], dtype=bool)
+        if not np.any(w_mask):
+            z_max = float(np.max(pts[:, 2]))
+            z_min = float(np.min(pts[:, 2]))
+            w_mask = pts[:, 2] <= (z_min + max(0.5, 0.4 * (z_max - z_min)))
+            if not np.any(w_mask):
+                w_mask[:] = True
 
-    w_indices = np.flatnonzero(w_mask)
-    first_w = int(w_indices[0])
-    last_w = int(w_indices[-1])
+        w_indices = np.flatnonzero(w_mask)
+        first_w = int(w_indices[0])
+        last_w = int(w_indices[-1])
 
-    c_start = first_w
-    while c_start > 0 and str(events[c_start - 1]).upper() != "ROBOT_ENTRY_LOWER":
-        c_start -= 1
-    c_end = last_w + 1
-    while c_end < n and str(events[c_end]).upper() != "ROBOT_EXIT_LIFT":
-        c_end += 1
+        c_start = first_w
+        while c_start > 0 and str(events[c_start - 1]).upper() != "ROBOT_ENTRY_LOWER":
+            c_start -= 1
+        c_end = last_w + 1
+        while c_end < n and str(events[c_end]).upper() != "ROBOT_EXIT_LIFT":
+            c_end += 1
 
     z_w = pts[w_mask, 2]
     zw_min = float(np.min(z_w))
@@ -278,7 +326,22 @@ def load_glyph_from_file(ch: str, fpath: Path) -> LoadedGlyph:
         z_write_min=zw_min,
         z_write_max=zw_max,
         z_lift_source=z_lift_src,
+        rpy_deg=rpy_arr,
     )
+
+
+def _sort_glyph_tokens(tokens: Sequence[str]) -> List[str]:
+    order_map = {ch: i for i, ch in enumerate(_VIET_LETTER_ORDER)}
+    tone_map = {t: 100 + i for i, t in enumerate(_TONE_TOKEN_ORDER)}
+
+    def _key(tok: str) -> Tuple[int, str]:
+        if tok in order_map:
+            return (order_map[tok], tok)
+        if tok in tone_map:
+            return (tone_map[tok], tok)
+        return (200, tok)
+
+    return sorted(tokens, key=_key)
 
 
 def scan_folder_glyphs(folder_path: Path) -> FontSourceInfo:
@@ -313,20 +376,31 @@ def scan_folder_glyphs(folder_path: Path) -> FontSourceInfo:
             if tok and tok not in char_files:
                 char_files[tok] = fp
 
-    chars = sorted(char_files.keys())
+    chars = _sort_glyph_tokens(list(char_files.keys()))
     if not chars:
         raise ValueError(f"Thư mục '{folder_path.name}' không chứa tệp .xlsx/.csv ký tự hay thư viện JSON nào.")
 
-    sample_g = load_glyph_from_file(chars[0], char_files[chars[0]])
+    is_new_preserve = folder_path.name.lower() == "new"
+    sample_g = load_glyph_from_file(chars[0], char_files[chars[0]], preserve_original=is_new_preserve)
+    has_rpy = sample_g.rpy_deg is not None
+    preserve_original = is_new_preserve or has_rpy
+
     zw_lo = sample_g.z_write_min
     zw_hi = sample_g.z_write_max
-    z_lift = round(sample_g.z_lift_source, 2)
-    if abs(zw_hi - zw_lo) < 0.05:
-        z_summary = f"Z viết cố định {zw_lo:g} mm, nhấc {z_lift:g} mm"
+    z_lift = round(max(15.0, sample_g.z_lift_source) if preserve_original else sample_g.z_lift_source, 2)
+    if preserve_original:
+        n_letters = sum(1 for c in chars if not c.startswith("dau_"))
+        n_tones = sum(1 for c in chars if c.startswith("dau_"))
+        tone_note = f" + {n_tones} dấu" if n_tones else ""
+        z_summary = f"Giữ nguyên gốc 6D (chỉ chỉnh độ cao nhấc Z_lift, mặc định {z_lift:g} mm)"
+        label = f"{folder_path.name} [{n_letters} chữ{tone_note} | Giữ nguyên gốc — chỉ chỉnh Z_lift]"
     else:
-        z_summary = f"Z viết [{zw_lo:g}..{zw_hi:g}] mm, nhấc {z_lift:g} mm"
+        if abs(zw_hi - zw_lo) < 0.05:
+            z_summary = f"Z viết cố định {zw_lo:g} mm, nhấc {z_lift:g} mm"
+        else:
+            z_summary = f"Z viết [{zw_lo:g}..{zw_hi:g}] mm, nhấc {z_lift:g} mm"
+        label = f"{folder_path.name} [{len(chars)} chữ | {z_summary}]"
 
-    label = f"{folder_path.name} [{len(chars)} chữ | {z_summary}]"
     return FontSourceInfo(
         key=str(folder_path.resolve()),
         label=label,
@@ -336,6 +410,8 @@ def scan_folder_glyphs(folder_path: Path) -> FontSourceInfo:
         char_files=char_files,
         default_z_lift=z_lift,
         z_summary=z_summary,
+        preserve_original=preserve_original,
+        has_rpy=has_rpy,
     )
 
 
@@ -367,7 +443,7 @@ def discover_font_sources(root_dir: Path = TOOL_ROOT_DIR) -> List[FontSourceInfo
 
 
 # ==============================================================================
-# Analytical 6-DOF Kinematics matching DK_robot (D6 = 136.0 mm)
+# Analytical 6-DOF Kinematics matching LQR/STM32 (D6 = 258.6148 mm)
 # ==============================================================================
 
 def _wrap_rad(x: float) -> float:
@@ -456,7 +532,7 @@ def _ik_8_dk(R: List[List[float]], p: Sequence[float], q_cur: Sequence[float]) -
 
 
 def fk_batch_dk(Q_rad: np.ndarray) -> np.ndarray:
-    """Fast vectorized TCP XYZ for DK_robot DH parameters (D6=136 mm)."""
+    """Fast vectorized TCP XYZ for LQR/STM32 DH parameters (D6=258.6148 mm)."""
     q = np.asarray(Q_rad, dtype=np.float64)
     if q.ndim == 1:
         q = q[None, :]
@@ -482,19 +558,24 @@ def fk_batch_dk(Q_rad: np.ndarray) -> np.ndarray:
     return out
 
 
-def verify_ik_6dof_dk(points: np.ndarray) -> Dict[str, Any]:
-    """Solve continuous DP 6-DOF IK using DK_robot parameters (D6=136 mm) and return diagnostics."""
+def verify_ik_6dof_dk(points: np.ndarray, rpy_deg: Optional[np.ndarray] = None) -> Dict[str, Any]:
+    """Solve continuous DP 6-DOF IK using LQR/STM32 parameters (D6=258.6148 mm) and return diagnostics."""
     pts = np.asarray(points, dtype=np.float64)
     n = len(pts)
     if n == 0:
         raise ValueError("Chuỗi điểm trống.")
-    R = _rpy_deg_to_R(*DK_RPY_DEFAULT_DO)
+    R_def = _rpy_deg_to_R(*DK_RPY_DEFAULT_DO)
+    R_list = (
+        [_rpy_deg_to_R(float(r[0]), float(r[1]), float(r[2])) for r in rpy_deg]
+        if rpy_deg is not None
+        else [R_def] * n
+    )
     q0 = [math.radians(x) for x in DK_Q_HOME_DO]
 
     cands: List[Optional[np.ndarray]] = []
     errors: List[Tuple[int, str]] = []
     for k in range(n):
-        sols, reason = _ik_8_dk(R, pts[k].tolist(), q0)
+        sols, reason = _ik_8_dk(R_list[k], pts[k].tolist(), q0)
         if not sols:
             errors.append((k, reason))
             cands.append(None)
@@ -535,7 +616,7 @@ def verify_ik_6dof_dk(points: np.ndarray) -> Dict[str, Any]:
 
     q_cur = q0
     for k in range(n):
-        sols, _ = _ik_8_dk(R, pts[k].tolist(), q_cur)
+        sols, _ = _ik_8_dk(R_list[k], pts[k].tolist(), q_cur)
         Q[k] = min(sols, key=lambda q: sum((a - b) ** 2 for a, b in zip(q, Q[k])))
         q_cur = Q[k].tolist()
 
@@ -619,8 +700,10 @@ def _append_points_dedup(
     char_idx: int,
     event_name: str,
     min_dist_mm: float = 0.005,
+    rpy_out: Optional[List[List[float]]] = None,
+    new_rpy: Optional[np.ndarray] = None,
 ) -> None:
-    for p in new_pts:
+    for i, p in enumerate(new_pts):
         px, py, pz = float(p[0]), float(p[1]), float(p[2])
         if pts_out:
             lx, ly, lz = pts_out[-1]
@@ -628,6 +711,23 @@ def _append_points_dedup(
                 continue
         pts_out.append([px, py, pz])
         meta_out.append((ch, char_idx, event_name))
+        if rpy_out is not None:
+            if new_rpy is not None and len(new_rpy) > i:
+                rpy_out.append([float(new_rpy[i, 0]), float(new_rpy[i, 1]), float(new_rpy[i, 2])])
+            else:
+                rpy_out.append(list(DK_RPY_DEFAULT_DO))
+
+
+def _interp_rpy_quintic(rpy_start: np.ndarray, rpy_end: np.ndarray, n_pts: int) -> np.ndarray:
+    if n_pts <= 0:
+        return np.empty((0, 3), dtype=np.float64)
+    if n_pts == 1:
+        return np.asarray(rpy_end, dtype=np.float64)[None, :]
+    us = np.linspace(0.0, 1.0, n_pts)
+    s = us * us * us * (10.0 + us * (-15.0 + 6.0 * us))
+    r0 = np.asarray(rpy_start, dtype=np.float64)
+    r1 = np.asarray(rpy_end, dtype=np.float64)
+    return r0[None, :] + s[:, None] * (r1 - r0)[None, :]
 
 
 def _resample_body_max_step(
@@ -660,6 +760,138 @@ def _resample_body_max_step(
 # Main Stitching Pipeline (Folder Excel/CSV & Folder JSON+CSV 0_full kí tự)
 # ==============================================================================
 
+_TONE_KEY_TO_FILE_TOKEN = {
+    "sac": "dau_sac",
+    "huyen": "dau_huyen",
+    "hoi": "dau_hoi",
+    "nga": "dau_nga",
+    "nang": "dau_nang",
+}
+
+
+def _tokenize_folder_text(
+    text: str, char_files: Dict[str, Path]
+) -> Tuple[List[Optional[Tuple[str, Optional[str]]]], List[str]]:
+    """Parse input string into folder tokens (base_token, optional_tone_token).
+
+    Supports:
+    - Direct characters in char_files (e.g. a, ă, â, đ, ê, ô, ơ, ư...)
+    - Accented Vietnamese characters (e.g. á -> ('a', 'dau_sac'), ệ -> ('ê', 'dau_nang'))
+      whenever the folder contains the corresponding DAU_*.xlsx files.
+    - Explicit bracketed tokens like [dau_sac].
+    """
+    tokens: List[Optional[Tuple[str, Optional[str]]]] = []
+    missing: List[str] = []
+    txt = unicodedata.normalize("NFC", text)
+    i = 0
+    n = len(txt)
+    while i < n:
+        ch = txt[i]
+        if ch.isspace():
+            if tokens and tokens[-1] is not None:
+                tokens.append(None)
+            i += 1
+            continue
+        if ch == "[":
+            end_b = txt.find("]", i + 1)
+            if end_b > i + 1:
+                tok = txt[i + 1 : end_b].strip().lower()
+                if tok in char_files:
+                    tokens.append((tok, None))
+                else:
+                    if f"[{tok}]" not in missing:
+                        missing.append(f"[{tok}]")
+                    tokens.append((tok, None))
+                i = end_b + 1
+                continue
+        ch_low = ch.lower()
+        if ch_low in char_files:
+            tokens.append((ch_low, None))
+            i += 1
+            continue
+        # Try decomposing accented Vietnamese letter into (base, tone)
+        base_ch, tone_name = fcl.parse_vietnamese_char(ch_low)
+        tone_tok = _TONE_KEY_TO_FILE_TOKEN.get(tone_name) if tone_name else None
+        if base_ch in char_files and tone_tok is not None and tone_tok in char_files:
+            tokens.append((base_ch, tone_tok))
+            i += 1
+            continue
+        if ch not in missing:
+            missing.append(ch)
+        tokens.append((ch_low, None))
+        i += 1
+    while tokens and tokens[-1] is None:
+        tokens.pop()
+    return tokens, missing
+
+
+def _scale_lift_z_preserve(pts: np.ndarray, eff_z_lift: float) -> np.ndarray:
+    """Scale only pen-lift points (Z > 0) so peak maps to eff_z_lift; keep writing Z <= 0 untouched."""
+    out = pts.copy()
+    pos_mask = out[:, 2] > 0.0
+    if np.any(pos_mask):
+        pos_max = float(np.max(out[pos_mask, 2]))
+        if pos_max > 0.2 and abs(eff_z_lift - pos_max) > 0.05:
+            out[pos_mask, 2] = out[pos_mask, 2] * (eff_z_lift / pos_max)
+    return out
+
+
+def _place_tone_on_base_preserve(
+    tone_glyph: LoadedGlyph,
+    tone_tok: str,
+    base_pts: np.ndarray,
+    base_wmask: np.ndarray,
+    eff_z_lift: float,
+) -> Dict[str, Any]:
+    """Attach a DAU_*.xlsx tone mark above (or below for dau_nang) a baseline-aligned base letter."""
+    c0, c1 = tone_glyph.core_slice
+    t_pts = _scale_lift_z_preserve(tone_glyph.points[c0:c1], eff_z_lift)
+    t_evs = list(tone_glyph.events[c0:c1])
+    t_wm = tone_glyph.write_mask[c0:c1].copy()
+    t_rpy = tone_glyph.rpy_deg[c0:c1].copy() if tone_glyph.rpy_deg is not None else None
+
+    tw = t_pts[t_wm]
+    tx_lo, tx_hi = float(tw[:, 0].min()), float(tw[:, 0].max())
+    ty_lo, ty_hi = float(tw[:, 1].min()), float(tw[:, 1].max())
+    th = max(tx_hi - tx_lo, 1e-6)
+    tw_span = max(ty_hi - ty_lo, 1e-6)
+
+    if tone_tok == "dau_nang":
+        target_h, max_w = 10.0, 12.0
+    else:
+        target_h, max_w = 16.0, 26.0
+    sc = min(target_h / th, max_w / tw_span)
+
+    tcx = 0.5 * (tx_lo + tx_hi)
+    tcy = 0.5 * (ty_lo + ty_hi)
+    t_pts[:, 0] = (t_pts[:, 0] - tcx) * sc
+    t_pts[:, 1] = (t_pts[:, 1] - tcy) * sc
+
+    tw_s = t_pts[t_wm]
+    tx_lo_s, tx_hi_s = float(tw_s[:, 0].min()), float(tw_s[:, 0].max())
+
+    bw = base_pts[base_wmask]
+    bx_lo, bx_hi = float(bw[:, 0].min()), float(bw[:, 0].max())
+    by_mid = 0.5 * (float(bw[:, 1].min()) + float(bw[:, 1].max()))
+
+    gap_x = 6.0
+    if tone_tok == "dau_nang":
+        dx_t = (bx_lo - gap_x) - tx_hi_s
+    else:
+        dx_t = (bx_hi + gap_x) - tx_lo_s
+    dy_t = by_mid
+
+    t_pts[:, 0] += dx_t
+    t_pts[:, 1] += dy_t
+    return {
+        "char": tone_tok,
+        "pts": t_pts,
+        "events": t_evs,
+        "wmask": t_wm,
+        "rpy": t_rpy,
+    }
+
+
 def _build_folder_placed_items(
     text: str,
     src_info: FontSourceInfo,
@@ -674,21 +906,7 @@ def _build_folder_placed_items(
     align_mode: str,
     step_mm: float,
 ) -> Tuple[List[Dict[str, Any]], float]:
-    tokens: List[Optional[str]] = []
-    missing: List[str] = []
-    for raw_ch in text:
-        if raw_ch.isspace():
-            if tokens and tokens[-1] is not None:
-                tokens.append(None)
-            continue
-        ch_low = raw_ch.lower()
-        if ch_low not in src_info.char_files:
-            if ch_low not in missing:
-                missing.append(raw_ch)
-        tokens.append(ch_low)
-
-    while tokens and tokens[-1] is None:
-        tokens.pop()
+    tokens, missing = _tokenize_folder_text(text, src_info.char_files)
     if not tokens:
         raise ValueError("Chuỗi ký tự rỗng.")
     if missing:
@@ -699,10 +917,16 @@ def _build_folder_placed_items(
             "(Hoặc chọn thư mục '0_full kí tự' để ghép đủ 29 chữ cái & dấu tiếng Việt.)"
         )
 
+    preserve = bool(src_info.preserve_original)
     glyph_cache: Dict[str, LoadedGlyph] = {}
-    for tok in tokens:
-        if tok is not None and tok not in glyph_cache:
-            glyph_cache[tok] = load_glyph_from_file(tok, src_info.char_files[tok])
+    for item_tok in tokens:
+        if item_tok is None:
+            continue
+        base_tok, tone_tok = item_tok
+        if base_tok not in glyph_cache:
+            glyph_cache[base_tok] = load_glyph_from_file(base_tok, src_info.char_files[base_tok], preserve_original=preserve)
+        if tone_tok is not None and tone_tok not in glyph_cache:
+            glyph_cache[tone_tok] = load_glyph_from_file(tone_tok, src_info.char_files[tone_tok], preserve_original=preserve)
 
     eff_z_lift = float(src_info.default_z_lift if z_lift is None else z_lift)
     max_zw = max(g.z_write_max for g in glyph_cache.values())
@@ -714,21 +938,61 @@ def _build_folder_placed_items(
     placed_items: List[Dict[str, Any]] = []
     y_cursor = 0.0
     prev_was_char = False
+    eff_spacing = 8.0 if preserve else float(spacing_mm)
+    eff_word_gap = 20.0 if preserve else float(word_gap_mm)
+    n_non_space = sum(1 for t in tokens if t is not None)
 
-    for tok in tokens:
-        if tok is None:
+    for item_tok in tokens:
+        if item_tok is None:
             if prev_was_char:
-                y_cursor -= word_gap_mm
+                y_cursor -= eff_word_gap
                 prev_was_char = False
             continue
         if prev_was_char:
-            y_cursor -= spacing_mm
+            y_cursor -= eff_spacing
 
+        tok, tone_tok = item_tok
         g = glyph_cache[tok]
         c0, c1 = g.core_slice
         core_pts = g.points[c0:c1].copy()
         core_events = list(g.events[c0:c1])
         core_wmask = g.write_mask[c0:c1].copy()
+        core_rpy = g.rpy_deg[c0:c1].copy() if g.rpy_deg is not None else None
+
+        if preserve:
+            # Giu nguyen 100% kich thuoc XY goc, diem goc, Z viet (Z <= 0) va goc Rx/Ry/Rz;
+            # chi dieu chinh do cao nhac but Z > 0 theo eff_z_lift va can thang day chu (baseline).
+            scaled_pts = _scale_lift_z_preserve(core_pts, eff_z_lift)
+            w_scaled = scaled_pts[core_wmask]
+            x_lo_s = float(w_scaled[:, 0].min())
+            y_hi_s = float(w_scaled[:, 1].max())
+            y_lo_s = float(w_scaled[:, 1].min())
+            char_w_s = y_hi_s - y_lo_s
+
+            # Can thang hang theo day chu (baseline X = 0, sau do dich chung ve 368.5 mm)
+            if n_non_space > 1 or tone_tok is not None:
+                scaled_pts[:, 0] -= x_lo_s
+                dy_shift = y_cursor - y_hi_s
+                scaled_pts[:, 1] += dy_shift
+                y_cursor = y_cursor - char_w_s
+            prev_was_char = True
+
+            placed_items.append(
+                {
+                    "char": tok,
+                    "pts": scaled_pts,
+                    "events": core_events,
+                    "wmask": core_wmask,
+                    "rpy": core_rpy,
+                }
+            )
+            if tone_tok is not None:
+                placed_items.append(
+                    _place_tone_on_base_preserve(
+                        glyph_cache[tone_tok], tone_tok, scaled_pts, core_wmask, eff_z_lift
+                    )
+                )
+            continue
 
         w_pts = core_pts[core_wmask]
         x_min_raw, x_max_raw = float(w_pts[:, 0].min()), float(w_pts[:, 0].max())
@@ -780,6 +1044,7 @@ def _build_folder_placed_items(
                 "pts": scaled_pts,
                 "events": core_events,
                 "wmask": core_wmask,
+                "rpy": None,
             }
         )
 
@@ -816,12 +1081,14 @@ def stitch_text_from_source(
     else:
         src_info = scan_folder_glyphs(Path(source))
 
-    if spacing_mm < 0.0:
-        raise ValueError("Khoảng cách giữa các chữ (spacing_mm) phải >= 0 mm.")
-    if size_mode == "target_width" and not (5.0 <= char_width_mm <= 200.0):
-        raise ValueError("Bề rộng chuẩn chữ phải trong [5, 200] mm.")
-    if size_mode == "scale_percent" and not (10.0 <= scale_percent <= 300.0):
-        raise ValueError("Tỷ lệ scale (%) phải trong [10, 300]%.")
+    preserve = bool(src_info.preserve_original)
+    if not preserve:
+        if spacing_mm < 0.0:
+            raise ValueError("Khoảng cách giữa các chữ (spacing_mm) phải >= 0 mm.")
+        if size_mode == "target_width" and not (5.0 <= char_width_mm <= 200.0):
+            raise ValueError("Bề rộng chuẩn chữ phải trong [5, 200] mm.")
+        if size_mode == "scale_percent" and not (10.0 <= scale_percent <= 300.0):
+            raise ValueError("Tỷ lệ scale (%) phải trong [10, 300]%.")
 
     w_gap = max(14.0, spacing_mm * 2.4) if word_gap_mm is None else float(word_gap_mm)
 
@@ -859,26 +1126,44 @@ def stitch_text_from_source(
             step_mm=step_mm,
         )
 
-    # Center entire phrase write bounding box at (center_x=400.0, center_y=0.0)
+    # Center phrase write bounding box
     all_w_pts = np.vstack([it["pts"][it["wmask"]] for it in placed_items])
     wx_min, wx_max = float(all_w_pts[:, 0].min()), float(all_w_pts[:, 0].max())
     wy_min, wy_max = float(all_w_pts[:, 1].min()), float(all_w_pts[:, 1].max())
-    gx_shift = float(center_x) - 0.5 * (wx_min + wx_max)
-    gy_shift = float(center_y) - 0.5 * (wy_min + wy_max)
+    if preserve:
+        if len(placed_items) == 1:
+            # 1 chu don khong dau: giu nguyen toa do X, Y goc 100%
+            gx_shift = 0.0
+            gy_shift = 0.0
+        else:
+            # Nhieu chu hoac chu co dau: da can thang baseline X=0 -> dua baseline ve 368.5 mm (clamped an toan)
+            gx_shift = min(368.5, 485.0 - wx_max)
+            gy_shift = float(center_y) - 0.5 * (wy_min + wy_max)
+    else:
+        gx_shift = float(center_x) - 0.5 * (wx_min + wx_max)
+        gy_shift = float(center_y) - 0.5 * (wy_min + wy_max)
 
     for it in placed_items:
         it["pts"][:, 0] += gx_shift
         it["pts"][:, 1] += gy_shift
 
-    # Stitch continuous 3D path with C2 entry lower, inter-character lift bridges, and exit lift
+    has_rpy = any(it.get("rpy") is not None for it in placed_items)
+    rpy_def_row = np.asarray(DK_RPY_DEFAULT_DO, dtype=np.float64)
+
+    # Stitch continuous 3D/6D path with C2 entry lower, inter-character lift bridges, and exit lift
     pts_list: List[List[float]] = []
     meta_list: List[Tuple[str, int, str]] = []
+    rpy_list: Optional[List[List[float]]] = [] if has_rpy else None
 
     for idx_c, it in enumerate(placed_items, 1):
         ch = it["char"]
         c_pts = it["pts"]
         c_evs = it["events"]
+        c_rpy = it.get("rpy")
+        if has_rpy and c_rpy is None:
+            c_rpy = np.tile(rpy_def_row, (len(c_pts), 1))
         p_first = c_pts[0]
+        r_first = c_rpy[0] if c_rpy is not None else rpy_def_row
 
         if idx_c == 1:
             ramp_in = _quintic_ramp_xyz(
@@ -886,45 +1171,58 @@ def stitch_text_from_source(
                 include_start=True, include_end=False, step_max_mm=1.6,
             )
             if len(ramp_in):
-                _append_points_dedup(pts_list, meta_list, ramp_in, ch, idx_c, "ROBOT_ENTRY_LOWER")
+                r_in = np.tile(r_first, (len(ramp_in), 1)) if has_rpy else None
+                _append_points_dedup(pts_list, meta_list, ramp_in, ch, idx_c, "ROBOT_ENTRY_LOWER", rpy_out=rpy_list, new_rpy=r_in)
         else:
-            prev_ch = placed_items[idx_c - 2]["char"]
-            prev_end = placed_items[idx_c - 2]["pts"][-1]
+            prev_it = placed_items[idx_c - 2]
+            prev_ch = prev_it["char"]
+            prev_end = prev_it["pts"][-1]
+            prev_rpy_arr = prev_it.get("rpy")
+            r_prev_end = prev_rpy_arr[-1] if prev_rpy_arr is not None else rpy_def_row
+
             ramp_up = _quintic_ramp_xyz(
                 prev_end[0], prev_end[1], prev_end[2], eff_z_lift,
                 include_start=False, include_end=True, step_max_mm=1.6,
             )
             if len(ramp_up):
-                _append_points_dedup(pts_list, meta_list, ramp_up, prev_ch, idx_c - 1, "ROBOT_EXIT_LIFT")
+                r_up = np.tile(r_prev_end, (len(ramp_up), 1)) if has_rpy else None
+                _append_points_dedup(pts_list, meta_list, ramp_up, prev_ch, idx_c - 1, "ROBOT_EXIT_LIFT", rpy_out=rpy_list, new_rpy=r_up)
             bridge = _bridge_xy_at_z(
                 (prev_end[0], prev_end[1]), (p_first[0], p_first[1]), eff_z_lift, step_mm=step_mm
             )
             if len(bridge):
-                _append_points_dedup(pts_list, meta_list, bridge, f"{prev_ch}->{ch}", idx_c, "INTER_CHARACTER_BRIDGE")
+                r_br = _interp_rpy_quintic(r_prev_end, r_first, len(bridge)) if has_rpy else None
+                _append_points_dedup(pts_list, meta_list, bridge, f"{prev_ch}->{ch}", idx_c, "INTER_CHARACTER_BRIDGE", rpy_out=rpy_list, new_rpy=r_br)
             ramp_dn = _quintic_ramp_xyz(
                 p_first[0], p_first[1], eff_z_lift, p_first[2],
                 include_start=False, include_end=False, step_max_mm=1.6,
             )
             if len(ramp_dn):
-                _append_points_dedup(pts_list, meta_list, ramp_dn, ch, idx_c, "ROBOT_ENTRY_LOWER")
+                r_dn = np.tile(r_first, (len(ramp_dn), 1)) if has_rpy else None
+                _append_points_dedup(pts_list, meta_list, ramp_dn, ch, idx_c, "ROBOT_ENTRY_LOWER", rpy_out=rpy_list, new_rpy=r_dn)
 
-        for p_row, ev_row in zip(c_pts, c_evs):
-            _append_points_dedup(pts_list, meta_list, p_row[None, :], ch, idx_c, str(ev_row))
+        for row_i, (p_row, ev_row) in enumerate(zip(c_pts, c_evs)):
+            r_row = c_rpy[row_i : row_i + 1] if c_rpy is not None else None
+            _append_points_dedup(pts_list, meta_list, p_row[None, :], ch, idx_c, str(ev_row), rpy_out=rpy_list, new_rpy=r_row)
 
     last_it = placed_items[-1]
     p_final = last_it["pts"][-1]
+    last_rpy_arr = last_it.get("rpy")
+    r_final = last_rpy_arr[-1] if last_rpy_arr is not None else rpy_def_row
     ramp_out = _quintic_ramp_xyz(
         p_final[0], p_final[1], p_final[2], eff_z_lift,
         include_start=False, include_end=True, step_max_mm=1.6,
     )
     if len(ramp_out):
-        _append_points_dedup(pts_list, meta_list, ramp_out, last_it["char"], len(placed_items), "ROBOT_EXIT_LIFT")
+        r_out = np.tile(r_final, (len(ramp_out), 1)) if has_rpy else None
+        _append_points_dedup(pts_list, meta_list, ramp_out, last_it["char"], len(placed_items), "ROBOT_EXIT_LIFT", rpy_out=rpy_list, new_rpy=r_out)
 
     pts_arr = np.asarray(pts_list, dtype=np.float64)
+    rpy_arr = np.asarray(rpy_list, dtype=np.float64) if (has_rpy and rpy_list is not None) else None
     if len(pts_arr) < 3:
         raise ValueError("Chuỗi tọa độ ghép có quá ít điểm (< 3).")
 
-    ik_res = verify_ik_6dof_dk(pts_arr)
+    ik_res = verify_ik_6dof_dk(pts_arr, rpy_deg=rpy_arr)
 
     dists = np.r_[0.0, np.linalg.norm(np.diff(pts_arr, axis=0), axis=1)]
     dt_steps = np.where(dists > 1e-6, np.maximum(0.03, dists / 28.0), 0.03)
@@ -941,12 +1239,20 @@ def stitch_text_from_source(
     q_deg = ik_res["q_deg"]
     for i in range(len(pts_arr)):
         ch_m, cid_m, ev_m = meta_list[i]
+        rx_v, ry_v, rz_v = (
+            (float(rpy_arr[i, 0]), float(rpy_arr[i, 1]), float(rpy_arr[i, 2]))
+            if rpy_arr is not None
+            else DK_RPY_DEFAULT_DO
+        )
         detail_rows.append(
             {
                 "point_index": i + 1,
                 "X_mm": float(pts_arr[i, 0]),
                 "Y_mm": float(pts_arr[i, 1]),
                 "Z_mm": float(pts_arr[i, 2]),
+                "Rx_deg": rx_v,
+                "Ry_deg": ry_v,
+                "Rz_deg": rz_v,
                 "time_s": float(times[i]),
                 "step_distance_mm": float(dists[i]),
                 "Z_video_realtime_mm": float(pts_arr[i, 2]),
@@ -968,7 +1274,10 @@ def stitch_text_from_source(
         "source_label": src_info.label,
         "source_kind": src_info.kind,
         "source_path": str(src_info.path),
+        "preserve_original": preserve,
+        "has_rpy": bool(has_rpy),
         "points": pts_arr,
+        "rpy_deg": rpy_arr,
         "rows": detail_rows,
         "char_count": len(placed_items),
         "point_count": len(pts_arr),
@@ -989,7 +1298,7 @@ def stitch_text_from_source(
 
 
 def export_stitched_xlsx(stitched: Dict[str, Any], out_path: Path | str) -> Path:
-    """Export stitched trajectory to .xlsx fully compatible with DK_robot/python/realtime.py."""
+    """Export stitched trajectory to .xlsx fully compatible with DK_robot/STM32 realtime.py."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
 
@@ -999,16 +1308,25 @@ def export_stitched_xlsx(stitched: Dict[str, Any], out_path: Path | str) -> Path
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
     pts = np.asarray(stitched["points"], dtype=np.float64)
+    rpy = stitched.get("rpy_deg")
+    has_rpy = bool(stitched.get("has_rpy") and rpy is not None)
     rows = stitched["rows"]
 
     wb = Workbook()
     ws = wb.active
     ws.title = "XYZ_SPLINE"
-    ws.append(["X_mm", "Y_mm", "Z_mm"])
-    for p in pts:
-        ws.append([float(p[0]), float(p[1]), float(p[2])])
+    if has_rpy:
+        ws.append(["X_mm", "Y_mm", "Z_mm", "Rx_deg", "Ry_deg", "Rz_deg"])
+        for p, r in zip(pts, rpy):
+            ws.append([float(p[0]), float(p[1]), float(p[2]), float(r[0]), float(r[1]), float(r[2])])
+        col_letters = ("A", "B", "C", "D", "E", "F")
+    else:
+        ws.append(["X_mm", "Y_mm", "Z_mm"])
+        for p in pts:
+            ws.append([float(p[0]), float(p[1]), float(p[2])])
+        col_letters = ("A", "B", "C")
     ws.freeze_panes = "A2"
-    for col in ("A", "B", "C"):
+    for col in col_letters:
         ws.column_dimensions[col].width = 20
     for cell in ws[1]:
         cell.font = Font(bold=True, color="FFFFFF")
@@ -1018,14 +1336,15 @@ def export_stitched_xlsx(stitched: Dict[str, Any], out_path: Path | str) -> Path
             cell.number_format = "0.000000"
 
     ws_readme = wb.create_sheet("READ_ME")
+    pose_note = "6D (X,Y,Z + Rx,Ry,Rz gốc)" if has_rpy else "3D (X,Y,Z, RPY mặc định 180,0,0)"
     readme_lines = [
-        "File quỹ đạo ghép ký tự chuẩn tương thích 100% với nút 'Nhập quỹ đạo' của realtime.py (DK_robot).",
-        f"Chuỗi ký tự: {stitched['text']} ({stitched['char_count']} ký tự, {stitched['point_count']} điểm).",
+        "File quỹ đạo ghép ký tự chuẩn tương thích 100% với nút 'Nhập quỹ đạo' của realtime.py (STM32/DK_robot).",
+        f"Chuỗi ký tự: {stitched['text']} ({stitched['char_count']} ký tự, {stitched['point_count']} điểm) | Chế độ: {pose_note}.",
         f"Nguồn dữ liệu chữ: {stitched['source_label']}",
         f"Kích thước vùng viết: Rộng Y = {stitched['width_mm']:.2f} mm | Cao X = {stitched['height_mm']:.2f} mm | Tâm = (X={stitched['x_mid_mm']:.2f}, Y={stitched['y_mid_mm']:.2f}) mm.",
         f"Cao độ Z viết: [{stitched['write_z_min']:.3f}, {stitched['write_z_max']:.3f}] mm | Z nhấc chuyển chữ: {stitched['z_lift']:.2f} mm.",
-        f"Kiểm chứng IK 6-DOF chuẩn DK_robot (D6=136 mm, RPY=180,0,0): {stitched['ik_status']} | FK max error = {stitched['fk_max_err_mm']:.6e} mm | min|sin(q5)| = {stitched['min_abs_sin_q5']:.4f}.",
-        "Lưu ý kỹ thuật: Sheet XYZ_SPLINE giữ đúng 3 cột chuẩn X_mm, Y_mm, Z_mm; sheet XYZ_2MM_THOI_GIAN_THUC dùng tên cột X_chi_tiet_mm, Y_chi_tiet_mm, Z_chi_tiet_mm để realtime.py nhận diện duy nhất sheet XYZ_SPLINE không gây mơ hồ.",
+        f"Kiểm chứng IK 6-DOF chuẩn LQR/STM32 (D6=258.6148 mm): {stitched['ik_status']} | FK max error = {stitched['fk_max_err_mm']:.6e} mm | min|sin(q5)| = {stitched['min_abs_sin_q5']:.4f}.",
+        "Lưu ý kỹ thuật: Sheet XYZ_SPLINE giữ đúng cột chuẩn (X_mm, Y_mm, Z_mm[, Rx_deg, Ry_deg, Rz_deg]); sheet XYZ_2MM_THOI_GIAN_THUC dùng tên cột _chi_tiet_ để realtime.py nhận diện duy nhất sheet XYZ_SPLINE không gây mơ hồ.",
     ]
     for line in readme_lines:
         ws_readme.append([line])
@@ -1034,6 +1353,7 @@ def export_stitched_xlsx(stitched: Dict[str, Any], out_path: Path | str) -> Path
     ws_det = wb.create_sheet("XYZ_2MM_THOI_GIAN_THUC")
     ws_det.append([
         "point_index", "X_chi_tiet_mm", "Y_chi_tiet_mm", "Z_chi_tiet_mm",
+        "Rx_chi_tiet_deg", "Ry_chi_tiet_deg", "Rz_chi_tiet_deg",
         "time_s", "khoang_cach_buoc_mm", "Z_video_thoi_gian_thuc_mm",
         "q1_deg", "q2_deg", "q3_deg", "q4_deg", "q5_deg", "q6_deg",
         "character", "stroke_id", "event",
@@ -1042,13 +1362,14 @@ def export_stitched_xlsx(stitched: Dict[str, Any], out_path: Path | str) -> Path
         ws_det.append([
             int(r["point_index"]),
             float(r["X_mm"]), float(r["Y_mm"]), float(r["Z_mm"]),
+            float(r["Rx_deg"]), float(r["Ry_deg"]), float(r["Rz_deg"]),
             float(r["time_s"]), float(r["step_distance_mm"]), float(r["Z_video_realtime_mm"]),
             float(r["q1_deg"]), float(r["q2_deg"]), float(r["q3_deg"]),
             float(r["q4_deg"]), float(r["q5_deg"]), float(r["q6_deg"]),
             str(r["character"]), int(r["stroke_id"]), str(r["event"]),
         ])
     ws_det.freeze_panes = "A2"
-    for col in ("B", "C", "D", "E", "F", "G"):
+    for col in ("B", "C", "D", "E", "F", "G", "H", "I", "J"):
         ws_det.column_dimensions[col].width = 18
 
     wb.save(out_p)

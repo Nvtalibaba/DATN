@@ -201,7 +201,7 @@ def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0
     current, target, scales, vmax, amax = arrays
     if _any(scales <= 0.0):
         raise ValueError('Tỉ số STEP/độ chạy tay phải dương cho cả 6 trục')
-    bad_va = _flatnonzero((vmax <= 0.0) | (vmax > 360.0) | (amax <= 0.0) | (amax > 1000.0))
+    bad_va = _flatnonzero((vmax <= 0.0) | (vmax > 720.0) | (amax <= 0.0) | (amax > 2000.0))
     if _len(bad_va):
         axes_va = ', '.join(str(_int(a) + 1) for a in bad_va)
         raise ValueError(f'V/A chạy tay ngoài giới hạn (Trục {axes_va})')
@@ -252,7 +252,7 @@ def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0
     else:
         hw_max_rate = _float(FIRMWARE_MAX_STEP_HZ)
         hw_max_accel = _float(FIRMWARE_MAX_ACCEL_HZ_S)
-    if motor_ppr is not None:
+    if motor_ppr is not None or _float(ppr_arr.max()) > 400.0 + 1e-6:
         rate_limits = _minimum(rate_limits, hw_max_rate)
         accel_limits = _minimum(accel_limits, hw_max_accel)
     bad_rate_cap = _flatnonzero(rate_limits > hw_max_rate)

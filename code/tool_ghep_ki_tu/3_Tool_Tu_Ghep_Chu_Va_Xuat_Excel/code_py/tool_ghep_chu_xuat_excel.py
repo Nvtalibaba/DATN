@@ -101,6 +101,8 @@ def _suggest_output_filename(text: str, source: gs.FontSourceInfo, builtin_mode:
     stem = gs.safe_excel_stem(text)
     if source.kind == "json_library":
         suffix = "_Z0" if builtin_mode == fcl.MODE_FIXED_Z0 else "_29chu"
+    elif source.preserve_original:
+        suffix = f"_{gs.safe_excel_stem(source.path.name.lower())}"
     else:
         name_low = source.path.name.lower()
         if "z_co_dinh" in name_low or "z0" in name_low or "0_nhac" in name_low:
@@ -287,15 +289,15 @@ class GlyphStitcherApp:
 
         ttk.Label(r1, text="Khoảng cách chữ (mm):").pack(side="left")
         self.spacing_var = tk.StringVar(value="8.0")
-        sp_ent = ttk.Entry(r1, textvariable=self.spacing_var, width=6)
-        sp_ent.pack(side="left", padx=(4, 10))
-        sp_ent.bind("<Return>", lambda _e: self.preview_stitch())
+        self.spacing_ent = ttk.Entry(r1, textvariable=self.spacing_var, width=6)
+        self.spacing_ent.pack(side="left", padx=(4, 10))
+        self.spacing_ent.bind("<Return>", lambda _e: self.preview_stitch())
 
         ttk.Label(r1, text="Độ cao nhấc Z_lift (mm):").pack(side="left")
         self.z_lift_var = tk.StringVar(value=f"{self.current_source.default_z_lift:g}")
-        zl_ent = ttk.Entry(r1, textvariable=self.z_lift_var, width=6)
-        zl_ent.pack(side="left", padx=(4, 10))
-        zl_ent.bind("<Return>", lambda _e: self.preview_stitch())
+        self.z_lift_ent = ttk.Entry(r1, textvariable=self.z_lift_var, width=6)
+        self.z_lift_ent.pack(side="left", padx=(4, 10))
+        self.z_lift_ent.bind("<Return>", lambda _e: self.preview_stitch())
 
         ttk.Label(r1, text="Căn dòng:").pack(side="left")
         self.align_var = tk.StringVar(value=list(_ALIGN_LABELS.keys())[0])
@@ -367,46 +369,85 @@ class GlyphStitcherApp:
     def _rebuild_glyph_buttons(self, chars: List[str]) -> None:
         for child in self.glyph_btn_frame.winfo_children():
             child.destroy()
-        max_cols = 15
-        for idx, ch in enumerate(chars[:30]):
+        tone_labels = {
+            "dau_sac": "sắc",
+            "dau_huyen": "huyền",
+            "dau_hoi": "hỏi",
+            "dau_nga": "ngã",
+            "dau_nang": "nặng",
+        }
+        max_cols = 17
+        for idx, ch in enumerate(chars[:40]):
             r_idx = idx // max_cols
             c_idx = idx % max_cols
+            is_tone = ch in tone_labels
+            lbl = tone_labels[ch] if is_tone else ch
+            insert_val = f"[{ch}]" if is_tone else ch
             btn = ttk.Button(
                 self.glyph_btn_frame,
-                text=ch,
-                width=3,
+                text=lbl,
+                width=5 if is_tone else 3,
                 style="Glyph.TButton",
-                command=lambda c=ch: self._append_char(c),
+                command=lambda v=insert_val: self._append_char(v),
             )
             btn.grid(row=r_idx, column=c_idx, padx=2, pady=2)
 
     def _apply_source(self, src: gs.FontSourceInfo, initial: bool = False) -> None:
         self.current_source = src
         self.source_var.set(src.label)
-        self.src_detail_var.set(
-            f"Nguồn: {src.path} | {len(src.chars)} ký tự: {', '.join(src.chars)} | {src.z_summary}"
-        )
+        if src.preserve_original:
+            self.src_detail_var.set(
+                f"Nguồn: {src.path} | [CHẾ ĐỘ GIỮ NGUYÊN GỐC] Chỉ chỉnh Độ cao nhấc Z_lift; "
+                "giữ nguyên kích thước XY, tọa độ X, Z viết và góc Rx/Ry/Rz gốc!"
+            )
+        else:
+            self.src_detail_var.set(
+                f"Nguồn: {src.path} | {len(src.chars)} ký tự: {', '.join(src.chars)} | {src.z_summary}"
+            )
         self.z_lift_var.set(f"{src.default_z_lift:g}")
         self._rebuild_glyph_buttons(src.chars)
 
-        if src.kind == "json_library":
-            if not self.r2_builtin.winfo_manager():
-                self.r2_builtin.pack(fill="x", pady=(4, 0))
-            self._on_builtin_mode_changed()
-        else:
+        if src.preserve_original:
+            # Chi cho phep chinh do cao nhac but Z_lift; khoa toan bo thong so khac
+            self.size_mode_var.set("Giữ tỷ lệ % gốc file nguồn")
+            self.scale_var.set("100")
+            self._on_size_mode_changed()
+            self.size_mode_cb.configure(state="disabled")
+            self.size_val_ent.configure(state="disabled")
+            self.spacing_ent.configure(state="disabled")
+            self.align_cb.configure(state="disabled")
+            self.z_lift_ent.configure(state="normal")
             if self.r2_builtin.winfo_manager():
                 self.r2_builtin.pack_forget()
+        else:
+            self.size_mode_cb.configure(state="readonly")
+            self.size_val_ent.configure(state="normal")
+            self.spacing_ent.configure(state="normal")
+            self.align_cb.configure(state="readonly")
+            self.z_lift_ent.configure(state="normal")
+            if src.kind == "json_library":
+                if not self.r2_builtin.winfo_manager():
+                    self.r2_builtin.pack(fill="x", pady=(4, 0))
+                self._on_builtin_mode_changed()
+            else:
+                if self.r2_builtin.winfo_manager():
+                    self.r2_builtin.pack_forget()
 
         if not initial:
             cur_txt = self.text_var.get().strip()
             if src.kind == "folder" and cur_txt:
-                missing = [c for c in cur_txt if not c.isspace() and c.lower() not in src.char_files]
+                _, missing = gs._tokenize_folder_text(cur_txt, src.char_files)
                 if missing:
-                    fallback = "xinh" if all(c in src.char_files for c in "xinh") else (
-                        "anh" if all(c in src.char_files for c in "anh") else "".join(src.chars[:3])
-                    )
+                    if src.preserve_original and all(c in src.char_files for c in "tôi"):
+                        fallback = "tôi"
+                    elif all(c in src.char_files for c in "xinh"):
+                        fallback = "xinh"
+                    elif all(c in src.char_files for c in "anh"):
+                        fallback = "anh"
+                    else:
+                        fallback = "".join(c for c in src.chars if not c.startswith("dau_"))[:3]
                     self.text_var.set(fallback)
-            elif src.kind == "json_library" and cur_txt in ("xinh", "anh"):
+            elif src.kind == "json_library" and cur_txt in ("xinh", "anh", "tôi"):
                 self.text_var.set("xin chào")
             self._custom_filename = False
             self._refresh_filename_suggestion()
@@ -498,11 +539,24 @@ class GlyphStitcherApp:
         txt = self.text_var.get().strip()
         if not txt:
             raise ValueError("Hãy nhập ký tự hoặc chuỗi cần ghép.")
+        z_lift = float(self.z_lift_var.get())
+        if self.current_source.preserve_original:
+            return {
+                "text": txt,
+                "size_mode": "scale_percent",
+                "char_width_mm": 42.0,
+                "scale_percent": 100.0,
+                "spacing_mm": 8.0,
+                "z_lift": z_lift,
+                "align_mode": "baseline",
+                "builtin_mode": fcl.MODE_VAR_Z_NEG3_0,
+                "z_write_min": None,
+                "z_write_max": None,
+            }
         size_mode = _SIZE_MODE_LABELS[self.size_mode_var.get()]
         w_mm = float(self.width_var.get())
         sc_pct = float(self.scale_var.get())
         spacing = float(self.spacing_var.get())
-        z_lift = float(self.z_lift_var.get())
         align_mode = _ALIGN_LABELS[self.align_var.get()]
         bmode = _BUILTIN_Z_LABELS[self.builtin_mode_var.get()]
         zw_min = float(self.zw_min_var.get())
@@ -547,7 +601,7 @@ class GlyphStitcherApp:
             f"Rộng Y={stitched['width_mm']:.1f} × Cao X={stitched['height_mm']:.1f} mm | "
             f"Tâm=(X={stitched['x_mid_mm']:.1f}, Y={stitched['y_mid_mm']:.1f}) | "
             f"Z viết=[{stitched['write_z_min']:.2f}, {stitched['write_z_max']:.2f}], Nhấc={stitched['z_lift']:.1f} mm | "
-            f"IK 6-DOF (D6=136): PASS (FK err={stitched['fk_max_err_mm']:.2e} mm) · {a4_note}"
+            f"IK 6-DOF (D6=258.6148): PASS (FK err={stitched['fk_max_err_mm']:.2e} mm) · {a4_note}"
         )
         self._redraw_plots(stitched)
         return stitched

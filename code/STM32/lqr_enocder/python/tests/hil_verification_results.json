@@ -1,0 +1,2590 @@
+{
+  "meta": {
+    "port": "COM5",
+    "baudrate": 460800,
+    "started_utc": "2026-12-16T17:45:48.620426+00:00",
+    "finished_utc": "2026-12-16T17:50:08.011071+00:00",
+    "decoder_summary": {
+      "bad": 0,
+      "crc_errors": 0,
+      "bad_length": 0,
+      "resync_count": 0
+    }
+  },
+  "tests": {
+    "test_hil_01_ping_and_rtt": {
+      "sent": 10,
+      "acked": 10,
+      "min_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "max_ms": 0.0,
+      "mean_ms": 0.0,
+      "rtts_ms": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "test_hil_02_app_version_500": {
+      "app_version": 501,
+      "expected_header_version": 501,
+      "rtt_ms": 15.0
+    },
+    "test_hil_03_live_status_and_real_encoders": {
+      "captured_frames": 15,
+      "status_hz": 49.65,
+      "crc_errors_delta": 0,
+      "bad_length_delta": 0,
+      "uptime_ms_first": 26983,
+      "uptime_ms_last": 27263,
+      "encoder_counts": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "commanded_steps": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "flags": 0,
+      "faults": 64,
+      "alarm_mask": 0,
+      "estop_tripped": true,
+      "driver_mask": 0,
+      "brake_released": false,
+      "alarm_bypassed": false,
+      "queue_depth": 0,
+      "firmware_version": 10
+    },
+    "test_hil_04_lqr_modes_and_wcet": {
+      "modes_tested": 9,
+      "max_wcet_us": 260.0,
+      "records": [
+        {
+          "mode_name": "LQR_MODE_BYPASS",
+          "mode": 0,
+          "flags": 0,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "wcet_us": 9.0,
+          "tick_delta": 54,
+          "tau_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "d_hat_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enc_err_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "w_trim_deg_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "LQR_MODE_NOENC",
+          "mode": 1,
+          "flags": 255,
+          "ack_rtt_ms": 16.0,
+          "diag_rtt_ms": 0.0,
+          "wcet_us": 258.0,
+          "tick_delta": 54,
+          "tau_nm": [
+            0.002312691882252693,
+            15.127260208129883,
+            15.031816482543945,
+            0.881815493106842,
+            -0.0006536543369293213,
+            1.0319652574253269e-05
+          ],
+          "d_hat_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enc_err_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "w_trim_deg_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "LQR_MODE_NOENC",
+          "mode": 1,
+          "flags": 31,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "wcet_us": 258.0,
+          "tick_delta": 55,
+          "tau_nm": [
+            0.002312691882252693,
+            15.127260208129883,
+            15.031816482543945,
+            0.881815493106842,
+            -0.0006536543369293213,
+            1.0319652574253269e-05
+          ],
+          "d_hat_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enc_err_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "w_trim_deg_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "LQR_MODE_PC_PRECOMP",
+          "mode": 2,
+          "flags": 255,
+          "ack_rtt_ms": 16.0,
+          "diag_rtt_ms": 0.0,
+          "wcet_us": 258.0,
+          "tick_delta": 54,
+          "tau_nm": [
+            0.002312691882252693,
+            15.127260208129883,
+            15.031816482543945,
+            0.881815493106842,
+            -0.0006536543369293213,
+            1.0319652574253269e-05
+          ],
+          "d_hat_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enc_err_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "w_trim_deg_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "LQR_MODE_PC_PRECOMP",
+          "mode": 2,
+          "flags": 31,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "wcet_us": 257.0,
+          "tick_delta": 55,
+          "tau_nm": [
+            0.002312691882252693,
+            15.127260208129883,
+            15.031816482543945,
+            0.881815493106842,
+            -0.0006536543369293213,
+            1.0319652574253269e-05
+          ],
+          "d_hat_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enc_err_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "w_trim_deg_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "LQR_MODE_LQR_ENC",
+          "mode": 3,
+          "flags": 255,
+          "ack_rtt_ms": 15.0,
+          "diag_rtt_ms": 0.0,
+          "wcet_us": 256.0,
+          "tick_delta": 55,
+          "tau_nm": [
+            0.002312691882252693,
+            15.127260208129883,
+            15.031816482543945,
+            0.881815493106842,
+            -0.0006536543369293213,
+            1.0319652574253269e-05
+          ],
+          "d_hat_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enc_err_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "w_trim_deg_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "LQR_MODE_LQR_ENC",
+          "mode": 3,
+          "flags": 31,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "wcet_us": 256.0,
+          "tick_delta": 55,
+          "tau_nm": [
+            0.002312691882252693,
+            15.127260208129883,
+            15.031816482543945,
+            0.881815493106842,
+            -0.0006536543369293213,
+            1.0319652574253269e-05
+          ],
+          "d_hat_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enc_err_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "w_trim_deg_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "LQR_MODE_LQR_ENC_VIB",
+          "mode": 4,
+          "flags": 255,
+          "ack_rtt_ms": 15.0,
+          "diag_rtt_ms": 0.0,
+          "wcet_us": 260.0,
+          "tick_delta": 55,
+          "tau_nm": [
+            0.002312691882252693,
+            15.127260208129883,
+            15.031816482543945,
+            0.881815493106842,
+            -0.0006536543369293213,
+            1.0319652574253269e-05
+          ],
+          "d_hat_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enc_err_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "w_trim_deg_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "LQR_MODE_LQR_ENC_VIB",
+          "mode": 4,
+          "flags": 31,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "wcet_us": 257.0,
+          "tick_delta": 54,
+          "tau_nm": [
+            0.002312691882252693,
+            15.127260208129883,
+            15.031816482543945,
+            0.881815493106842,
+            -0.0006536543369293213,
+            1.0319652574253269e-05
+          ],
+          "d_hat_nm": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enc_err_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "w_trim_deg_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      ]
+    },
+    "test_hil_05_vibration_modes_and_diag": {
+      "modes_tested": 6,
+      "max_wcet_us": 0.0,
+      "records": [
+        {
+          "mode_name": "VIB_MODE_OFF",
+          "mode": 0,
+          "flags": 0,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "exec_us": null,
+          "sample_delta": 44,
+          "res_guard_scale_permille": 1000,
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "peak_freq_hz": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "VIB_MODE_ZV",
+          "mode": 1,
+          "flags": 7,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "exec_us": null,
+          "sample_delta": 43,
+          "res_guard_scale_permille": 1000,
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "peak_freq_hz": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "VIB_MODE_ZVD",
+          "mode": 2,
+          "flags": 7,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 16.0,
+          "exec_us": null,
+          "sample_delta": 46,
+          "res_guard_scale_permille": 1000,
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "peak_freq_hz": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "VIB_MODE_EI",
+          "mode": 3,
+          "flags": 7,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "exec_us": null,
+          "sample_delta": 43,
+          "res_guard_scale_permille": 1000,
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "peak_freq_hz": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "VIB_MODE_2MODE",
+          "mode": 4,
+          "flags": 7,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "exec_us": null,
+          "sample_delta": 43,
+          "res_guard_scale_permille": 1000,
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "peak_freq_hz": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "mode_name": "VIB_MODE_NOTCH",
+          "mode": 5,
+          "flags": 7,
+          "ack_rtt_ms": 0.0,
+          "diag_rtt_ms": 0.0,
+          "exec_us": null,
+          "sample_delta": 45,
+          "res_guard_scale_permille": 1000,
+          "vib_rms_deg": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "peak_freq_hz": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      ]
+    },
+    "test_hil_06_safe_trajectory_stream_short_med_long": {
+      "short_baseline_off": {
+        "file": "01_chu_A.xlsx",
+        "lqr_mode": 0,
+        "vib_mode": 0,
+        "stream_mode": "PVT_0x26",
+        "n_frames": 2743,
+        "acks_total": 2743,
+        "queue_full_retries": 0,
+        "fatal_nacks": 0,
+        "crc_errors_delta": 0,
+        "bad_length_delta": 0,
+        "planned_duration_s": 27.43,
+        "actual_duration_s": 27.422,
+        "completed": true,
+        "step_closure_err_steps": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max_step_closure_err_steps": 0,
+        "status_samples": 1533,
+        "encoder_active_axes": [],
+        "tracking_err_rms_steps": [
+          998.75,
+          27289.54,
+          14234.26,
+          4038.49,
+          7550.69,
+          105.93
+        ],
+        "tracking_err_rms_deg": [
+          4.9938,
+          35.0865,
+          12.8108,
+          11.0141,
+          32.3601,
+          9.534
+        ],
+        "tracking_err_max_deg": [
+          8.745,
+          90.0,
+          21.0609,
+          19.5382,
+          90.0,
+          16.02
+        ],
+        "oscillation_rms_enc_deg": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "oscillation_rms_cmd_deg": [
+          0.00884,
+          3.25292,
+          0.01095,
+          0.01468,
+          3.25292,
+          0.07164
+        ],
+        "live_lqr_wcet_max_us": 10,
+        "mid_lqr_diags": [
+          {
+            "t_s": 1.0,
+            "mode": 0,
+            "wcet_us": 10,
+            "tick_count": 1072,
+            "tau_nm": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 5.58,
+            "mode": 0,
+            "wcet_us": 10,
+            "tick_count": 5652,
+            "tau_nm": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 10.16,
+            "mode": 0,
+            "wcet_us": 10,
+            "tick_count": 10229,
+            "tau_nm": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 14.74,
+            "mode": 0,
+            "wcet_us": 10,
+            "tick_count": 14808,
+            "tau_nm": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 19.31,
+            "mode": 0,
+            "wcet_us": 10,
+            "tick_count": 19383,
+            "tau_nm": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 23.89,
+            "mode": 0,
+            "wcet_us": 10,
+            "tick_count": 23964,
+            "tau_nm": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        ],
+        "mid_vib_diags": [
+          {
+            "t_s": 1.0,
+            "shaper_mode": 0,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 1077,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 5.58,
+            "shaper_mode": 0,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 5658,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 10.16,
+            "shaper_mode": 0,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 10234,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 14.74,
+            "shaper_mode": 0,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 14812,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 19.31,
+            "shaper_mode": 0,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 19387,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 23.89,
+            "shaper_mode": 0,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 23969,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        ]
+      },
+      "short_lqr_enc_vib_zvd": {
+        "file": "01_chu_A.xlsx",
+        "lqr_mode": 4,
+        "vib_mode": 2,
+        "stream_mode": "PVT_0x26",
+        "n_frames": 2743,
+        "acks_total": 2743,
+        "queue_full_retries": 0,
+        "fatal_nacks": 0,
+        "crc_errors_delta": 0,
+        "bad_length_delta": 0,
+        "planned_duration_s": 27.43,
+        "actual_duration_s": 30.781,
+        "completed": true,
+        "step_closure_err_steps": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max_step_closure_err_steps": 0,
+        "status_samples": 3090,
+        "encoder_active_axes": [],
+        "tracking_err_rms_steps": [
+          1022.93,
+          22720.68,
+          14594.38,
+          4131.97,
+          5988.36,
+          108.42
+        ],
+        "tracking_err_rms_deg": [
+          5.1147,
+          29.2123,
+          13.1349,
+          11.269,
+          25.6644,
+          9.7576
+        ],
+        "tracking_err_max_deg": [
+          8.745,
+          90.0,
+          21.0609,
+          19.5409,
+          90.0,
+          16.02
+        ],
+        "oscillation_rms_enc_deg": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "oscillation_rms_cmd_deg": [
+          0.00869,
+          2.29048,
+          0.0105,
+          0.01425,
+          2.29048,
+          0.07159
+        ],
+        "live_lqr_wcet_max_us": 322,
+        "mid_lqr_diags": [
+          {
+            "t_s": 1.0,
+            "mode": 4,
+            "wcet_us": 272,
+            "tick_count": 1086,
+            "tau_nm": [
+              -1.38,
+              21.062,
+              9.698,
+              1.452,
+              -0.326,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 5.58,
+            "mode": 4,
+            "wcet_us": 322,
+            "tick_count": 5664,
+            "tau_nm": [
+              -1.058,
+              21.06,
+              12.862,
+              1.413,
+              -0.519,
+              -0.002
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 10.16,
+            "mode": 4,
+            "wcet_us": 288,
+            "tick_count": 10246,
+            "tau_nm": [
+              -0.968,
+              21.534,
+              10.497,
+              1.103,
+              -0.638,
+              -0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 14.73,
+            "mode": 4,
+            "wcet_us": 270,
+            "tick_count": 14823,
+            "tau_nm": [
+              -0.14,
+              22.939,
+              9.046,
+              1.368,
+              -0.489,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 19.31,
+            "mode": 4,
+            "wcet_us": 305,
+            "tick_count": 19399,
+            "tau_nm": [
+              3.721,
+              28.829,
+              11.845,
+              0.4,
+              -0.397,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 23.89,
+            "mode": 4,
+            "wcet_us": 320,
+            "tick_count": 23980,
+            "tau_nm": [
+              0.49,
+              28.961,
+              9.674,
+              1.36,
+              -0.684,
+              -0.015
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 28.47,
+            "mode": 4,
+            "wcet_us": 272,
+            "tick_count": 28559,
+            "tau_nm": [
+              5.182,
+              25.744,
+              10.938,
+              1.239,
+              -0.833,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        ],
+        "mid_vib_diags": [
+          {
+            "t_s": 1.0,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 1092,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 5.58,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 920,
+            "sample_count": 5668,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 10.16,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 10250,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 14.73,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 14827,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 19.31,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 19404,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 23.89,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 750,
+            "sample_count": 23984,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 28.47,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 940,
+            "sample_count": 28563,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        ]
+      },
+      "medium_lqr_enc_vib_zvd": {
+        "file": "05_tu_TAM.xlsx",
+        "lqr_mode": 4,
+        "vib_mode": 2,
+        "stream_mode": "PVT_0x26",
+        "n_frames": 6025,
+        "acks_total": 6025,
+        "queue_full_retries": 0,
+        "fatal_nacks": 0,
+        "crc_errors_delta": 0,
+        "bad_length_delta": 0,
+        "planned_duration_s": 60.25,
+        "actual_duration_s": 66.938,
+        "completed": true,
+        "step_closure_err_steps": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max_step_closure_err_steps": 0,
+        "status_samples": 6463,
+        "encoder_active_axes": [],
+        "tracking_err_rms_steps": [
+          1280.46,
+          18214.13,
+          17605.07,
+          3311.88,
+          5372.73,
+          101.14
+        ],
+        "tracking_err_rms_deg": [
+          6.4023,
+          23.4182,
+          15.8446,
+          9.0324,
+          23.026,
+          9.103
+        ],
+        "tracking_err_max_deg": [
+          15.08,
+          90.0,
+          28.5687,
+          19.5409,
+          90.0,
+          23.22
+        ],
+        "oscillation_rms_enc_deg": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "oscillation_rms_cmd_deg": [
+          0.00894,
+          1.5835,
+          0.01044,
+          0.01314,
+          1.58352,
+          0.06918
+        ],
+        "live_lqr_wcet_max_us": 321,
+        "mid_lqr_diags": [
+          {
+            "t_s": 1.0,
+            "mode": 4,
+            "wcet_us": 314,
+            "tick_count": 1090,
+            "tau_nm": [
+              -2.211,
+              18.63,
+              11.989,
+              1.249,
+              0.328,
+              0.015
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 11.05,
+            "mode": 4,
+            "wcet_us": 301,
+            "tick_count": 11135,
+            "tau_nm": [
+              -1.48,
+              19.161,
+              10.34,
+              1.198,
+              0.296,
+              -0.013
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 21.09,
+            "mode": 4,
+            "wcet_us": 320,
+            "tick_count": 21187,
+            "tau_nm": [
+              0.529,
+              24.068,
+              9.064,
+              0.924,
+              -0.195,
+              0.012
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 31.14,
+            "mode": 4,
+            "wcet_us": 302,
+            "tick_count": 31232,
+            "tau_nm": [
+              1.197,
+              30.764,
+              8.338,
+              0.775,
+              -0.48,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 41.19,
+            "mode": 4,
+            "wcet_us": 278,
+            "tick_count": 41281,
+            "tau_nm": [
+              -0.095,
+              19.433,
+              9.554,
+              0.091,
+              -0.424,
+              0.012
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 51.23,
+            "mode": 4,
+            "wcet_us": 321,
+            "tick_count": 51327,
+            "tau_nm": [
+              0.384,
+              17.881,
+              11.64,
+              0.807,
+              -0.558,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 61.28,
+            "mode": 4,
+            "wcet_us": 320,
+            "tick_count": 61373,
+            "tau_nm": [
+              -1.719,
+              25.736,
+              9.679,
+              0.93,
+              -0.042,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        ],
+        "mid_vib_diags": [
+          {
+            "t_s": 1.0,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 1094,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 11.05,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 11139,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 21.09,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 960,
+            "sample_count": 21191,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 31.14,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 940,
+            "sample_count": 31236,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 41.19,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 41286,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 51.23,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 940,
+            "sample_count": 51332,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 61.28,
+            "shaper_mode": 2,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 61378,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        ]
+      },
+      "long_lqr_enc_vib_2mode": {
+        "file": "09_cum_VIET_NAM.xlsx",
+        "lqr_mode": 4,
+        "vib_mode": 4,
+        "stream_mode": "PVT_0x26",
+        "n_frames": 11612,
+        "acks_total": 11612,
+        "queue_full_retries": 0,
+        "fatal_nacks": 0,
+        "crc_errors_delta": 0,
+        "bad_length_delta": 0,
+        "planned_duration_s": 116.12,
+        "actual_duration_s": 129.266,
+        "completed": true,
+        "step_closure_err_steps": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "max_step_closure_err_steps": 0,
+        "status_samples": 12972,
+        "encoder_active_axes": [],
+        "tracking_err_rms_steps": [
+          1788.27,
+          16489.79,
+          18091.55,
+          4090.61,
+          5095.95,
+          133.84
+        ],
+        "tracking_err_rms_deg": [
+          8.9413,
+          21.2012,
+          16.2824,
+          11.1562,
+          21.8398,
+          12.0456
+        ],
+        "tracking_err_max_deg": [
+          21.63,
+          90.0,
+          28.5687,
+          44.9591,
+          90.0,
+          41.4
+        ],
+        "oscillation_rms_enc_deg": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "oscillation_rms_cmd_deg": [
+          0.01035,
+          1.11766,
+          0.01103,
+          0.01558,
+          1.11771,
+          0.07233
+        ],
+        "live_lqr_wcet_max_us": 325,
+        "mid_lqr_diags": [
+          {
+            "t_s": 1.0,
+            "mode": 4,
+            "wcet_us": 323,
+            "tick_count": 1081,
+            "tau_nm": [
+              -1.109,
+              23.091,
+              11.717,
+              1.293,
+              -0.031,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 20.36,
+            "mode": 4,
+            "wcet_us": 275,
+            "tick_count": 20442,
+            "tau_nm": [
+              -0.173,
+              25.809,
+              13.455,
+              0.484,
+              -0.645,
+              0.013
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 39.72,
+            "mode": 4,
+            "wcet_us": 290,
+            "tick_count": 39797,
+            "tau_nm": [
+              -1.279,
+              21.73,
+              13.273,
+              1.504,
+              -0.673,
+              -0.015
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 59.08,
+            "mode": 4,
+            "wcet_us": 324,
+            "tick_count": 59162,
+            "tau_nm": [
+              0.791,
+              19.359,
+              12.191,
+              0.357,
+              -0.601,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 78.44,
+            "mode": 4,
+            "wcet_us": 325,
+            "tick_count": 78521,
+            "tau_nm": [
+              0.158,
+              27.192,
+              10.212,
+              1.144,
+              -0.106,
+              -0.012
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 97.8,
+            "mode": 4,
+            "wcet_us": 276,
+            "tick_count": 97880,
+            "tau_nm": [
+              -0.063,
+              25.52,
+              9.015,
+              0.878,
+              -0.132,
+              0.0
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 117.16,
+            "mode": 4,
+            "wcet_us": 274,
+            "tick_count": 117237,
+            "tau_nm": [
+              -0.771,
+              24.901,
+              10.055,
+              0.415,
+              -0.048,
+              0.007
+            ],
+            "enc_err_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "w_trim_deg_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        ],
+        "mid_vib_diags": [
+          {
+            "t_s": 1.0,
+            "shaper_mode": 4,
+            "res_guard_scale_permille": 820,
+            "sample_count": 1085,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 20.36,
+            "shaper_mode": 4,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 20447,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 39.72,
+            "shaper_mode": 4,
+            "res_guard_scale_permille": 960,
+            "sample_count": 39801,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 59.08,
+            "shaper_mode": 4,
+            "res_guard_scale_permille": 750,
+            "sample_count": 59166,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 78.44,
+            "shaper_mode": 4,
+            "res_guard_scale_permille": 750,
+            "sample_count": 78527,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 97.8,
+            "shaper_mode": 4,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 97885,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "t_s": 117.16,
+            "shaper_mode": 4,
+            "res_guard_scale_permille": 1000,
+            "sample_count": 117241,
+            "vib_rms_deg": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "peak_freq_hz": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

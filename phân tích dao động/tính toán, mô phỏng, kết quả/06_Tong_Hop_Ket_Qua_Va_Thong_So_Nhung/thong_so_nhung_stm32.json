@@ -1,0 +1,528 @@
+{
+  "schema_version": "1.0.0",
+  "target_firmware_branch": "E:\\DATN\\code\\STM32\\lqr_enocder",
+  "mcu": "STM32H723ZGT6 @ 550 MHz (Cortex-M7 DP-FPU + CORDIC + TIM8 DMA1 + 6x TI12 Encoder)",
+  "selected_anti_vibration_method": "PA7: S-Curve 7 pha + EI 5% (hoặc ZVD thích nghi) + Biquad Notch + LQR Encoder 4000 CPR",
+  "driver_and_microstep_config": {
+    "driver": "Leadshine HBS57 @ 45..54 VDC",
+    "recommended_step_ppr": 4000,
+    "dip_switches_4000ppr": "SW1=ON, SW2=OFF, SW3=ON, SW4=OFF",
+    "encoder_optical_ppr": 1000,
+    "stm32_quadrature_x4_cpr": 4000,
+    "step_to_encoder_ratio": "1:1",
+    "dda_50khz_max_motor_rps": 12.5,
+    "pvt_200khz_max_motor_rps": 50.0
+  },
+  "modal_params": {
+    "fn1_hz": 12.252,
+    "zeta1": 0.035,
+    "fn2_hz": 14.539,
+    "zeta2": 0.035,
+    "fn3_hz": 25.79,
+    "zeta3": 0.04,
+    "home_fn1_fn2_fn3_hz": [
+      13.561,
+      14.489,
+      27.608
+    ],
+    "max_reach_fn1_fn2_fn3_hz": [
+      7.962,
+      10.496,
+      44.646
+    ],
+    "retracted_fn1_fn2_fn3_hz": [
+      19.095,
+      23.56,
+      24.701
+    ],
+    "j3_local_harmonic_code_ref_hz": 16.6,
+    "adaptive_surrogate_basis": "[1, cos(q2), sin(q2), cos(q3), sin(q3), cos(q2+q3), sin(q2+q3), cos^2(q2), cos^2(q3), cos(q2)*cos(q3)]",
+    "adaptive_surrogate_c_f1": [
+      20.917718,
+      -0.937868,
+      -6.040338,
+      0.186501,
+      -5.995498,
+      -1.74776,
+      1.100011,
+      -5.173137,
+      -3.046914,
+      -0.085136
+    ],
+    "adaptive_surrogate_c_f2": [
+      68.963695,
+      -6.91307,
+      -47.065928,
+      8.393394,
+      -6.816122,
+      -8.58924,
+      -6.764242,
+      -28.908832,
+      -6.09823,
+      3.897394
+    ],
+    "adaptive_surrogate_rmse_hz": {
+      "f1": 0.3404,
+      "f2": 3.4824
+    }
+  },
+  "input_shaper_zvd_ei": {
+    "ZVD_mode1": {
+      "name": "ZVD(fn1)",
+      "num_impulses": 3,
+      "amplitudes": [
+        0.278233,
+        0.49849,
+        0.223277
+      ],
+      "amplitudes_q31": [
+        597501075,
+        1070498932,
+        479483641
+      ],
+      "q31_sum": 2147483648,
+      "delays_ms": [
+        0.0,
+        40.835,
+        81.669
+      ],
+      "delays_ticks_1khz": [
+        0,
+        41,
+        82
+      ],
+      "delays_ticks_500hz": [
+        0,
+        20,
+        41
+      ],
+      "total_duration_ms": 81.669,
+      "group_delay_ms": 38.591
+    },
+    "EI_5pct_mode1_RECOMMENDED": {
+      "name": "EI_5pct(fn1)",
+      "num_impulses": 3,
+      "amplitudes": [
+        0.292101,
+        0.473494,
+        0.234405
+      ],
+      "amplitudes_q31": [
+        627281403,
+        1016820437,
+        503381808
+      ],
+      "q31_sum": 2147483648,
+      "delays_ms": [
+        0.0,
+        40.835,
+        81.669
+      ],
+      "delays_ticks_1khz": [
+        0,
+        41,
+        82
+      ],
+      "delays_ticks_500hz": [
+        0,
+        20,
+        41
+      ],
+      "total_duration_ms": 81.669,
+      "group_delay_ms": 38.479
+    },
+    "TwoMode_ZVD_mode1_mode2": {
+      "name": "ZVD(fn1)*ZVD(fn2)",
+      "num_impulses": 9,
+      "amplitudes": [
+        0.077414,
+        0.138696,
+        0.138696,
+        0.062123,
+        0.248492,
+        0.062123,
+        0.111301,
+        0.111301,
+        0.049853
+      ],
+      "amplitudes_q31": [
+        166244588,
+        297848257,
+        297848257,
+        133408229,
+        533632920,
+        133408229,
+        239017757,
+        239017757,
+        107057654
+      ],
+      "q31_sum": 2147483648,
+      "delays_ms": [
+        0.0,
+        34.411,
+        40.835,
+        68.823,
+        75.246,
+        81.669,
+        109.657,
+        116.081,
+        150.492
+      ],
+      "delays_ticks_1khz": [
+        0,
+        34,
+        41,
+        69,
+        75,
+        82,
+        110,
+        116,
+        150
+      ],
+      "delays_ticks_500hz": [
+        0,
+        17,
+        20,
+        34,
+        38,
+        41,
+        55,
+        58,
+        75
+      ],
+      "total_duration_ms": 150.492,
+      "group_delay_ms": 71.111
+    }
+  },
+  "biquad_notch_k1_k2_k3": {
+    "topology": "Direct Form II Transposed: y[n]=b0*x[n]+s1; s1=b1*x[n]-a1*y[n]+s2; s2=b2*x[n]-a2*y[n]",
+    "fs_1000hz_isr": {
+      "K1_notch_mode1": {
+        "f0_hz": 12.252,
+        "Q": 4.5,
+        "fs_hz": 1000.0,
+        "b0": 0.99152734,
+        "b1": -1.97718162,
+        "b2": 0.99152734,
+        "a1": -1.97718162,
+        "a2": 0.98305467
+      },
+      "K2_notch_mode2": {
+        "f0_hz": 14.539,
+        "Q": 4.5,
+        "fs_hz": 1000.0,
+        "b0": 0.98996568,
+        "b1": -1.9716758,
+        "b2": 0.98996568,
+        "a1": -1.9716758,
+        "a2": 0.97993137
+      },
+      "K3_notch_mode2": {
+        "f0_hz": 14.539,
+        "Q": 4.5,
+        "fs_hz": 1000.0,
+        "b0": 0.98996568,
+        "b1": -1.9716758,
+        "b2": 0.98996568,
+        "a1": -1.9716758,
+        "a2": 0.97993137
+      },
+      "K3_notch_mode3": {
+        "f0_hz": 25.79,
+        "Q": 5.0,
+        "fs_hz": 1000.0,
+        "b0": 0.98412265,
+        "b1": -1.94246065,
+        "b2": 0.98412265,
+        "a1": -1.94246065,
+        "a2": 0.96824529
+      }
+    },
+    "fs_500hz_pvt2ms": {
+      "K1_notch_mode1": {
+        "f0_hz": 12.252,
+        "Q": 4.5,
+        "fs_hz": 500.0,
+        "b0": 0.98324597,
+        "b1": -1.94323043,
+        "b2": 0.98324597,
+        "a1": -1.94323043,
+        "a2": 0.96649193
+      },
+      "K2_notch_mode2": {
+        "f0_hz": 14.539,
+        "Q": 4.5,
+        "fs_hz": 500.0,
+        "b0": 0.98021195,
+        "b1": -1.92779515,
+        "b2": 0.98021195,
+        "a1": -1.92779515,
+        "a2": 0.9604239
+      },
+      "K3_notch_mode2": {
+        "f0_hz": 14.539,
+        "Q": 4.5,
+        "fs_hz": 500.0,
+        "b0": 0.98021195,
+        "b1": -1.92779515,
+        "b2": 0.98021195,
+        "a1": -1.92779515,
+        "a2": 0.9604239
+      },
+      "K3_notch_mode3": {
+        "f0_hz": 25.79,
+        "Q": 5.0,
+        "fs_hz": 500.0,
+        "b0": 0.96913845,
+        "b1": -1.83737399,
+        "b2": 0.96913845,
+        "a1": -1.83737399,
+        "a2": 0.9382769
+      }
+    }
+  },
+  "lqr_encoder_6dof_gains": [
+    {
+      "joint": "J1",
+      "gear_ratio": 18.0,
+      "encoder_counts_per_deg": 200.0,
+      "encoder_counts_per_rad": 11459.16,
+      "Kp_nm_per_rad": 4671.24,
+      "Kd_nms_per_rad": 108.241,
+      "Ki_nm_per_rad_s": 865.93,
+      "tau_rated_datasheet_TN_nm": 22.5,
+      "tau_peak_datasheet_TR_nm": 45.0,
+      "tau_lqr_clamp_recommended_nm": 22.5,
+      "friction_feedforward_fc_nm": 0.48,
+      "friction_feedforward_fs_nm": 0.744,
+      "v_stribeck_rad_s": 0.015
+    },
+    {
+      "joint": "J2",
+      "gear_ratio": 70.0,
+      "encoder_counts_per_deg": 777.7778,
+      "encoder_counts_per_rad": 44563.38,
+      "Kp_nm_per_rad": 9009.73,
+      "Kd_nms_per_rad": 154.872,
+      "Ki_nm_per_rad_s": 1238.98,
+      "tau_rated_datasheet_TN_nm": 46.0,
+      "tau_peak_datasheet_TR_nm": 82.8,
+      "tau_lqr_clamp_recommended_nm": 82.8,
+      "friction_feedforward_fc_nm": 1.85,
+      "friction_feedforward_fs_nm": 2.96,
+      "v_stribeck_rad_s": 0.012
+    },
+    {
+      "joint": "J3",
+      "gear_ratio": 100.0,
+      "encoder_counts_per_deg": 1111.1111,
+      "encoder_counts_per_rad": 63661.98,
+      "Kp_nm_per_rad": 5872.16,
+      "Kd_nms_per_rad": 84.063,
+      "Ki_nm_per_rad_s": 672.5,
+      "tau_rated_datasheet_TN_nm": 24.0,
+      "tau_peak_datasheet_TR_nm": 54.0,
+      "tau_lqr_clamp_recommended_nm": 54.0,
+      "friction_feedforward_fc_nm": 1.42,
+      "friction_feedforward_fs_nm": 2.2436,
+      "v_stribeck_rad_s": 0.014
+    },
+    {
+      "joint": "J4",
+      "gear_ratio": 33.0,
+      "encoder_counts_per_deg": 366.6667,
+      "encoder_counts_per_rad": 21008.45,
+      "Kp_nm_per_rad": 2716.73,
+      "Kd_nms_per_rad": 11.205,
+      "Ki_nm_per_rad_s": 89.64,
+      "tau_rated_datasheet_TN_nm": 10.0,
+      "tau_peak_datasheet_TR_nm": 30.0,
+      "tau_lqr_clamp_recommended_nm": 30.0,
+      "friction_feedforward_fc_nm": 0.36,
+      "friction_feedforward_fs_nm": 0.522,
+      "v_stribeck_rad_s": 0.02
+    },
+    {
+      "joint": "J5",
+      "gear_ratio": 21.0,
+      "encoder_counts_per_deg": 233.3333,
+      "encoder_counts_per_rad": 13369.02,
+      "Kp_nm_per_rad": 2492.02,
+      "Kd_nms_per_rad": 7.694,
+      "Ki_nm_per_rad_s": 61.55,
+      "tau_rated_datasheet_TN_nm": 8.8,
+      "tau_peak_datasheet_TR_nm": 30.0,
+      "tau_lqr_clamp_recommended_nm": 26.5,
+      "friction_feedforward_fc_nm": 0.24,
+      "friction_feedforward_fs_nm": 0.348,
+      "v_stribeck_rad_s": 0.022
+    },
+    {
+      "joint": "J6",
+      "gear_ratio": 1.0,
+      "encoder_counts_per_deg": 11.1111,
+      "encoder_counts_per_rad": 636.62,
+      "Kp_nm_per_rad": 41.45,
+      "Kd_nms_per_rad": 0.053,
+      "Ki_nm_per_rad_s": 0.42,
+      "tau_rated_datasheet_TN_nm": 0.85,
+      "tau_peak_datasheet_TR_nm": 1.2,
+      "tau_lqr_clamp_recommended_nm": 0.85,
+      "friction_feedforward_fc_nm": 0.012,
+      "friction_feedforward_fs_nm": 0.0162,
+      "v_stribeck_rad_s": 0.03
+    }
+  ],
+  "resonance_avoidance_speed_bands": {
+    "J1": {
+      "f0_stepper_writing_hz": 28.12,
+      "avoid_speed_bands": [
+        {
+          "band_name": "Cộng hưởng bước f0_J1 (200x)",
+          "joint_deg_s": [
+            2.02,
+            3.51
+          ],
+          "motor_rps": [
+            0.101,
+            0.176
+          ]
+        },
+        {
+          "band_name": "KTE 4x kích Mode 1",
+          "joint_deg_s": [
+            52.07,
+            70.45
+          ],
+          "motor_rps": [
+            2.6,
+            3.52
+          ]
+        }
+      ],
+      "recommended_speed_band": {
+        "joint_deg_s": [
+          6.0,
+          42.0
+        ],
+        "motor_rps": [
+          0.3,
+          2.1
+        ],
+        "note": "Kết hợp bắt buộc S-Curve + ZVD/EI Mode 1 + LQR giảm chấn khi khởi động/dừng (tránh giật J1)"
+      }
+    },
+    "J2": {
+      "f0_stepper_writing_hz": 109.97,
+      "avoid_speed_bands": [
+        {
+          "band_name": "Stick-Slip & cộng hưởng bước f0/2..f0 (kêu 'ặc ặc')",
+          "joint_deg_s": [
+            1.06,
+            3.39
+          ],
+          "motor_rps": [
+            0.206,
+            0.66
+          ]
+        },
+        {
+          "band_name": "KTE 4x SD64 kích Mode 2 (14.54 Hz)",
+          "joint_deg_s": [
+            15.89,
+            21.5
+          ],
+          "motor_rps": [
+            3.09,
+            4.18
+          ]
+        },
+        {
+          "band_name": "KTE 2x SD64 kích Mode 2 (14.54 Hz)",
+          "joint_deg_s": [
+            31.78,
+            42.99
+          ],
+          "motor_rps": [
+            6.18,
+            8.36
+          ]
+        }
+      ],
+      "recommended_speed_band": {
+        "joint_deg_s": [
+          4.5,
+          15.0
+        ],
+        "motor_rps": [
+          0.88,
+          2.92
+        ],
+        "note": "Bắt buộc 4000 PPR để giảm -20 dB gợn bước; tránh dừng/bò kéo dài trong [1.0, 3.5] deg/s"
+      }
+    },
+    "J3": {
+      "f0_stepper_writing_hz": 149.32,
+      "avoid_speed_bands": [
+        {
+          "band_name": "Stick-Slip & cộng hưởng bước f0/2..f0 (kêu 'ặc ặc')",
+          "joint_deg_s": [
+            1.01,
+            3.23
+          ],
+          "motor_rps": [
+            0.28,
+            0.896
+          ]
+        },
+        {
+          "band_name": "KTE 4x Harmonic kích Mode 2 (14.54 Hz)",
+          "joint_deg_s": [
+            11.12,
+            15.05
+          ],
+          "motor_rps": [
+            3.09,
+            4.18
+          ]
+        },
+        {
+          "band_name": "KTE 2x Harmonic kích Mode 2 & 4x kích Mode 3",
+          "joint_deg_s": [
+            19.73,
+            30.1
+          ],
+          "motor_rps": [
+            5.48,
+            8.36
+          ]
+        }
+      ],
+      "recommended_speed_band": {
+        "joint_deg_s": [
+          4.0,
+          11.0
+        ],
+        "motor_rps": [
+          1.11,
+          3.06
+        ],
+        "note": "Dùng 4000 PPR + Notch tại 14.54/25.79 Hz; kẹp tốc độ tối đa DDA 50 kHz ở 12.5 RPS (45 deg/s)"
+      }
+    }
+  },
+  "wcet_and_safety_budget": {
+    "isr_rate_hz": 1000,
+    "isr_period_us": 1000.0,
+    "pa7_total_wcet_us": 8.4,
+    "pa7_cpu_load_pct": 0.84,
+    "breakdown_us": {
+      "scurve_7seg": 1.15,
+      "ei_zvd_shaper_q31_6axis": 1.05,
+      "biquad_notch_df2t_6axis": 1.35,
+      "lqr_encoder_6axis": 4.85
+    },
+    "pb14_brake_interlock_pre_release_ms": 70.0,
+    "pb14_brake_interlock_post_clamp_ms": 35.0
+  }
+}

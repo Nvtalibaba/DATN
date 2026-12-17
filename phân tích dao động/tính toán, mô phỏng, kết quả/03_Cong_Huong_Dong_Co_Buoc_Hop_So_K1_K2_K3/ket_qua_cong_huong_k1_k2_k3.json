@@ -1,0 +1,521 @@
+{
+  "campbell_and_stepper_resonance": {
+    "structural_modes_writing_hz": {
+      "mode1_J1": 12.252,
+      "mode2_J2J3": 14.539,
+      "mode3_J3": 25.79
+    },
+    "joints_k1_k2_k3": {
+      "J1": {
+        "motor_model": "Yako YK257EC80E1 (NEMA 23)",
+        "gearbox_model": "Li-Ming GT85C (Bàn xoay rỗng 1:18)",
+        "gear_ratio": 18.0,
+        "J_in_motor_kgm2": 5.571e-05,
+        "J_eq_motor_writing_kgm2": 0.00352374,
+        "J_eq_motor_maxreach_kgm2": 0.00827657,
+        "inertia_mismatch_writing": 62.25,
+        "inertia_mismatch_maxreach": 147.57,
+        "f0_stepper_noload_hz": 223.64,
+        "f0_stepper_writing_hz": 28.12,
+        "f0_stepper_writing_70pct_I_hz": 23.53,
+        "f0_stepper_maxreach_hz": 18.35,
+        "f0_half_subharmonic_hz": 14.06,
+        "f0_speed_motor_rps": 0.141,
+        "f0_speed_joint_deg_s": 2.81,
+        "f0_half_speed_joint_deg_s": 1.41,
+        "campbell_intersections": [
+          {
+            "excitation": "KTE 2x",
+            "target_mode": "Mode 1 (J1)",
+            "freq_hz": 12.25,
+            "motor_rps": 6.126,
+            "motor_rpm": 367.6,
+            "joint_deg_s": 122.52
+          },
+          {
+            "excitation": "KTE 4x",
+            "target_mode": "Mode 1 (J1)",
+            "freq_hz": 12.25,
+            "motor_rps": 3.063,
+            "motor_rpm": 183.8,
+            "joint_deg_s": 61.26
+          },
+          {
+            "excitation": "Điện 50x",
+            "target_mode": "Mode 1 (J1)",
+            "freq_hz": 12.25,
+            "motor_rps": 0.245,
+            "motor_rpm": 14.7,
+            "joint_deg_s": 4.9
+          },
+          {
+            "excitation": "Full-Step 200x -> f0",
+            "target_mode": "Cộng hưởng bước nội tại",
+            "freq_hz": 28.12,
+            "motor_rps": 0.141,
+            "motor_rpm": 8.4,
+            "joint_deg_s": 2.81
+          },
+          {
+            "excitation": "Half-Step 100x -> f0 (hoặc 200x -> f0/2)",
+            "target_mode": "Cộng hưởng bước nội tại",
+            "freq_hz": 14.06,
+            "motor_rps": 0.07,
+            "motor_rpm": 4.2,
+            "joint_deg_s": 1.41
+          },
+          {
+            "excitation": "Full-Step 200x -> f0 (70% I)",
+            "target_mode": "Cộng hưởng bước nội tại",
+            "freq_hz": 23.53,
+            "motor_rps": 0.118,
+            "motor_rpm": 7.1,
+            "joint_deg_s": 2.35
+          }
+        ],
+        "avoid_speed_bands": [
+          {
+            "band_name": "Cộng hưởng bước f0_J1 (200x)",
+            "joint_deg_s": [
+              2.02,
+              3.51
+            ],
+            "motor_rps": [
+              0.101,
+              0.176
+            ]
+          },
+          {
+            "band_name": "KTE 4x kích Mode 1",
+            "joint_deg_s": [
+              52.07,
+              70.45
+            ],
+            "motor_rps": [
+              2.6,
+              3.52
+            ]
+          }
+        ],
+        "recommended_speed_band": {
+          "joint_deg_s": [
+            6.0,
+            42.0
+          ],
+          "motor_rps": [
+            0.3,
+            2.1
+          ],
+          "note": "Kết hợp bắt buộc S-Curve + ZVD/EI Mode 1 + LQR giảm chấn khi khởi động/dừng (tránh giật J1)"
+        }
+      },
+      "J2": {
+        "motor_model": "Rtelligent 60AM30ED (NEMA 24)",
+        "gearbox_model": "ServoBox SD64 (Hành tinh 2 cấp 1:70)",
+        "gear_ratio": 70.0,
+        "J_in_motor_kgm2": 7.08e-05,
+        "J_eq_motor_writing_kgm2": 0.0003142,
+        "J_eq_motor_maxreach_kgm2": 0.00054249,
+        "inertia_mismatch_writing": 3.44,
+        "inertia_mismatch_maxreach": 6.66,
+        "f0_stepper_noload_hz": 231.66,
+        "f0_stepper_writing_hz": 109.97,
+        "f0_stepper_writing_70pct_I_hz": 92.01,
+        "f0_stepper_maxreach_hz": 83.69,
+        "f0_half_subharmonic_hz": 54.98,
+        "f0_speed_motor_rps": 0.55,
+        "f0_speed_joint_deg_s": 2.83,
+        "f0_half_speed_joint_deg_s": 1.41,
+        "campbell_intersections": [
+          {
+            "excitation": "KTE 2x",
+            "target_mode": "Mode 2 (J2+J3)",
+            "freq_hz": 14.54,
+            "motor_rps": 7.269,
+            "motor_rpm": 436.2,
+            "joint_deg_s": 37.39
+          },
+          {
+            "excitation": "KTE 4x",
+            "target_mode": "Mode 2 (J2+J3)",
+            "freq_hz": 14.54,
+            "motor_rps": 3.635,
+            "motor_rpm": 218.1,
+            "joint_deg_s": 18.69
+          },
+          {
+            "excitation": "Điện 50x",
+            "target_mode": "Mode 2 (J2+J3)",
+            "freq_hz": 14.54,
+            "motor_rps": 0.291,
+            "motor_rpm": 17.4,
+            "joint_deg_s": 1.5
+          },
+          {
+            "excitation": "KTE 2x",
+            "target_mode": "Mode 3 (J3)",
+            "freq_hz": 25.79,
+            "motor_rps": 12.895,
+            "motor_rpm": 773.7,
+            "joint_deg_s": 66.32
+          },
+          {
+            "excitation": "KTE 4x",
+            "target_mode": "Mode 3 (J3)",
+            "freq_hz": 25.79,
+            "motor_rps": 6.447,
+            "motor_rpm": 386.8,
+            "joint_deg_s": 33.16
+          },
+          {
+            "excitation": "Điện 50x",
+            "target_mode": "Mode 3 (J3)",
+            "freq_hz": 25.79,
+            "motor_rps": 0.516,
+            "motor_rpm": 30.9,
+            "joint_deg_s": 2.65
+          },
+          {
+            "excitation": "Full-Step 200x -> f0",
+            "target_mode": "Cộng hưởng bước nội tại",
+            "freq_hz": 109.97,
+            "motor_rps": 0.55,
+            "motor_rpm": 33.0,
+            "joint_deg_s": 2.83
+          },
+          {
+            "excitation": "Half-Step 100x -> f0 (hoặc 200x -> f0/2)",
+            "target_mode": "Cộng hưởng bước nội tại",
+            "freq_hz": 54.98,
+            "motor_rps": 0.275,
+            "motor_rpm": 16.5,
+            "joint_deg_s": 1.41
+          },
+          {
+            "excitation": "Full-Step 200x -> f0 (70% I)",
+            "target_mode": "Cộng hưởng bước nội tại",
+            "freq_hz": 92.01,
+            "motor_rps": 0.46,
+            "motor_rpm": 27.6,
+            "joint_deg_s": 2.37
+          }
+        ],
+        "avoid_speed_bands": [
+          {
+            "band_name": "Stick-Slip & cộng hưởng bước f0/2..f0 (kêu 'ặc ặc')",
+            "joint_deg_s": [
+              1.06,
+              3.39
+            ],
+            "motor_rps": [
+              0.206,
+              0.66
+            ]
+          },
+          {
+            "band_name": "KTE 4x SD64 kích Mode 2 (14.54 Hz)",
+            "joint_deg_s": [
+              15.89,
+              21.5
+            ],
+            "motor_rps": [
+              3.09,
+              4.18
+            ]
+          },
+          {
+            "band_name": "KTE 2x SD64 kích Mode 2 (14.54 Hz)",
+            "joint_deg_s": [
+              31.78,
+              42.99
+            ],
+            "motor_rps": [
+              6.18,
+              8.36
+            ]
+          }
+        ],
+        "recommended_speed_band": {
+          "joint_deg_s": [
+            4.5,
+            15.0
+          ],
+          "motor_rps": [
+            0.88,
+            2.92
+          ],
+          "note": "Bắt buộc 4000 PPR để giảm -20 dB gợn bước; tránh dừng/bò kéo dài trong [1.0, 3.5] deg/s"
+        }
+      },
+      "J3": {
+        "motor_model": "Leadshine/JMC 57J1880EC-1000 (NEMA 23)",
+        "gearbox_model": "Harmonic Drive CSF-17-100-2UH (1:100)",
+        "gear_ratio": 100.0,
+        "J_in_motor_kgm2": 5.97e-05,
+        "J_eq_motor_writing_kgm2": 0.00011361,
+        "J_eq_motor_maxreach_kgm2": 0.00011172,
+        "inertia_mismatch_writing": 0.9,
+        "inertia_mismatch_maxreach": 0.87,
+        "f0_stepper_noload_hz": 205.98,
+        "f0_stepper_writing_hz": 149.32,
+        "f0_stepper_writing_70pct_I_hz": 124.93,
+        "f0_stepper_maxreach_hz": 150.58,
+        "f0_half_subharmonic_hz": 74.66,
+        "f0_speed_motor_rps": 0.747,
+        "f0_speed_joint_deg_s": 2.69,
+        "f0_half_speed_joint_deg_s": 1.34,
+        "campbell_intersections": [
+          {
+            "excitation": "KTE 2x",
+            "target_mode": "Mode 2 (J2+J3)",
+            "freq_hz": 14.54,
+            "motor_rps": 7.269,
+            "motor_rpm": 436.2,
+            "joint_deg_s": 26.17
+          },
+          {
+            "excitation": "KTE 4x",
+            "target_mode": "Mode 2 (J2+J3)",
+            "freq_hz": 14.54,
+            "motor_rps": 3.635,
+            "motor_rpm": 218.1,
+            "joint_deg_s": 13.09
+          },
+          {
+            "excitation": "Điện 50x",
+            "target_mode": "Mode 2 (J2+J3)",
+            "freq_hz": 14.54,
+            "motor_rps": 0.291,
+            "motor_rpm": 17.4,
+            "joint_deg_s": 1.05
+          },
+          {
+            "excitation": "KTE 2x",
+            "target_mode": "Mode 3 (J3)",
+            "freq_hz": 25.79,
+            "motor_rps": 12.895,
+            "motor_rpm": 773.7,
+            "joint_deg_s": 46.42
+          },
+          {
+            "excitation": "KTE 4x",
+            "target_mode": "Mode 3 (J3)",
+            "freq_hz": 25.79,
+            "motor_rps": 6.447,
+            "motor_rpm": 386.8,
+            "joint_deg_s": 23.21
+          },
+          {
+            "excitation": "Điện 50x",
+            "target_mode": "Mode 3 (J3)",
+            "freq_hz": 25.79,
+            "motor_rps": 0.516,
+            "motor_rpm": 30.9,
+            "joint_deg_s": 1.86
+          },
+          {
+            "excitation": "Full-Step 200x -> f0",
+            "target_mode": "Cộng hưởng bước nội tại",
+            "freq_hz": 149.32,
+            "motor_rps": 0.747,
+            "motor_rpm": 44.8,
+            "joint_deg_s": 2.69
+          },
+          {
+            "excitation": "Half-Step 100x -> f0 (hoặc 200x -> f0/2)",
+            "target_mode": "Cộng hưởng bước nội tại",
+            "freq_hz": 74.66,
+            "motor_rps": 0.373,
+            "motor_rpm": 22.4,
+            "joint_deg_s": 1.34
+          },
+          {
+            "excitation": "Full-Step 200x -> f0 (70% I)",
+            "target_mode": "Cộng hưởng bước nội tại",
+            "freq_hz": 124.93,
+            "motor_rps": 0.625,
+            "motor_rpm": 37.5,
+            "joint_deg_s": 2.25
+          }
+        ],
+        "avoid_speed_bands": [
+          {
+            "band_name": "Stick-Slip & cộng hưởng bước f0/2..f0 (kêu 'ặc ặc')",
+            "joint_deg_s": [
+              1.01,
+              3.23
+            ],
+            "motor_rps": [
+              0.28,
+              0.896
+            ]
+          },
+          {
+            "band_name": "KTE 4x Harmonic kích Mode 2 (14.54 Hz)",
+            "joint_deg_s": [
+              11.12,
+              15.05
+            ],
+            "motor_rps": [
+              3.09,
+              4.18
+            ]
+          },
+          {
+            "band_name": "KTE 2x Harmonic kích Mode 2 & 4x kích Mode 3",
+            "joint_deg_s": [
+              19.73,
+              30.1
+            ],
+            "motor_rps": [
+              5.48,
+              8.36
+            ]
+          }
+        ],
+        "recommended_speed_band": {
+          "joint_deg_s": [
+            4.0,
+            11.0
+          ],
+          "motor_rps": [
+            1.11,
+            3.06
+          ],
+          "note": "Dùng 4000 PPR + Notch tại 14.54/25.79 Hz; kẹp tốc độ tối đa DDA 50 kHz ở 12.5 RPS (45 deg/s)"
+        }
+      }
+    }
+  },
+  "microstepping_comparison": [
+    {
+      "ppr": 400,
+      "microstep_div_vs_200": 2.0,
+      "motor_step_deg": 0.9,
+      "j1_res_deg": 0.05,
+      "j2_res_deg": 0.01286,
+      "j3_res_deg": 0.009,
+      "j1_tcp_quant_um_at_410mm": 357.79,
+      "step_torque_ripple_pct_Th": 38.27,
+      "ripple_vs_400ppr_db": 0.0,
+      "max_motor_rps_at_50khz_dda": 125.0,
+      "max_motor_rps_at_200khz_pvt": 500.0,
+      "max_j2_deg_s_dda": 60.17,
+      "max_j3_deg_s_dda": 50.04,
+      "ratio_to_4000cpr_encoder": "0.10:1",
+      "assessment": "KHÔNG KHUYẾN NGHỊ: Bước thô 0.9°, kích mạnh cộng hưởng f0 & tiếng 'ặc ặc'"
+    },
+    {
+      "ppr": 800,
+      "microstep_div_vs_200": 4.0,
+      "motor_step_deg": 0.45,
+      "j1_res_deg": 0.025,
+      "j2_res_deg": 0.00643,
+      "j3_res_deg": 0.0045,
+      "j1_tcp_quant_um_at_410mm": 178.9,
+      "step_torque_ripple_pct_Th": 19.51,
+      "ripple_vs_400ppr_db": -5.85,
+      "max_motor_rps_at_50khz_dda": 62.5,
+      "max_motor_rps_at_200khz_pvt": 250.0,
+      "max_j2_deg_s_dda": 60.17,
+      "max_j3_deg_s_dda": 50.04,
+      "ratio_to_4000cpr_encoder": "0.20:1",
+      "assessment": "Tạm ổn tốc độ cao, vẫn còn gợn bước lớn ở tốc độ viết chậm"
+    },
+    {
+      "ppr": 1600,
+      "microstep_div_vs_200": 8.0,
+      "motor_step_deg": 0.225,
+      "j1_res_deg": 0.0125,
+      "j2_res_deg": 0.00321,
+      "j3_res_deg": 0.00225,
+      "j1_tcp_quant_um_at_410mm": 89.45,
+      "step_torque_ripple_pct_Th": 9.8,
+      "ripple_vs_400ppr_db": -11.83,
+      "max_motor_rps_at_50khz_dda": 31.25,
+      "max_motor_rps_at_200khz_pvt": 125.0,
+      "max_j2_deg_s_dda": 60.17,
+      "max_j3_deg_s_dda": 50.04,
+      "ratio_to_4000cpr_encoder": "0.40:1",
+      "assessment": "Tốt cho vòng hở, giảm -12 dB gợn bước, nhưng lệch tỉ lệ 0.4:1 với Encoder"
+    },
+    {
+      "ppr": 4000,
+      "microstep_div_vs_200": 20.0,
+      "motor_step_deg": 0.09,
+      "j1_res_deg": 0.005,
+      "j2_res_deg": 0.00129,
+      "j3_res_deg": 0.0009,
+      "j1_tcp_quant_um_at_410mm": 35.78,
+      "step_torque_ripple_pct_Th": 3.93,
+      "ripple_vs_400ppr_db": -19.78,
+      "max_motor_rps_at_50khz_dda": 12.5,
+      "max_motor_rps_at_200khz_pvt": 50.0,
+      "max_j2_deg_s_dda": 60.17,
+      "max_j3_deg_s_dda": 45.0,
+      "ratio_to_4000cpr_encoder": "1.00:1",
+      "assessment": "TỐI ƯU KHUYẾN NGHỊ: Giảm -20.1 dB gợn bước, khớp 1:1 Encoder 4000 CPR, DDA đạt 12.5 RPS (750 RPM)"
+    },
+    {
+      "ppr": 6400,
+      "microstep_div_vs_200": 32.0,
+      "motor_step_deg": 0.0563,
+      "j1_res_deg": 0.00313,
+      "j2_res_deg": 0.0008,
+      "j3_res_deg": 0.00056,
+      "j1_tcp_quant_um_at_410mm": 22.36,
+      "step_torque_ripple_pct_Th": 2.45,
+      "ripple_vs_400ppr_db": -23.86,
+      "max_motor_rps_at_50khz_dda": 7.81,
+      "max_motor_rps_at_200khz_pvt": 31.25,
+      "max_j2_deg_s_dda": 40.18,
+      "max_j3_deg_s_dda": 28.12,
+      "ratio_to_4000cpr_encoder": "1.60:1",
+      "assessment": "Dư độ phân giải: DDA 50 kHz bị kẹp tốc độ xuống 7.81 RPS (469 RPM), lệch tỉ lệ 1.6:1 với Encoder"
+    }
+  ],
+  "recommended_microstep_ppr": 4000,
+  "j1_start_stop_oscillation": {
+    "t_move_end_s": 0.4585,
+    "dist_deg": 25.0,
+    "writing_pose": {
+      "fn1_hz": 12.27,
+      "M11_kgm2": 1.123642,
+      "R_arm_mm": 409.0,
+      "peak_during_move_tcp_mm": 1.406,
+      "post_stop_peak_deg": 0.1075,
+      "post_stop_peak_tcp_mm": 0.767,
+      "ringing_decay_time_to_0p05mm_s": 0.786
+    },
+    "max_reach_pose": {
+      "fn1_hz": 7.97,
+      "M11_kgm2": 2.663559,
+      "R_arm_mm": 714.0,
+      "peak_during_move_tcp_mm": 5.783,
+      "post_stop_peak_deg": 0.044,
+      "post_stop_peak_tcp_mm": 0.548,
+      "ringing_decay_time_to_0p05mm_s": 1.004
+    }
+  },
+  "j2_stick_slip_backlash_chatter": {
+    "v_ref_deg_s": 2.6,
+    "case_400ppr_open": {
+      "vel_ripple_std_pct": 14.38,
+      "torque_chatter_p2p_nm": 15.13,
+      "tracking_rms_mrad": 1.146
+    },
+    "case_4000ppr_lqr": {
+      "vel_ripple_std_pct": 0.79,
+      "torque_chatter_p2p_nm": 0.92,
+      "tracking_rms_mrad": 0.762
+    }
+  },
+  "j3_harmonic_kte_speed_sweep": {
+    "peak_400ppr_mm": 0.822,
+    "peak_400ppr_at_deg_s": 26.1,
+    "peak_4000ppr_open_mm": 0.82,
+    "peak_4000ppr_open_at_deg_s": 26.1,
+    "peak_4000ppr_opt_mm": 0.063,
+    "reduction_opt_vs_400_pct": 92.33
+  }
+}

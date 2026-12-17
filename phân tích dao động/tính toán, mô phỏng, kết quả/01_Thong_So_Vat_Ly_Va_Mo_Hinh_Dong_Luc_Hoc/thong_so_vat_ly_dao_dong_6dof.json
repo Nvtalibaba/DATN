@@ -1,0 +1,1120 @@
+{
+  "metadata": {
+    "project": "Robot 6-DOF STM32H723ZGT6 (E:\\DATN)",
+    "cad_source_file": "E:\\DATN\\LQR\\mujoco\\v2\\thong_so_robot_ctay_rb_new5.json",
+    "dh_source_file": "E:\\DATN\\code\\STM32\\ko_encoder\\python\\modules\\thong_so_robot.py",
+    "cad_model": "ctay_rb_new (canh_tay_robot_6dof.SLDASM)",
+    "total_parts_count": 29,
+    "aluminum_parts_count": 15,
+    "purchased_parts_count": 14,
+    "total_robot_mass_kg": 17.9933,
+    "fixed_base_mass_kg": 1.2641,
+    "moving_links_1_to_6_mass_kg": 16.7292,
+    "total_aluminum_mass_kg": 5.2213,
+    "total_purchased_mass_kg": 12.772,
+    "cad_to_dh_tcp_alignment_err_mm": 0.00676,
+    "encoder_optical_ppr": 1000.0,
+    "encoder_quadrature_cpr": 4000.0,
+    "default_motor_step_ppr": 4000.0,
+    "firmware_max_step_hz": 50000.0,
+    "pvt_max_step_hz": 200000.0,
+    "dc_bus_voltage_v": 45.0
+  },
+  "material_al6061_t6": {
+    "grade": "Aluminum 6061-T6",
+    "young_modulus_pa": 68900000000.0,
+    "young_modulus_gpa": 68.9,
+    "density_kg_m3": 2700.0,
+    "poisson_ratio": 0.33,
+    "shear_modulus_gpa": 25.902,
+    "yield_strength_mpa": 276.0,
+    "ultimate_tensile_strength_mpa": 310.0,
+    "source": "ASM International / MatWeb 6061-T6 Datasheet"
+  },
+  "dh_active": {
+    "a_mm": [
+      55.0,
+      330.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "d_mm": [
+      134.0,
+      0.0,
+      0.0,
+      373.0,
+      0.0,
+      258.0
+    ],
+    "a_m": [
+      0.055,
+      0.33,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "d_m": [
+      0.134,
+      0.0,
+      0.0,
+      0.373,
+      0.0,
+      0.258
+    ],
+    "alpha_deg": [
+      90.0,
+      0.0,
+      90.0,
+      -90.0,
+      90.0,
+      0.0
+    ],
+    "alpha_rad": [
+      1.5707963267948966,
+      0.0,
+      1.5707963267948966,
+      -1.5707963267948966,
+      1.5707963267948966,
+      0.0
+    ],
+    "q_home_deg": [
+      0.0,
+      90.0,
+      0.0,
+      0.0,
+      -90.0,
+      0.0
+    ],
+    "q_min_deg": [
+      -170.0,
+      30.0,
+      -60.0,
+      -180.0,
+      -120.0,
+      -360.0
+    ],
+    "q_max_deg": [
+      170.0,
+      130.0,
+      90.0,
+      180.0,
+      120.0,
+      360.0
+    ],
+    "home_tcp_mm": [
+      428.0,
+      0.0,
+      206.0
+    ]
+  },
+  "fixed_base_link0": {
+    "link_name": "Base (Link 0 - De co dinh)",
+    "mass_kg": 1.2641,
+    "aluminum_mass_kg": 1.2641,
+    "purchased_mass_kg": 0.0,
+    "parts_count": 1
+  },
+  "moving_links_1_to_6": [
+    {
+      "link_index": 1,
+      "link_name": "Link 1 (Khop J1 - De quay)",
+      "mass_kg": 7.5042,
+      "aluminum_mass_kg": 1.3541,
+      "purchased_mass_kg": 6.15,
+      "parts_count": 10,
+      "com_local_dh_m": [
+        -0.031987,
+        -0.020236,
+        -0.018281
+      ],
+      "inertia_local_dh_3x3_kgm2": [
+        [
+          0.05493148,
+          -0.00388447,
+          0.00514189
+        ],
+        [
+          -0.00388447,
+          0.0571495,
+          0.00409038
+        ],
+        [
+          0.00514189,
+          0.00409038,
+          0.02974849
+        ]
+      ],
+      "inertia_principal_eig_kgm2": [
+        0.02795356,
+        0.0537946,
+        0.06008131
+      ]
+    },
+    {
+      "link_index": 2,
+      "link_name": "Link 2 (Khop J2 - Vai)",
+      "mass_kg": 1.047,
+      "aluminum_mass_kg": 1.047,
+      "purchased_mass_kg": 0,
+      "parts_count": 1,
+      "com_local_dh_m": [
+        -0.182423,
+        -0.00997,
+        0.0955
+      ],
+      "inertia_local_dh_3x3_kgm2": [
+        [
+          0.00097269,
+          -0.00030228,
+          -0.0
+        ],
+        [
+          -0.00030228,
+          0.01722152,
+          -0.0
+        ],
+        [
+          -0.0,
+          -0.0,
+          0.01816908
+        ]
+      ],
+      "inertia_principal_eig_kgm2": [
+        0.00096707,
+        0.01722714,
+        0.01816908
+      ]
+    },
+    {
+      "link_index": 3,
+      "link_name": "Link 3 (Khop J3 - Khuyu)",
+      "mass_kg": 4.7463,
+      "aluminum_mass_kg": 0.7663,
+      "purchased_mass_kg": 3.98,
+      "parts_count": 8,
+      "com_local_dh_m": [
+        6e-06,
+        0.001295,
+        0.065321
+      ],
+      "inertia_local_dh_3x3_kgm2": [
+        [
+          0.03787262,
+          1.71e-06,
+          -1.734e-05
+        ],
+        [
+          1.71e-06,
+          0.02973517,
+          -0.00057963
+        ],
+        [
+          -1.734e-05,
+          -0.00057963,
+          0.0113729
+        ]
+      ],
+      "inertia_principal_eig_kgm2": [
+        0.01135461,
+        0.02975345,
+        0.03787263
+      ]
+    },
+    {
+      "link_index": 4,
+      "link_name": "Link 4 (Khop J4 - Xoay cang tay)",
+      "mass_kg": 2.3141,
+      "aluminum_mass_kg": 0.4141,
+      "purchased_mass_kg": 1.9,
+      "parts_count": 4,
+      "com_local_dh_m": [
+        0.000348,
+        0.013079,
+        -0.043529
+      ],
+      "inertia_local_dh_3x3_kgm2": [
+        [
+          0.0088576,
+          1.89e-06,
+          6.123e-05
+        ],
+        [
+          1.89e-06,
+          0.00593096,
+          -0.00066268
+        ],
+        [
+          6.123e-05,
+          -0.00066268,
+          0.00432822
+        ]
+      ],
+      "inertia_principal_eig_kgm2": [
+        0.00408901,
+        0.00616933,
+        0.00885845
+      ]
+    },
+    {
+      "link_index": 5,
+      "link_name": "Link 5 (Khop J5 - Co tay)",
+      "mass_kg": 1.0767,
+      "aluminum_mass_kg": 0.3567,
+      "purchased_mass_kg": 0.72,
+      "parts_count": 3,
+      "com_local_dh_m": [
+        -4.6e-05,
+        0.010153,
+        0.084694
+      ],
+      "inertia_local_dh_3x3_kgm2": [
+        [
+          0.00202492,
+          1.77e-06,
+          6.28e-06
+        ],
+        [
+          1.77e-06,
+          0.00172882,
+          0.00029629
+        ],
+        [
+          6.28e-06,
+          0.00029629,
+          0.00099144
+        ]
+      ],
+      "inertia_principal_eig_kgm2": [
+        0.00088711,
+        0.00183305,
+        0.00202502
+      ]
+    },
+    {
+      "link_index": 6,
+      "link_name": "Link 6 (Khop J6 - Dau kep & But long)",
+      "mass_kg": 0.0409,
+      "aluminum_mass_kg": 0.0189,
+      "purchased_mass_kg": 0.022,
+      "parts_count": 2,
+      "com_local_dh_m": [
+        -2e-06,
+        0.000734,
+        -0.089989
+      ],
+      "inertia_local_dh_3x3_kgm2": [
+        [
+          3.516e-05,
+          -0.0,
+          0.0
+        ],
+        [
+          -0.0,
+          3.483e-05,
+          4.2e-07
+        ],
+        [
+          0.0,
+          4.2e-07,
+          1.96e-06
+        ]
+      ],
+      "inertia_principal_eig_kgm2": [
+        1.95e-06,
+        3.484e-05,
+        3.516e-05
+      ]
+    }
+  ],
+  "joints": [
+    {
+      "index": 1,
+      "joint": "J1",
+      "role": "Đế quay (Base Yaw)",
+      "motor_model": "Yako YK257EC80E1 (NEMA 23)",
+      "gearbox_model": "Li-Ming GT85C (Bàn xoay rỗng 1:18)",
+      "gear_ratio": 18.0,
+      "motor_holding_torque_nm": 2.2,
+      "motor_rotor_inertia_kgm2": 5.2e-05,
+      "motor_rotor_inertia_gcm2": 520.0,
+      "motor_rated_current_a": 5.0,
+      "motor_phase_resistance_ohm": 0.4,
+      "motor_phase_inductance_mh": 2.0,
+      "gearbox_efficiency_pct": 98.0,
+      "rotor_teeth_Nr": 50,
+      "armature_reflected_kgm2": 0.01805,
+      "k_gearbox_datasheet_nm_rad": 12000.0,
+      "k_flange_mount_nm_rad": 26000.0,
+      "k_mech_series_nm_rad": 8210.53,
+      "k_em_motor_nm_rad": 110.0,
+      "k_em_output_nm_rad": 35640.0,
+      "k_eff_total_nm_rad": 6673.2,
+      "backlash_arcmin": 1.0,
+      "backlash_rad": 0.0002909,
+      "lost_motion_arcmin": 2.0,
+      "gearbox_tn_rated_nm": 22.5,
+      "gearbox_tr_peak_nm": 45.0,
+      "gearbox_tm_estop_nm": 65.0,
+      "kte_2x_arcsec": 18.0,
+      "kte_4x_arcsec": 7.5,
+      "damping_viscous_nms_rad": 1.85,
+      "friction_coulomb_nm": 0.48,
+      "friction_static_nm": 0.744,
+      "v_stribeck_rad_s": 0.015,
+      "tau_limit_nm": 22.5,
+      "zeta_structural_nominal": 0.035,
+      "safe_motor_rps_45v": 4.5,
+      "safe_motor_accel_rps2_45v": 6.0,
+      "limit_deg": [
+        -170.0,
+        170.0
+      ],
+      "datasheet_source": "Yako YK257EC80E1 (2.2 Nm, 520 g.cm^2) + Li-Ming GT85C (<=1', eta>98%)",
+      "M_diag_home_kgm2": 0.802591,
+      "M_diag_writing_kgm2": 1.123642,
+      "M_diag_max_reach_kgm2": 2.663559,
+      "inertia_mismatch_writing": 62.25,
+      "inertia_mismatch_max_reach": 147.57,
+      "C_struct_writing_nms_rad": 6.0615,
+      "C_total_writing_nms_rad": 6.524,
+      "f_uncoupled_writing_hz": 12.27
+    },
+    {
+      "index": 2,
+      "joint": "J2",
+      "role": "Vai nâng hạ (Shoulder Pitch)",
+      "motor_model": "Rtelligent 60AM30ED (NEMA 24)",
+      "gearbox_model": "ServoBox SD64 (Hành tinh 2 cấp 1:70)",
+      "gear_ratio": 70.0,
+      "motor_holding_torque_nm": 3.0,
+      "motor_rotor_inertia_kgm2": 6.9e-05,
+      "motor_rotor_inertia_gcm2": 690.0,
+      "motor_rated_current_a": 5.0,
+      "motor_phase_resistance_ohm": 0.5,
+      "motor_phase_inductance_mh": 2.2,
+      "gearbox_efficiency_pct": 94.0,
+      "rotor_teeth_Nr": 50,
+      "armature_reflected_kgm2": 0.34692,
+      "k_gearbox_datasheet_nm_rad": 48128.5,
+      "k_flange_mount_nm_rad": 18000.0,
+      "k_mech_series_nm_rad": 13100.45,
+      "k_em_motor_nm_rad": 150.0,
+      "k_em_output_nm_rad": 735000.0,
+      "k_eff_total_nm_rad": 12871.04,
+      "backlash_arcmin": 7.0,
+      "backlash_rad": 0.0020362,
+      "lost_motion_arcmin": 7.0,
+      "gearbox_tn_rated_nm": 46.0,
+      "gearbox_tr_peak_nm": 82.8,
+      "gearbox_tm_estop_nm": 138.0,
+      "kte_2x_arcsec": 26.0,
+      "kte_4x_arcsec": 12.0,
+      "damping_viscous_nms_rad": 4.2,
+      "friction_coulomb_nm": 1.85,
+      "friction_static_nm": 2.96,
+      "v_stribeck_rad_s": 0.012,
+      "tau_limit_nm": 128.0,
+      "zeta_structural_nominal": 0.035,
+      "safe_motor_rps_45v": 11.7,
+      "safe_motor_accel_rps2_45v": 25.0,
+      "limit_deg": [
+        30.0,
+        130.0
+      ],
+      "datasheet_source": "Rtelligent 60AM30ED (3.0 Nm, 690 g.cm^2) + ServoBox SD64 (3.78e4..5.16e4 Nm/rad, 5-9')",
+      "M_diag_home_kgm2": 1.387676,
+      "M_diag_writing_kgm2": 1.192648,
+      "M_diag_max_reach_kgm2": 2.311273,
+      "inertia_mismatch_writing": 3.44,
+      "inertia_mismatch_max_reach": 6.66,
+      "C_struct_writing_nms_rad": 8.6728,
+      "C_total_writing_nms_rad": 9.7228,
+      "f_uncoupled_writing_hz": 16.53
+    },
+    {
+      "index": 3,
+      "joint": "J3",
+      "role": "Khuỷu tay (Elbow Pitch)",
+      "motor_model": "Leadshine/JMC 57J1880EC-1000 (NEMA 23)",
+      "gearbox_model": "Harmonic Drive CSF-17-100-2UH (1:100)",
+      "gear_ratio": 100.0,
+      "motor_holding_torque_nm": 2.0,
+      "motor_rotor_inertia_kgm2": 4.8e-05,
+      "motor_rotor_inertia_gcm2": 480.0,
+      "motor_rated_current_a": 5.0,
+      "motor_phase_resistance_ohm": 0.36,
+      "motor_phase_inductance_mh": 1.05,
+      "gearbox_efficiency_pct": 88.0,
+      "rotor_teeth_Nr": 50,
+      "armature_reflected_kgm2": 0.597,
+      "k_gearbox_datasheet_nm_rad": 11500.0,
+      "k_flange_mount_nm_rad": 32000.0,
+      "k_mech_series_nm_rad": 8459.77,
+      "k_em_motor_nm_rad": 100.0,
+      "k_em_output_nm_rad": 1000000.0,
+      "k_eff_total_nm_rad": 8388.8,
+      "backlash_arcmin": 0.0,
+      "backlash_rad": 0.0,
+      "lost_motion_arcmin": 1.5,
+      "gearbox_tn_rated_nm": 24.0,
+      "gearbox_tr_peak_nm": 54.0,
+      "gearbox_tm_estop_nm": 108.0,
+      "kte_2x_arcsec": 30.0,
+      "kte_4x_arcsec": 13.0,
+      "damping_viscous_nms_rad": 3.1,
+      "friction_coulomb_nm": 1.42,
+      "friction_static_nm": 2.2436,
+      "v_stribeck_rad_s": 0.014,
+      "tau_limit_nm": 110.0,
+      "zeta_structural_nominal": 0.035,
+      "safe_motor_rps_45v": 13.9,
+      "safe_motor_accel_rps2_45v": 30.0,
+      "limit_deg": [
+        -60.0,
+        90.0
+      ],
+      "datasheet_source": "57J1880EC-1000 (2.0 Nm, 480 g.cm^2) + CSF-17-100-2UH (K1/2/3=1.0/1.4/1.6e4, TN=24/TR=54/TM=108 Nm, Jin=0.079e-4)",
+      "M_diag_home_kgm2": 0.520186,
+      "M_diag_writing_kgm2": 0.539121,
+      "M_diag_max_reach_kgm2": 0.520186,
+      "inertia_mismatch_writing": 0.9,
+      "inertia_mismatch_max_reach": 0.87,
+      "C_struct_writing_nms_rad": 4.7075,
+      "C_total_writing_nms_rad": 5.4825,
+      "f_uncoupled_writing_hz": 19.85
+    },
+    {
+      "index": 4,
+      "joint": "J4",
+      "role": "Xoay cẳng tay (Forearm Roll)",
+      "motor_model": "Leadshine/JMC 57J1880EC-1000 (NEMA 23)",
+      "gearbox_model": "Harmonic Planetary HPG-14A-33 (1:33)",
+      "gear_ratio": 33.0,
+      "motor_holding_torque_nm": 2.0,
+      "motor_rotor_inertia_kgm2": 4.8e-05,
+      "motor_rotor_inertia_gcm2": 480.0,
+      "motor_rated_current_a": 5.0,
+      "motor_phase_resistance_ohm": 0.36,
+      "motor_phase_inductance_mh": 1.05,
+      "gearbox_efficiency_pct": 92.0,
+      "rotor_teeth_Nr": 50,
+      "armature_reflected_kgm2": 0.056628,
+      "k_gearbox_datasheet_nm_rad": 4700.0,
+      "k_flange_mount_nm_rad": 28000.0,
+      "k_mech_series_nm_rad": 4024.46,
+      "k_em_motor_nm_rad": 100.0,
+      "k_em_output_nm_rad": 108900.0,
+      "k_eff_total_nm_rad": 3881.04,
+      "backlash_arcmin": 3.0,
+      "backlash_rad": 0.0008727,
+      "lost_motion_arcmin": 3.0,
+      "gearbox_tn_rated_nm": 10.0,
+      "gearbox_tr_peak_nm": 30.0,
+      "gearbox_tm_estop_nm": 63.0,
+      "kte_2x_arcsec": 24.0,
+      "kte_4x_arcsec": 10.0,
+      "damping_viscous_nms_rad": 0.68,
+      "friction_coulomb_nm": 0.36,
+      "friction_static_nm": 0.522,
+      "v_stribeck_rad_s": 0.02,
+      "tau_limit_nm": 41.5,
+      "zeta_structural_nominal": 0.035,
+      "safe_motor_rps_45v": 11.9,
+      "safe_motor_accel_rps2_45v": 30.0,
+      "limit_deg": [
+        -180.0,
+        180.0
+      ],
+      "datasheet_source": "57J1880EC-1000 + Harmonic Planetary HPG-14A-33 (K1=4700 Nm/rad, <3', TN=10/TR=30 Nm; new5 ghi nham HPG-14A-11)",
+      "M_diag_home_kgm2": 0.021365,
+      "M_diag_writing_kgm2": 0.020704,
+      "M_diag_max_reach_kgm2": 0.021365,
+      "inertia_mismatch_writing": 0.37,
+      "inertia_mismatch_max_reach": 0.38,
+      "C_struct_writing_nms_rad": 0.6275,
+      "C_total_writing_nms_rad": 0.7975,
+      "f_uncoupled_writing_hz": 68.91
+    },
+    {
+      "index": 5,
+      "joint": "J5",
+      "role": "Gập cổ tay (Wrist Pitch)",
+      "motor_model": "Leadshine/JMC 57J1880EC-1000 (NEMA 23)",
+      "gearbox_model": "Harmonic Planetary HPG-14A-21 (1:21)",
+      "gear_ratio": 21.0,
+      "motor_holding_torque_nm": 2.0,
+      "motor_rotor_inertia_kgm2": 4.8e-05,
+      "motor_rotor_inertia_gcm2": 480.0,
+      "motor_rated_current_a": 5.0,
+      "motor_phase_resistance_ohm": 0.36,
+      "motor_phase_inductance_mh": 1.05,
+      "gearbox_efficiency_pct": 92.0,
+      "rotor_teeth_Nr": 50,
+      "armature_reflected_kgm2": 0.022932,
+      "k_gearbox_datasheet_nm_rad": 4700.0,
+      "k_flange_mount_nm_rad": 22000.0,
+      "k_mech_series_nm_rad": 3872.66,
+      "k_em_motor_nm_rad": 100.0,
+      "k_em_output_nm_rad": 44100.0,
+      "k_eff_total_nm_rad": 3560.03,
+      "backlash_arcmin": 3.0,
+      "backlash_rad": 0.0008727,
+      "lost_motion_arcmin": 3.0,
+      "gearbox_tn_rated_nm": 8.8,
+      "gearbox_tr_peak_nm": 30.0,
+      "gearbox_tm_estop_nm": 63.0,
+      "kte_2x_arcsec": 24.0,
+      "kte_4x_arcsec": 10.0,
+      "damping_viscous_nms_rad": 0.32,
+      "friction_coulomb_nm": 0.24,
+      "friction_static_nm": 0.348,
+      "v_stribeck_rad_s": 0.022,
+      "tau_limit_nm": 26.5,
+      "zeta_structural_nominal": 0.035,
+      "safe_motor_rps_45v": 11.7,
+      "safe_motor_accel_rps2_45v": 29.0,
+      "limit_deg": [
+        -120.0,
+        120.0
+      ],
+      "datasheet_source": "57J1880EC-1000 + Harmonic Planetary HPG-14A-21 (K1=4700 Nm/rad, <3', TN=8.8/TR=30 Nm)",
+      "M_diag_home_kgm2": 0.010641,
+      "M_diag_writing_kgm2": 0.010641,
+      "M_diag_max_reach_kgm2": 0.010641,
+      "inertia_mismatch_writing": 0.46,
+      "inertia_mismatch_max_reach": 0.46,
+      "C_struct_writing_nms_rad": 0.4308,
+      "C_total_writing_nms_rad": 0.5108,
+      "f_uncoupled_writing_hz": 92.06
+    },
+    {
+      "index": 6,
+      "joint": "J6",
+      "role": "Xoay bút (Tool Roll Direct-Drive)",
+      "motor_model": "Yako YK257EC56E1 (NEMA 23)",
+      "gearbox_model": "Truyền trực tiếp 1:1 (Direct-Drive)",
+      "gear_ratio": 1.0,
+      "motor_holding_torque_nm": 1.2,
+      "motor_rotor_inertia_kgm2": 2.8e-05,
+      "motor_rotor_inertia_gcm2": 280.0,
+      "motor_rated_current_a": 4.0,
+      "motor_phase_resistance_ohm": 0.43,
+      "motor_phase_inductance_mh": 1.6,
+      "gearbox_efficiency_pct": 100.0,
+      "rotor_teeth_Nr": 50,
+      "armature_reflected_kgm2": 2.8e-05,
+      "k_gearbox_datasheet_nm_rad": 1000000000.0,
+      "k_flange_mount_nm_rad": 4500.0,
+      "k_mech_series_nm_rad": 4499.98,
+      "k_em_motor_nm_rad": 60.0,
+      "k_em_output_nm_rad": 60.0,
+      "k_eff_total_nm_rad": 59.21,
+      "backlash_arcmin": 0.0,
+      "backlash_rad": 0.0,
+      "lost_motion_arcmin": 0.0,
+      "gearbox_tn_rated_nm": 0.85,
+      "gearbox_tr_peak_nm": 1.2,
+      "gearbox_tm_estop_nm": 1.2,
+      "kte_2x_arcsec": 0.0,
+      "kte_4x_arcsec": 0.0,
+      "damping_viscous_nms_rad": 0.015,
+      "friction_coulomb_nm": 0.012,
+      "friction_static_nm": 0.0162,
+      "v_stribeck_rad_s": 0.03,
+      "tau_limit_nm": 0.85,
+      "zeta_structural_nominal": 0.035,
+      "safe_motor_rps_45v": 1.5,
+      "safe_motor_accel_rps2_45v": 4.0,
+      "limit_deg": [
+        -360.0,
+        360.0
+      ],
+      "datasheet_source": "Yako YK257EC56E1 (1.2 Nm, 280 g.cm^2, Direct 1:1)",
+      "M_diag_home_kgm2": 3e-05,
+      "M_diag_writing_kgm2": 3e-05,
+      "M_diag_max_reach_kgm2": 3e-05,
+      "inertia_mismatch_writing": 0.07,
+      "inertia_mismatch_max_reach": 0.07,
+      "C_struct_writing_nms_rad": 0.0029,
+      "C_total_writing_nms_rad": 0.0066,
+      "f_uncoupled_writing_hz": 223.59
+    }
+  ],
+  "reference_poses_dynamics": {
+    "home": {
+      "q_deg": [
+        0.0,
+        90.0,
+        0.0,
+        0.0,
+        -90.0,
+        0.0
+      ],
+      "tcp_mm": [
+        428.0,
+        -0.0,
+        206.0
+      ],
+      "M_matrix_kgm2": [
+        [
+          0.802591,
+          0.013571,
+          0.000732,
+          0.041624,
+          0.000634,
+          -2e-06
+        ],
+        [
+          0.013571,
+          1.387676,
+          0.488101,
+          0.032831,
+          -0.021737,
+          5e-06
+        ],
+        [
+          0.000732,
+          0.488101,
+          0.520186,
+          0.032831,
+          0.010623,
+          -5e-06
+        ],
+        [
+          0.041624,
+          0.032831,
+          0.032831,
+          0.021365,
+          2e-06,
+          0.0
+        ],
+        [
+          0.000634,
+          -0.021737,
+          0.010623,
+          2e-06,
+          0.010641,
+          -5e-06
+        ],
+        [
+          -2e-06,
+          5e-06,
+          -5e-06,
+          0.0,
+          -5e-06,
+          3e-05
+        ]
+      ],
+      "M_diag_kgm2": [
+        0.802591,
+        1.387676,
+        0.520186,
+        0.021365,
+        0.010641,
+        3e-05
+      ],
+      "M_eigenvalues_kgm2": [
+        3e-05,
+        0.0092446,
+        0.0170867,
+        0.3030904,
+        0.8045571,
+        1.6084801
+      ],
+      "gravity_torque_nm": [
+        0.0,
+        15.3982,
+        15.2958,
+        0.8803,
+        -0.0005,
+        -0.0
+      ],
+      "inertia_mismatch_ratio_rJ": [
+        44.46,
+        4.0,
+        0.87,
+        0.38,
+        0.46,
+        0.07
+      ],
+      "C_struct_nms_rad": [
+        5.1229,
+        9.3551,
+        4.6241,
+        0.6374,
+        0.4308,
+        0.0029
+      ]
+    },
+    "writing_center": {
+      "q_deg": [
+        0.0,
+        70.0,
+        -12.0,
+        0.0,
+        -75.0,
+        0.0
+      ],
+      "tcp_mm": [
+        408.757,
+        -0.0,
+        -0.288
+      ],
+      "M_matrix_kgm2": [
+        [
+          1.123642,
+          -0.003782,
+          -0.016188,
+          0.036615,
+          0.000606,
+          -2e-06
+        ],
+        [
+          -0.003782,
+          1.192648,
+          0.400055,
+          0.026508,
+          -0.012226,
+          2e-06
+        ],
+        [
+          -0.016188,
+          0.400055,
+          0.539121,
+          0.032667,
+          0.02009,
+          -8e-06
+        ],
+        [
+          0.036615,
+          0.026508,
+          0.032667,
+          0.020704,
+          -0.000162,
+          1e-06
+        ],
+        [
+          0.000606,
+          -0.012226,
+          0.02009,
+          -0.000162,
+          0.010641,
+          -5e-06
+        ],
+        [
+          -2e-06,
+          2e-06,
+          -8e-06,
+          1e-06,
+          -5e-06,
+          3e-05
+        ]
+      ],
+      "M_diag_kgm2": [
+        1.123642,
+        1.192648,
+        0.539121,
+        0.020704,
+        0.010641,
+        3e-05
+      ],
+      "M_eigenvalues_kgm2": [
+        3e-05,
+        0.0088036,
+        0.0176109,
+        0.3517803,
+        1.1247349,
+        1.3838272
+      ],
+      "gravity_torque_nm": [
+        0.0,
+        22.3609,
+        12.6947,
+        0.7466,
+        -0.2816,
+        0.0001
+      ],
+      "inertia_mismatch_ratio_rJ": [
+        62.25,
+        3.44,
+        0.9,
+        0.37,
+        0.46,
+        0.07
+      ],
+      "C_struct_nms_rad": [
+        6.0615,
+        8.6728,
+        4.7075,
+        0.6275,
+        0.4308,
+        0.0029
+      ]
+    },
+    "max_reach": {
+      "q_deg": [
+        0.0,
+        30.0,
+        60.0,
+        0.0,
+        -90.0,
+        0.0
+      ],
+      "tcp_mm": [
+        713.788,
+        -0.0,
+        41.0
+      ],
+      "M_matrix_kgm2": [
+        [
+          2.663559,
+          0.008015,
+          0.000732,
+          0.069419,
+          0.000634,
+          -2e-06
+        ],
+        [
+          0.008015,
+          2.311273,
+          0.949899,
+          0.058486,
+          -0.005571,
+          0.0
+        ],
+        [
+          0.000732,
+          0.949899,
+          0.520186,
+          0.032831,
+          0.010623,
+          -5e-06
+        ],
+        [
+          0.069419,
+          0.058486,
+          0.032831,
+          0.021365,
+          2e-06,
+          0.0
+        ],
+        [
+          0.000634,
+          -0.005571,
+          0.010623,
+          2e-06,
+          0.010641,
+          -5e-06
+        ],
+        [
+          -2e-06,
+          0.0,
+          -5e-06,
+          0.0,
+          -5e-06,
+          3e-05
+        ]
+      ],
+      "M_diag_kgm2": [
+        2.663559,
+        2.311273,
+        0.520186,
+        0.021365,
+        0.010641,
+        3e-05
+      ],
+      "M_eigenvalues_kgm2": [
+        3e-05,
+        0.0091436,
+        0.0174708,
+        0.11217,
+        2.6638869,
+        2.7243524
+      ],
+      "gravity_torque_nm": [
+        0.0,
+        39.5792,
+        15.2958,
+        0.8803,
+        -0.0005,
+        0.0
+      ],
+      "inertia_mismatch_ratio_rJ": [
+        147.57,
+        6.66,
+        0.87,
+        0.38,
+        0.46,
+        0.07
+      ],
+      "C_struct_nms_rad": [
+        9.3325,
+        12.0734,
+        4.6241,
+        0.6374,
+        0.4308,
+        0.0029
+      ]
+    },
+    "retracted": {
+      "q_deg": [
+        0.0,
+        125.0,
+        -55.0,
+        0.0,
+        -70.0,
+        0.0
+      ],
+      "tcp_mm": [
+        216.225,
+        -0.0,
+        18.747
+      ],
+      "M_matrix_kgm2": [
+        [
+          0.302869,
+          -0.000221,
+          -0.010166,
+          0.015846,
+          0.000634,
+          -2e-06
+        ],
+        [
+          -0.000221,
+          0.580901,
+          0.097225,
+          0.008348,
+          -0.003365,
+          -0.0
+        ],
+        [
+          -0.010166,
+          0.097225,
+          0.545208,
+          0.032614,
+          0.023134,
+          -8e-06
+        ],
+        [
+          0.015846,
+          0.008348,
+          0.032614,
+          0.020208,
+          -0.000215,
+          1e-06
+        ],
+        [
+          0.000634,
+          -0.003365,
+          0.023134,
+          -0.000215,
+          0.010641,
+          -5e-06
+        ],
+        [
+          -2e-06,
+          -0.0,
+          -8e-06,
+          1e-06,
+          -5e-06,
+          3e-05
+        ]
+      ],
+      "M_diag_kgm2": [
+        0.302869,
+        0.580901,
+        0.545208,
+        0.020208,
+        0.010641,
+        3e-05
+      ],
+      "M_eigenvalues_kgm2": [
+        3e-05,
+        0.009199,
+        0.0175793,
+        0.3034274,
+        0.4662239,
+        0.6633986
+      ],
+      "gravity_torque_nm": [
+        0.0,
+        -1.5892,
+        14.3762,
+        0.8272,
+        -0.0005,
+        -0.0
+      ],
+      "inertia_mismatch_ratio_rJ": [
+        16.78,
+        1.67,
+        0.91,
+        0.36,
+        0.46,
+        0.07
+      ],
+      "C_struct_nms_rad": [
+        3.147,
+        6.0528,
+        4.734,
+        0.6199,
+        0.4308,
+        0.0029
+      ]
+    }
+  },
+  "model_verification": {
+    "cad_to_dh_tcp_error_mm": 0.00676,
+    "coriolis_passivity_residual_W": 1.322e-12,
+    "home_6dof_freqs_hz": [
+      13.561,
+      14.489,
+      27.608,
+      76.053,
+      99.221,
+      223.669
+    ],
+    "home_12dof_low6_freqs_hz": [
+      13.561,
+      14.483,
+      27.605,
+      75.867,
+      98.263,
+      206.869
+    ],
+    "home_12dof_high6_rotor_freqs_hz": [
+      225.15,
+      225.28,
+      232.44,
+      233.73,
+      248.18,
+      7851.31
+    ],
+    "max_diff_mode1_to_5_pct": 0.974,
+    "j3_harmonic_local_fn_check": {
+      "harmonic_f_nom_code_hz": 16.6,
+      "csf17_K1_10000_sum_inertia_hz": 15.06,
+      "csf17_K2_14000_sum_inertia_hz": 17.82,
+      "csf17_K3_16000_sum_inertia_hz": 19.05,
+      "note": "HARMONIC_F_NOM_HZ=16.60 Hz nằm chính giữa dải tần số cục bộ CSF-17-100 (15.08..17.84 Hz) ứng với vùng K1..K2."
+    },
+    "hbs57_driver_verified_specs": {
+      "encoder_optical_ppr": 1000,
+      "quadrature_x4_cpr": 4000,
+      "recommended_step_ppr": 4000,
+      "mid_band_resonance_hz": [
+        80.0,
+        200.0
+      ],
+      "constant_torque_rpm": [
+        0.0,
+        500.0
+      ],
+      "rated_loaded_rpm_max": 1000.0,
+      "dda_50khz_max_rps_at_4000ppr": 12.5,
+      "pvt_200khz_max_rps_at_4000ppr": 50.0
+    }
+  }
+}

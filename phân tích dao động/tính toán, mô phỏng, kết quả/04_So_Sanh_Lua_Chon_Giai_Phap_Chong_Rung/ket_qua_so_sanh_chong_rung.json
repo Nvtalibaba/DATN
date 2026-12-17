@@ -1,0 +1,261 @@
+{
+  "benchmark_setup": {
+    "fn1_nom_hz": 12.252,
+    "fn2_nom_hz": 14.539,
+    "zeta_nom": 0.035,
+    "move_deg": 25.0,
+    "v_max_deg_s": 75.0,
+    "a_max_deg_s2": 600.0,
+    "j_max_deg_s3": 5200.0,
+    "R_arm_mm": 409.0,
+    "settling_band_mm": 0.05,
+    "detuning_tested_pct": [
+      -20.0,
+      0.0,
+      20.0
+    ]
+  },
+  "shaper_parameters_nominal": {
+    "ZV": {
+      "A": [
+        0.527478,
+        0.472522
+      ],
+      "t_ms": [
+        0.0,
+        40.83
+      ],
+      "bw_5pct_total_pct": 7.0
+    },
+    "ZVD": {
+      "A": [
+        0.278233,
+        0.49849,
+        0.223277
+      ],
+      "t_ms": [
+        0.0,
+        40.83,
+        81.67
+      ],
+      "bw_5pct_total_pct": 30.75
+    },
+    "EI_5pct": {
+      "A": [
+        0.292101,
+        0.473494,
+        0.234405
+      ],
+      "t_ms": [
+        0.0,
+        40.83,
+        81.67
+      ],
+      "bw_5pct_total_pct": 41.25
+    },
+    "TwoMode_ZVD": {
+      "A": [
+        0.077414,
+        0.138696,
+        0.138696,
+        0.062123,
+        0.248492,
+        0.062123,
+        0.111301,
+        0.111301,
+        0.049853
+      ],
+      "t_ms": [
+        0.0,
+        34.41,
+        40.83,
+        68.82,
+        75.25,
+        81.67,
+        109.66,
+        116.08,
+        150.49
+      ],
+      "bw_5pct_total_pct": 76.0
+    },
+    "Biquad_Notch_Mode2_2kHz": {
+      "f0_hz": 14.539,
+      "Q": 4.5,
+      "fs_hz": 2000.0,
+      "b0": 0.9949523045636809,
+      "b1": -1.9878292389337016,
+      "b2": 0.9949523045636809,
+      "a1": -1.9878292389337016,
+      "a2": 0.9899046091273619
+    }
+  },
+  "comparison_7_methods": [
+    {
+      "code": "PA1",
+      "method_name": "Hình thang (Không lọc)",
+      "cmd_duration_ms": 456.5,
+      "residual_osc_nom_mm": 0.7217,
+      "steady_state_err_nom_mm": 0.0013,
+      "residual_peak_nom_mm": 0.723,
+      "residual_vib_nom_pct_of_base": 100.0,
+      "suppression_nom_pct": 0.0,
+      "residual_osc_minus20_mm": 1.0883,
+      "residual_osc_plus20_mm": 0.5403,
+      "residual_vib_worst_pm20_pct_of_base": 150.8,
+      "suppression_pm20_pct": 0.0,
+      "settling_time_nom_ms": 972.0,
+      "settling_time_worst_pm20_ms": 1600.0,
+      "peak_overshoot_nom_pct": 0.4056,
+      "peak_overshoot_pm20_pct": 0.6188,
+      "robustness_5pct_bw_total_pct": 0.0,
+      "stm32h723_wcet_us": 0.45,
+      "cpu_load_1khz_pct": 0.045,
+      "selected": false,
+      "notes": "Baseline (Vòng hở)"
+    },
+    {
+      "code": "PA2",
+      "method_name": "S-Curve 7 pha (Jerk)",
+      "cmd_duration_ms": 562.5,
+      "residual_osc_nom_mm": 0.2579,
+      "steady_state_err_nom_mm": 0.0056,
+      "residual_peak_nom_mm": 0.2522,
+      "residual_vib_nom_pct_of_base": 35.74,
+      "suppression_nom_pct": 64.26,
+      "residual_osc_minus20_mm": 0.1761,
+      "residual_osc_plus20_mm": 0.0622,
+      "residual_vib_worst_pm20_pct_of_base": 24.4,
+      "suppression_pm20_pct": 75.6,
+      "settling_time_nom_ms": 1026.5,
+      "settling_time_worst_pm20_ms": 1026.5,
+      "peak_overshoot_nom_pct": 0.1553,
+      "peak_overshoot_pm20_pct": 0.1003,
+      "robustness_5pct_bw_total_pct": 0.0,
+      "stm32h723_wcet_us": 1.15,
+      "cpu_load_1khz_pct": 0.115,
+      "selected": false,
+      "notes": "Vòng hở mượt gia tốc"
+    },
+    {
+      "code": "PA3",
+      "method_name": "ZV Shaper (2 xung)",
+      "cmd_duration_ms": 496.5,
+      "residual_osc_nom_mm": 0.1238,
+      "steady_state_err_nom_mm": 0.0048,
+      "residual_peak_nom_mm": 0.1287,
+      "residual_vib_nom_pct_of_base": 17.15,
+      "suppression_nom_pct": 82.85,
+      "residual_osc_minus20_mm": 0.3224,
+      "residual_osc_plus20_mm": 0.2598,
+      "residual_vib_worst_pm20_pct_of_base": 44.67,
+      "suppression_pm20_pct": 55.33,
+      "settling_time_nom_ms": 1038.0,
+      "settling_time_worst_pm20_ms": 1600.0,
+      "peak_overshoot_nom_pct": 0.0504,
+      "peak_overshoot_pm20_pct": 0.1514,
+      "robustness_5pct_bw_total_pct": 7.0,
+      "stm32h723_wcet_us": 0.85,
+      "cpu_load_1khz_pct": 0.085,
+      "selected": false,
+      "notes": "Vòng hở (nhạy lệch tần)"
+    },
+    {
+      "code": "PA4",
+      "method_name": "ZVD Shaper (3 xung)",
+      "cmd_duration_ms": 536.0,
+      "residual_osc_nom_mm": 0.2151,
+      "steady_state_err_nom_mm": 0.0801,
+      "residual_peak_nom_mm": 0.135,
+      "residual_vib_nom_pct_of_base": 29.8,
+      "suppression_nom_pct": 70.2,
+      "residual_osc_minus20_mm": 0.1218,
+      "residual_osc_plus20_mm": 0.0522,
+      "residual_vib_worst_pm20_pct_of_base": 16.88,
+      "suppression_pm20_pct": 83.12,
+      "settling_time_nom_ms": 1600.0,
+      "settling_time_worst_pm20_ms": 1600.0,
+      "peak_overshoot_nom_pct": 0.0756,
+      "peak_overshoot_pm20_pct": 0.0476,
+      "robustness_5pct_bw_total_pct": 30.8,
+      "stm32h723_wcet_us": 1.05,
+      "cpu_load_1khz_pct": 0.105,
+      "selected": false,
+      "notes": "Vòng hở bền vững"
+    },
+    {
+      "code": "PA5",
+      "method_name": "EI Shaper 5% (3 xung)",
+      "cmd_duration_ms": 536.0,
+      "residual_osc_nom_mm": 0.1778,
+      "steady_state_err_nom_mm": 0.0227,
+      "residual_peak_nom_mm": 0.1851,
+      "residual_vib_nom_pct_of_base": 24.64,
+      "suppression_nom_pct": 75.36,
+      "residual_osc_minus20_mm": 0.0539,
+      "residual_osc_plus20_mm": 0.0251,
+      "residual_vib_worst_pm20_pct_of_base": 7.47,
+      "suppression_pm20_pct": 92.53,
+      "settling_time_nom_ms": 927.0,
+      "settling_time_worst_pm20_ms": 927.0,
+      "peak_overshoot_nom_pct": 0.1037,
+      "peak_overshoot_pm20_pct": 0.0429,
+      "robustness_5pct_bw_total_pct": 41.2,
+      "stm32h723_wcet_us": 1.05,
+      "cpu_load_1khz_pct": 0.105,
+      "selected": false,
+      "notes": "Vòng hở siêu bền vững"
+    },
+    {
+      "code": "PA6",
+      "method_name": "2-Mode ZVD (9 xung)",
+      "cmd_duration_ms": 600.0,
+      "residual_osc_nom_mm": 0.0641,
+      "steady_state_err_nom_mm": 0.0229,
+      "residual_peak_nom_mm": 0.0567,
+      "residual_vib_nom_pct_of_base": 8.88,
+      "suppression_nom_pct": 91.12,
+      "residual_osc_minus20_mm": 0.1246,
+      "residual_osc_plus20_mm": 0.1031,
+      "residual_vib_worst_pm20_pct_of_base": 17.26,
+      "suppression_pm20_pct": 82.74,
+      "settling_time_nom_ms": 608.0,
+      "settling_time_worst_pm20_ms": 734.0,
+      "peak_overshoot_nom_pct": 0.0336,
+      "peak_overshoot_pm20_pct": 0.0665,
+      "robustness_5pct_bw_total_pct": 76.0,
+      "stm32h723_wcet_us": 1.72,
+      "cpu_load_1khz_pct": 0.172,
+      "selected": false,
+      "notes": "Vòng hở đa mode (trễ dài)"
+    },
+    {
+      "code": "PA7",
+      "method_name": "S-Curve+EI+Notch+LQR",
+      "cmd_duration_ms": 638.0,
+      "residual_osc_nom_mm": 0.0249,
+      "steady_state_err_nom_mm": 0.0139,
+      "residual_peak_nom_mm": 0.0142,
+      "residual_vib_nom_pct_of_base": 3.45,
+      "suppression_nom_pct": 96.55,
+      "residual_osc_minus20_mm": 0.0244,
+      "residual_osc_plus20_mm": 0.0254,
+      "residual_vib_worst_pm20_pct_of_base": 3.52,
+      "suppression_pm20_pct": 96.48,
+      "settling_time_nom_ms": 618.0,
+      "settling_time_worst_pm20_ms": 618.0,
+      "peak_overshoot_nom_pct": 0.0062,
+      "peak_overshoot_pm20_pct": 0.0065,
+      "robustness_5pct_bw_total_pct": 65.0,
+      "stm32h723_wcet_us": 8.4,
+      "cpu_load_1khz_pct": 0.84,
+      "selected": true,
+      "notes": "TỐI ƯU ĐƯỢC CHỌN (Vòng kín + Tiền định hình)"
+    }
+  ],
+  "selection_justification_PA7": [
+    "1. Bền vững tuyệt đối dưới lệch tần ±20% (phủ trọn biến thiên ±21.3% trên mặt phẳng viết thư pháp Mục 02), khắc phục điểm yếu chí mạng của ZV.",
+    "2. Rút ngắn thời gian xác lập vượt trội (không bị kéo dài trễ như 2-Mode ZVD 9 xung và không kéo dài đuôi rung như vòng hở).",
+    "3. Kết hợp Biquad Notch triệt rãnh cộng hưởng Mode 2/KTE và LQR Encoder 4000 CPR khử sai số tĩnh do ma sát Stribeck + khe hở backlash SD64 (điều mà mọi phương án vòng hở PA1..PA6 đều không làm được).",
+    "4. Chi phí tính toán WCET chỉ 8.40 µs/chu kỳ trên STM32H723 @ 550 MHz (< 0.85% tải ISR 1 kHz), hoàn toàn tương thích triển khai thời gian thực nhánh `lqr_enocder`."
+  ]
+}

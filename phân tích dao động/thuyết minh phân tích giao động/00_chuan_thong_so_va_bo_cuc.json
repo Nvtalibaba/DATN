@@ -1,0 +1,684 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-12-17",
+  "project": "Nghiên cứu, thiết kế và điều khiển cánh tay robot 6 bậc tự do ứng dụng viết thư pháp (STM32H723ZGT6)",
+  "applies_to_volumes": [
+    "Thuyết minh Bộ điều khiển LQR / Deep-LQR",
+    "Thuyết minh Phân tích dao động & Khử rung dư",
+    "Thuyết minh Tổng hợp cuối (Đồ án Tốt nghiệp ĐHBK-ĐHĐN)"
+  ],
+  "local_sources_audited": [
+    "E:\\DATN\\báo cáo\\mẫu thuyết minh\\MAU_BO_CUC_GIAO_TRINH_WORD_CHUAN.docx",
+    "E:\\DATN\\báo cáo\\mẫu thuyết minh\\5_ThesisCover.docx",
+    "E:\\DATN\\báo cáo\\thuyết minh\\bản nháp.docx",
+    "E:\\DATN\\code\\STM32\\ko_encoder\\python\\modules\\thong_so_robot.py",
+    "E:\\DATN\\code\\STM32\\lqr_enocder\\python\\modules\\thong_so_robot.py",
+    "E:\\DATN\\code\\STM32\\lqr_ko_ecoder\\python\\modules\\thong_so_robot.py",
+    "E:\\DATN\\LQR\\mujoco\\v2\\thong_so_robot_ctay_rb_new5.json",
+    "E:\\DATN\\YEU_CAU_DO_AN.md"
+  ],
+  "word_standard_dhbk_dhdn": {
+    "page_setup": {
+      "paper_size": "A4 (210 x 297 mm)",
+      "orientation": "Portrait",
+      "margins_mm": {
+        "top": 20.0,
+        "bottom": 20.0,
+        "left": 35.0,
+        "right": 20.0,
+        "gutter": 0.0,
+        "header_distance": 12.7,
+        "footer_distance": 12.7,
+        "note_cover_template_5_ThesisCover": "Mẫu bìa tiếng Anh FAST (5_ThesisCover.docx) dùng lề T/B/R=25mm, L=35mm; phần thân thuyết minh chuẩn ĐHBK-ĐHĐN thống nhất T/B/R=20mm, L=35mm theo MAU_BO_CUC và bản nháp."
+      },
+      "different_first_page_header_footer": true,
+      "footer_page_numbering": {
+        "format": "Trang <PAGE>",
+        "font": "Times New Roman",
+        "size_pt": 11.0,
+        "alignment": "CENTER",
+        "suppress_on_cover": true
+      }
+    },
+    "typography": {
+      "primary_font": "Times New Roman",
+      "text_color_hex": "#000000",
+      "equation_math_font": "Cambria Math",
+      "note_avoid_mixed_fonts": "Bỏ font Arial ở dòng tiêu đề của mẫu tiếng Anh 5_ThesisCover.docx; thống nhất 100% Times New Roman (+ Cambria Math cho OMML)."
+    },
+    "cover_page_format": {
+      "institution_header": {
+        "lines": [
+          "BỘ GIÁO DỤC VÀ ĐÀO TẠO",
+          "ĐẠI HỌC ĐÀ NẴNG",
+          "TRƯỜNG ĐẠI HỌC BÁCH KHOA",
+          "KHOA CƠ KHÍ / KHOA ĐIỆN"
+        ],
+        "font_pt": 13.0,
+        "bold": true,
+        "align": "CENTER"
+      },
+      "document_type": {
+        "text": "ĐỒ ÁN TỐT NGHIỆP ĐẠI HỌC",
+        "font_pt": 16.0,
+        "bold": true,
+        "align": "CENTER"
+      },
+      "thesis_title": {
+        "font_pt": 17.0,
+        "bold": true,
+        "uppercase": true,
+        "align": "CENTER"
+      },
+      "metadata_block": {
+        "fields": [
+          "Ngành đào tạo",
+          "Sinh viên thực hiện",
+          "Mã số sinh viên / Lớp",
+          "Giảng viên hướng dẫn"
+        ],
+        "font_pt": 13.0,
+        "line_spacing": 1.3,
+        "align": "LEFT"
+      },
+      "location_year_footer": {
+        "text": "Đà Nẵng, Năm 2026",
+        "font_pt": 13.0,
+        "bold": true,
+        "align": "CENTER"
+      }
+    },
+    "hierarchy_and_styles": {
+      "unnumbered_major_heading": {
+        "examples": [
+          "LỜI CAM ĐOAN VÀ LỜI NÓI ĐẦU",
+          "MỤC LỤC NỘI DUNG",
+          "DANH MỤC HÌNH VẼ",
+          "DANH MỤC BẢNG BIỂU",
+          "DANH MỤC KÝ HIỆU VÀ CHỮ VIẾT TẮT",
+          "KẾT LUẬN VÀ KIẾN NGHỊ",
+          "TÀI LIỆU THAM KHẢO"
+        ],
+        "font": "Times New Roman",
+        "size_pt": 18.0,
+        "bold": true,
+        "italic": false,
+        "uppercase": true,
+        "alignment": "CENTER",
+        "line_spacing": 1.2,
+        "space_before_pt": 12.0,
+        "space_after_pt": 12.0
+      },
+      "chapter_heading_level_1": {
+        "pattern": "CHƯƠNG X: TÊN CHƯƠNG IN HOA",
+        "word_style_recommended": "Heading 1",
+        "font": "Times New Roman",
+        "size_pt": 14.0,
+        "bold": true,
+        "italic": false,
+        "uppercase": true,
+        "alignment": "LEFT",
+        "page_break_before": true,
+        "line_spacing": 1.2,
+        "space_before_pt": 16.0,
+        "space_after_pt": 6.0
+      },
+      "section_heading_level_2": {
+        "pattern": "X.Y. Tiêu đề mục cấp 2",
+        "word_style_recommended": "Heading 2",
+        "font": "Times New Roman",
+        "size_pt": 13.0,
+        "bold": true,
+        "italic": false,
+        "alignment": "LEFT",
+        "line_spacing": 1.2,
+        "space_before_pt": 12.0,
+        "space_after_pt": 4.0
+      },
+      "subsection_heading_level_3": {
+        "pattern": "X.Y.Z. Tiêu đề tiểu mục cấp 3",
+        "word_style_recommended": "Heading 3",
+        "font": "Times New Roman",
+        "size_pt": 13.0,
+        "bold": true,
+        "italic": true,
+        "alignment": "LEFT",
+        "line_spacing": 1.2,
+        "space_before_pt": 8.0,
+        "space_after_pt": 3.0
+      },
+      "body_paragraph": {
+        "font": "Times New Roman",
+        "size_pt": 13.0,
+        "bold": false,
+        "italic": false,
+        "alignment": "JUSTIFY",
+        "first_line_indent_mm": 8.0,
+        "line_spacing": 1.2,
+        "space_before_pt": 0.0,
+        "space_after_pt": 3.0
+      },
+      "bullet_list_item": {
+        "symbol": "•",
+        "font": "Times New Roman",
+        "size_pt": 13.0,
+        "alignment": "JUSTIFY",
+        "left_indent_mm": 6.0,
+        "first_line_indent_mm": 0.0,
+        "line_spacing": 1.2,
+        "space_after_pt": 2.0,
+        "lead_in_bold": true
+      },
+      "toc_and_lists": {
+        "font": "Times New Roman",
+        "size_pt": 11.5,
+        "list_items_size_pt": 11.0,
+        "line_spacing": 1.15,
+        "space_before_pt": 1.0,
+        "space_after_pt": 1.0,
+        "chapter_entries_bold": true,
+        "implementation_note": "Trong bản nháp.docx các tiêu đề đang dùng style Normal trực tiếp; khi xuất 3 cuốn chính thức cần gán đúng built-in Heading 1/2/3 để tự cập nhật trường TOC và Navigation Pane."
+      },
+      "references": {
+        "numbering": "[1], [2], ... (IEEE / ĐHBK)",
+        "font": "Times New Roman",
+        "size_pt": 11.5,
+        "line_spacing": 1.2,
+        "space_before_pt": 2.0,
+        "space_after_pt": 4.0
+      }
+    },
+    "numbering_and_floats": {
+      "figure_caption": {
+        "position": "BELOW figure",
+        "format": "Hình C.n: <Tên hình>",
+        "font": "Times New Roman",
+        "size_pt": 11.0,
+        "bold": false,
+        "italic": true,
+        "alignment": "CENTER",
+        "space_before_pt": 2.0,
+        "space_after_pt": 6.0
+      },
+      "table_caption": {
+        "position": "ABOVE table",
+        "format": "Bảng C.n: <Tên bảng>",
+        "font": "Times New Roman",
+        "size_pt": 11.0,
+        "bold": false,
+        "italic": true,
+        "alignment": "CENTER",
+        "space_before_pt": 6.0,
+        "space_after_pt": 3.0
+      },
+      "table_styling_zebra": {
+        "header_fill_hex": "#F1F5F9",
+        "header_font": "Times New Roman 11pt Bold",
+        "header_padding_dxa": { "top": 120, "bottom": 120, "left": 150, "right": 150 },
+        "data_row_even_fill_hex": "#FFFFFF",
+        "data_row_odd_fill_hex": "#F8FAFC",
+        "data_font": "Times New Roman 10.5pt Regular",
+        "data_padding_dxa": { "top": 80, "bottom": 80, "left": 120, "right": 120 },
+        "repeat_header_row_across_pages": true
+      },
+      "equation_format": {
+        "numbering": "(C.n) hoặc (C.na), (C.nb)",
+        "preferred_layout": "Bảng 2 cột không viền (tblBorders=none, cantSplit): cột 1 (~85-88% độ rộng) chứa OMML <m:oMath> Cambria Math 12pt căn giữa; cột 2 (~12-15%) chứa số hiệu (C.n) Times New Roman 12pt căn phải (giống bản nháp.docx).",
+        "fallback_plain_layout": "Căn giữa công thức Times New Roman 12.5pt Bold Italic kèm số (C.n) 12pt (theo MAU_BO_CUC)."
+      }
+    }
+  },
+  "verified_hardware_datasheets": {
+    "gearboxes": {
+      "J1_GT85C": {
+        "model": "Li-Ming GT85C (GT Series Hollow Rotary / Planetary, C = Crossed Roller Bearing)",
+        "ratio": 18,
+        "stages": 1,
+        "gear_type": "Bánh răng nghiêng mài chính xác cấp DIN 6",
+        "backlash_arcmin": "<= 1",
+        "lost_motion_arcmin": "<= 2",
+        "repeatability_arcsec": "+/- 10 (+/- 0.0028 deg)",
+        "efficiency_pct": "> 98%",
+        "permissible_output_speed_rpm": 300,
+        "torsional_stiffness_note": "Độ cứng xoắn & chịu mô-men lật cao nhờ kết cấu bàn xoay liền khối + bạc đạn con lăn chéo 90° (hãng cung cấp trị số chi tiết theo đơn đặt hàng; khối lượng danh định dòng GT85 khoảng 1.7-2.9 kg, bản CAD new5.json ghi 1.1 kg).",
+        "sources": [
+          "https://www.li-ming.com/ (Li-Ming GT Series Hollow Rotary / Planetary Catalog)",
+          "https://www.acepillar.com/ (Li-Ming GT Series Specs)",
+          "E:\\DATN\\LQR\\mujoco\\v2\\thong_so_robot_ctay_rb_new5.json"
+        ]
+      },
+      "J2_SD64": {
+        "model": "ServoBox SD64 (2-Stage Flange-Output Helical Planetary Reducer)",
+        "ratio": 70,
+        "stages": 2,
+        "efficiency_pct": ">= 94%",
+        "backlash_arcmin": {
+          "P0_micro": "<= 5",
+          "P1_low": "<= 7..9",
+          "P2_standard": "<= 9..12"
+        },
+        "torsional_stiffness_typical": {
+          "nm_per_arcmin": "11..15",
+          "nm_per_rad": "3.78e4..5.16e4"
+        },
+        "input_speed_rpm": { "nominal": 3000, "max": "5000..6000" },
+        "mass_kg_cad": 1.9,
+        "sources": [
+          "ServoBox / Li-Ming SD Series Planetary Reducer Catalog (pelonistechnologies.com, industrialdynamics.com.au)",
+          "E:\\DATN\\LQR\\mujoco\\v2\\thong_so_robot_ctay_rb_new5.json"
+        ]
+      },
+      "J3_CSF_17_100": {
+        "model": "Harmonic Drive CSF-17-100-2UH (bản vỏ kín tích hợp bạc đạn con lăn chéo) / lõi dùng chung CSF-17-100-2XH",
+        "ratio": 100,
+        "torsional_stiffness_piecewise": {
+          "T1_nm": 3.9,
+          "K1_nm_per_rad": 10000.0,
+          "T2_nm": 12.0,
+          "K2_nm_per_rad": 14000.0,
+          "K3_nm_per_rad": 16000.0,
+          "output_moment_stiffness_Km_nm_per_rad": 77500.0
+        },
+        "torque_ratings_nm": {
+          "rated_L10_TN": 24.0,
+          "average_load_limit_TA": 39.0,
+          "repeated_peak_TR": 54.0,
+          "momentary_peak_estop_TM": 108.0,
+          "backdriving_approx": "2.8..3.3"
+        },
+        "backlash_arcmin": 0.0,
+        "lost_motion_arcmin": "<= 1.5 (tại +/-3% mô-men định mức)",
+        "transmission_accuracy_arcmin": "<= 1.5",
+        "input_wave_generator_inertia_kgm2": 7.9e-6,
+        "input_wave_generator_inertia_note": "0.076..0.079 kg·cm² = 0.076e-4..0.079e-4 kg·m² tùy kiểu moay-ơ đầu vào",
+        "efficiency_rated_load_pct": "85..90%",
+        "input_speed_rpm": { "average_max": 3500, "transient_max": 7000 },
+        "mass_kg_2UH_standard": 0.68,
+        "sources": [
+          "https://www.harmonicdrive.net/ (Harmonic Drive LLC CSF Series Engineering Catalog)",
+          "https://www.harmonicdrive.de/ (Harmonic Drive SE Technical Specifications)",
+          "E:\\DATN\\LQR\\mujoco\\v2\\thong_so_robot_ctay_rb_new5.json"
+        ]
+      },
+      "J4_HPG_14A_33": {
+        "model": "Harmonic Planetary HPG-14A-33 (lưu ý: new5.json ghi nhầm hậu tố 'HPG-14A-11, 1:33')",
+        "ratio": 33,
+        "torsional_stiffness_K1_nm_per_rad": 4700.0,
+        "output_moment_stiffness_Km_nm_per_rad": 30000.0,
+        "backlash_arcmin": "< 3 (chuẩn BL3) / < 1 (tùy chọn BL1)",
+        "torque_ratings_nm": {
+          "rated_L10_TN": 10.0,
+          "average_load_limit_TA": 20.0,
+          "repeated_peak_TR": 30.0,
+          "momentary_peak_TM": 63.0
+        },
+        "input_inertia_kgm2": 1.1e-5,
+        "input_speed_rpm": { "average": 3000, "max_grease": 6000 },
+        "mass_kg_catalog": 0.8,
+        "mass_kg_cad": 0.7,
+        "sources": [
+          "https://www.harmonicdrive.net/ (Harmonic Planetary HPG-14A Series Catalog)",
+          "https://www.harmonicdrive.de/ (HPG-14A Technical Data)"
+        ]
+      },
+      "J5_HPG_14A_21": {
+        "model": "Harmonic Planetary HPG-14A-21",
+        "ratio": 21,
+        "torsional_stiffness_K1_nm_per_rad": 4700.0,
+        "output_moment_stiffness_Km_nm_per_rad": 30000.0,
+        "backlash_arcmin": "< 3 (chuẩn BL3) / < 1 (tùy chọn BL1)",
+        "torque_ratings_nm": {
+          "rated_L10_TN": 8.8,
+          "average_load_limit_TA": 17.0,
+          "repeated_peak_TR": 30.0,
+          "momentary_peak_TM": 63.0
+        },
+        "input_inertia_kgm2": 1.1e-5,
+        "mass_kg_catalog": 0.8,
+        "mass_kg_cad": 0.8,
+        "sources": [
+          "https://www.harmonicdrive.net/ (Harmonic Planetary HPG-14A Series Catalog)"
+        ]
+      },
+      "J6_Direct_Drive": {
+        "model": "Truyền động trực tiếp 1:1 (Direct Drive)",
+        "ratio": 1,
+        "backlash_arcmin": 0.0,
+        "efficiency_pct": 100.0
+      }
+    },
+    "motors_and_driver": {
+      "common_encoder_architecture": {
+        "optical_disk_lines_ppr": 1000,
+        "quadrature_x4_counts_per_rev": 4000,
+        "signals": "Vi sai 2 pha EA+/EA-, EB+/EB- (+5V, GND)",
+        "step_angle_full_deg": 1.8
+      },
+      "YK257EC80E1_J1": {
+        "manufacturer": "Shenzhen YAKO Automation Technology",
+        "frame": "NEMA 23 (57 mm)",
+        "holding_torque_nm": 2.2,
+        "rotor_inertia_kgm2": 5.2e-5,
+        "rotor_inertia_gcm2": 520,
+        "rated_current_a": 5.0,
+        "phase_resistance_ohm": 0.40,
+        "phase_inductance_mh": 2.0,
+        "length_mm": 102,
+        "mass_kg_cad": 1.15,
+        "sources": ["https://www.yakodrive.com/ (YK257EC80E1 Datasheet)"]
+      },
+      "60AM30ED_J2": {
+        "manufacturer": "Rtelligent (AM Series 2-Phase Closed-Loop Stepper)",
+        "frame": "NEMA 24 (60 mm)",
+        "holding_torque_nm": 3.0,
+        "rotor_inertia_kgm2": 6.9e-5,
+        "rotor_inertia_gcm2": 690,
+        "rated_current_a": 5.0,
+        "phase_resistance_ohm": 0.50,
+        "phase_inductance_mh": 2.2,
+        "length_mm": 107,
+        "mass_kg_catalog": 1.5,
+        "mass_kg_cad": 1.6,
+        "sources": ["https://www.rtelligentglobal.com/ (60AM30ED Datasheet)"]
+      },
+      "57J1880EC_1000_J3_J4_J5": {
+        "manufacturer": "JMC / Leadshine-compatible",
+        "frame": "NEMA 23 (57 mm)",
+        "holding_torque_nm": 2.0,
+        "rotor_inertia_kgm2": 4.8e-5,
+        "rotor_inertia_gcm2": 480,
+        "rated_current_a": 5.0,
+        "phase_resistance_ohm": 0.36,
+        "phase_inductance_mh": "0.70..1.40",
+        "mass_kg_cad": 1.1,
+        "sources": ["JMC 57J1880EC-1000 Datasheet (ims.com.my, pbh.in)"]
+      },
+      "YK257EC56E1_J6": {
+        "manufacturer": "Shenzhen YAKO Automation Technology",
+        "frame": "NEMA 23 (57 mm)",
+        "holding_torque_nm": 1.2,
+        "rotor_inertia_kgm2": 2.8e-5,
+        "rotor_inertia_gcm2": 280,
+        "rated_current_a": "4.0..5.0",
+        "phase_resistance_ohm": 0.43,
+        "phase_inductance_mh": "1.4..1.8",
+        "length_mm": 78,
+        "mass_kg_cad": 0.72,
+        "sources": ["https://www.yakodrive.com/ (YK257EC56E1 Datasheet)"]
+      },
+      "57HSE2.2N_and_57HSE3N_reference": {
+        "note": "Họ động cơ bước vòng kín NEMA 23 phổ thông tương đương được trích dẫn trong comment thong_so_robot.py",
+        "57HSE2.2N": { "holding_torque_nm": 2.2, "current_a": "3.5..4.0", "length_mm": 99, "encoder_ppr": 1000 },
+        "57HSE3N": { "holding_torque_nm": 3.0, "current_a": "3.5..4.0", "length_mm": 132, "encoder_ppr": 1000 },
+        "sources": ["Leadshine / Bulkman3D 57HSE Series Datasheet"]
+      },
+      "driver_HBS57": {
+        "manufacturer": "Leadshine / tương đương (32-bit DSP Vector Control)",
+        "supply_voltage_vdc": "16..70 VDC (khuyến nghị 24..50V; bản mở rộng tới 80V; dự án dùng 45..54 VDC)",
+        "peak_current_a": 8.0,
+        "max_pulse_freq_khz": 200.0,
+        "position_feedback_loop_us": 50,
+        "microstep_dip_4000_ppr": "SW1=ON, SW2=OFF, SW3=ON, SW4=OFF (16 mức: 400..51200 xung/vòng)",
+        "mid_band_resonance_hz": "80..200 Hz (bước mở bị sụt mô-men/rung mạnh; DSP vòng kín HBS57 áp dụng giảm chấn chủ động dập hõm cộng hưởng)",
+        "torque_speed_45_54v": {
+          "constant_torque_region_rpm": "0..500 RPM (đạt gần 100% mô-men danh định nhờ điều khiển dòng vector)",
+          "rated_loaded_speed_rpm": "tới ~1000 RPM (~16.7 rps)",
+          "no_load_max_speed_rpm": "tới ~2000 RPM (~33.3 rps)",
+          "high_voltage_benefit": "Nguồn 45-54V tăng tốc độ dâng dòng cuộn dây, đẩy lùi giới hạn sức điện động ngược Back-EMF so với 24V"
+        },
+        "sources": [
+          "Leadshine HBS57 Hybrid Servo Drive Manual (mehatron.rs, hardware-cnc.nl, damencnc.com)"
+        ]
+      }
+    },
+    "mcu_STM32H723ZGT6": {
+      "manufacturer": "STMicroelectronics",
+      "core": "ARM Cortex-M7 32-bit, DP-FPU (IEEE-754 double precision), DSP, MPU",
+      "max_clock_mhz": 550,
+      "coremark": 2778,
+      "l1_cache_kb": { "instruction": 32, "data": 32 },
+      "flash_kb": 1024,
+      "sram_total_kb": 564,
+      "sram_partition_kb": {
+        "ITCM_dedicated": 64,
+        "ITCM_max_with_shared_remap": 256,
+        "DTCM_dedicated": 128,
+        "AXI_and_system_SRAM_max": 432,
+        "backup_SRAM": 4,
+        "ecc_protected": true
+      },
+      "math_accelerators": [
+        "CORDIC (lượng giác sin/cos/atan2, hyperbolic, căn bậc hai phần cứng)",
+        "FMAC (bộ tăng tốc bộ lọc số FIR/IIR phần cứng)"
+      ],
+      "timers_and_encoder": {
+        "gp_32bit": 4,
+        "gp_and_adv_16bit": 12,
+        "low_power_timers": 5,
+        "quadrature_encoder_support": "Hỗ trợ chế độ Hardware Quadrature Encoder TI12 x4 trên 6 Timer độc lập (TIM1..4, TIM23, TIM24) không tốn CPU; TIM8 + DMA1 ghi BSRR phát xung zero-jitter"
+      },
+      "package": "LQFP144 (20 x 20 mm)",
+      "supply_v": "1.62..3.6 V",
+      "sources": [
+        "https://www.st.com/ (STM32H723xE/G Datasheet DS13313 & Reference Manual RM0468)"
+      ]
+    },
+    "industrial_hmi_and_safety_standards": {
+      "ANSI_ISA_101_01": {
+        "scope": "Human Machine Interfaces for Process Automation Systems",
+        "core_principles": [
+          "Nền trung tính độ bão hòa thấp (xám/sáng #f8fafc-#ffffff, chữ than đậm #0f172a) giảm mỏi mắt và nhiễu thị giác.",
+          "Dùng màu tiết chế: trạng thái bình thường/khóa dùng xám (#4b5563) hoặc Slate (#334155); màu nổi bật dành riêng cho trạng thái kích hoạt (#15803d) và cảnh báo/dừng khẩn cấp (duy nhất màu đỏ #dc2626).",
+          "Phân cấp cảnh báo nhất quán (liên kết ISA-18.2), chống tràn cảnh báo (alarm flood) và loại bỏ chữ thuyết minh rườm rà trên mặt điều khiển."
+        ]
+      },
+      "ISO_13849_1_PL_d_and_IEC_62061": {
+        "scope": "Functional safety of safety-related parts of control systems for machinery",
+        "equivalence": "ISO 13849-1 Performance Level d (PL d) tương đương IEC 62061 SIL 2 (PFHd trong khoảng 10^-7 đến <10^-6 /h).",
+        "architectural_rule_for_robot": [
+          "HMI phần mềm (ISA-101) là lớp phi an toàn (non-safety-related), chỉ dùng hiển thị trạng thái và điều khiển vận hành thường.",
+          "Chức năng an toàn (E-STOP, phanh điện từ thường đóng 24VDC Fail-Safe trên chân PB14 kéo xuống 10 kΩ khi Reset/mất điện, khóa liên động Phanh->ON->MOVE, Watchdog phần cứng/mềm cắt xung khi mất COM) bắt buộc thực thi bằng mạch cứng và firmware độc lập."
+        ]
+      }
+    }
+  },
+  "physics_cross_verification": {
+    "reflected_inertia_Jref_over_N2_check": [
+      { "joint": "J1", "N": 18, "armature_kgm2": 0.018050, "implied_Jin_gcm2": 557.1, "datasheet_rotor_gcm2": 520, "assessment": "KHỚP (+37 g·cm² khớp nối/trục vào GT85C)" },
+      { "joint": "J2", "N": 70, "armature_kgm2": 0.346920, "implied_Jin_gcm2": 708.0, "datasheet_rotor_gcm2": 690, "assessment": "KHỚP (+18 g·cm² khớp nối/trục vào SD64)" },
+      { "joint": "J3", "N": 100, "armature_kgm2": 0.597000, "implied_Jin_gcm2": 597.0, "datasheet_rotor_gcm2": 480, "assessment": "KHỚP TUYỆT ĐỐI (480 rotor + 79 wave generator CSF-17 + 38 khớp nối/phanh)" },
+      { "joint": "J4", "N": 33, "armature_kgm2": 0.056628, "implied_Jin_gcm2": 520.0, "datasheet_rotor_gcm2": 480, "assessment": "KHỚP (+40 g·cm² trục vào HPG-14A)" },
+      { "joint": "J5", "N": 21, "armature_kgm2": 0.022932, "implied_Jin_gcm2": 520.0, "datasheet_rotor_gcm2": 480, "assessment": "KHỚP (+40 g·cm² trục vào HPG-14A)" },
+      { "joint": "J6", "N": 1, "armature_kgm2": 0.000028, "implied_Jin_gcm2": 280.0, "datasheet_rotor_gcm2": 280, "assessment": "KHỚP 100.0% (YK257EC56E1 Direct Drive)" }
+    ],
+    "j3_harmonic_natural_frequency_check": {
+      "J_load_links3_to_6_about_J3_cad_kgm2": 0.52255,
+      "J_armature_J3_kgm2": 0.59700,
+      "J_total_sum_kgm2": 1.11955,
+      "K1_10000_Nm_rad": { "fn_locked_input_Hz": 22.02, "fn_2mass_free_Hz": 30.15, "fn_sum_inertia_Hz": 15.04 },
+      "K2_14000_Nm_rad": { "fn_locked_input_Hz": 26.05, "fn_2mass_free_Hz": 35.67, "fn_sum_inertia_Hz": 17.80 },
+      "K3_16000_Nm_rad": { "fn_locked_input_Hz": 27.85, "fn_2mass_free_Hz": 38.14, "fn_sum_inertia_Hz": 19.03 },
+      "reconciliation_16_60_Hz_vs_7_92_Hz": "HARMONIC_F_NOM_HZ = 16.60 Hz (zeta = 0.035) trong thong_so_robot.py tương ứng với tần số riêng cục bộ khớp khuỷu J3 (CSF-17-100) ở dải tải thấp-trung bình K_eff ~ 1.0..1.22e4 Nm/rad với quán tính tương đương J_eff ~ 0.92..1.12 kg·m². Trong khi đó, f1 = 6.56 Hz (Home) / 7.92 Hz (vùng viết) ở Bảng 3.2 bản nháp.docx là mode riêng bậc 1 ghép nối đa trục 6-DOF toàn cánh tay (chi phối bởi độ đàn hồi khớp vai J2 + toàn bộ cánh tay vươn dài). Cần phân biệt rạch ròi 2 đại lượng này trong thuyết minh!"
+    }
+  },
+  "discrepancies_requiring_transparent_documentation": [
+    {
+      "id": "DISC-01",
+      "severity": "HIGH",
+      "topic": "Ba bộ tham số DH song song (Bản nháp cũ vs CAD SolidWorks new5 vs Đo hiệu chuẩn thực tế)",
+      "details": {
+        "ban_nhap_standard_136_mm": { "a": [55, 320, 0, 0, 0, 0], "d": [130, 0, 0, 360, 0, 136.0] },
+        "cad_new5_and_lqr_ko_ecoder_mm": { "a": [55.0006, 329.9999, 0, 0, 0, 0], "d": [131.0002, 0, 0, 365.001, 0, 258.6148] },
+        "actual_calibrated_ko_encoder_and_lqr_enocder_mm": { "a": [55.0, 330.0, 0, 0, 0, 0], "d": [134.0, 0, 0, 373.0, 0, 258.0] },
+        "docstring_bug": "thong_so_robot.py dòng 274 (DH_PROFILES['file_default']['label']) vẫn ghi nhãn cũ d1=131, d4=365, d6=258.6148 dù D_MM dòng 20 là (134, 0, 0, 373, 0, 258)."
+      },
+      "thesis_resolution": "Trình bày rõ bảng đối chiếu 3 cột (CAD SolidWorks 2024 vs Hiệu chuẩn đo thực tế trên mô hình thật: Δd1=+3 mm do đệm đế, Δd4=+8 mm do dung sai gá cổ tay, Δd6=-0.615 mm do ngòi bút thực tế), đồng thời loại bỏ hoàn toàn bộ số cũ 130/320/360/136 của bản nháp khi chốt bản cuối."
+    },
+    {
+      "id": "DISC-02",
+      "severity": "HIGH",
+      "topic": "Phân biệt 3 khái niệm xung (1000 PPR quang vs 4000 CPR quadrature vs 400/4000 vi bước STEP) & Bản nháp đang tính theo 400 STEP/vòng",
+      "details": {
+        "optical_encoder_lines": 1000,
+        "stm32_quadrature_x4_cpr": 4000,
+        "current_code_ko_encoder_and_lqr_enocder": "MOTOR_PULSES_PER_REV = 4000 (S_j = [200.0, 777.78, 1111.11, 366.67, 233.33, 11.11] STEP/deg; khớp 1:1 encoder)",
+        "old_ban_nhap_table_2_2_and_lqr_ko_ecoder": "Đang tính theo 400 STEP/vòng (S_j = [20.0, 77.78, 111.11, 36.67, 23.33, 1.11] STEP/deg, Vmax=1000 deg/s, trần 2500 deg/s cho J1)."
+      },
+      "thesis_resolution": "Cập nhật Bảng 2.2 bản tổng hợp cuối sang cấu hình hiện hành 4000 STEP/vòng (DIP HBS57: SW1=ON, SW2=OFF, SW3=ON, SW4=OFF) và giải thích tường minh quan hệ 1000 vạch quang × 4 cạnh quadrature = 4000 counts/vòng = 4000 xung STEP/vòng."
+    },
+    {
+      "id": "DISC-03",
+      "severity": "HIGH",
+      "topic": "Mô-men giới hạn tau_limit_nm trong new5.json & thong_so_robot.py vượt ngưỡng định mức/đỉnh datasheet hộp số",
+      "details": {
+        "J3_CSF17_100": "Code/JSON = 110.0 Nm vs Datasheet TN=24 Nm (4.58x), TA=39 Nm, TR=54 Nm (2.04x), TM=108 Nm (vượt cả đỉnh tức thời E-Stop!).",
+        "J4_HPG14A_33": "Code/JSON = 41.5 Nm vs Datasheet TN=10 Nm, TA=20 Nm, TR=30 Nm (vượt đỉnh lặp 38%), TM=63 Nm.",
+        "J5_HPG14A_21": "Code/JSON = 26.5 Nm vs Datasheet TN=8.8 Nm, TA=17 Nm (vượt 56%), TR=30 Nm, TM=63 Nm."
+      },
+      "thesis_resolution": "Giải thích minh bạch: giá trị tau_limit_nm trong MuJoCo (new5.json) biểu diễn trần bão hòa đầu ra động cơ × tỉ số truyền (τ_motor·N·η), còn giới hạn cơ khí an toàn thực tế của bộ điều khiển LQR và quỹ đạo phải kiểm chứng dưới ngưỡng TN/TR của datasheet hộp số."
+    },
+    {
+      "id": "DISC-04",
+      "severity": "HIGH",
+      "topic": "DEFAULT_MOTOR_RPS J3 (13.9 rps) vượt trần DDA 50 kHz ở 4000 PPR & Preset cũ 50/125 rps không khả thi vật lý",
+      "details": {
+        "dda_limit_at_4000_ppr": "50,000 Hz / 4,000 PPR = 12.5 rps (750 RPM) -> J3 mặc định 13.9 rps (834 RPM) cần 55,600 Hz (vượt 11.2%, bị clamp_motor_rps_for_ppr kẹp về 12.5 rps = 45 deg/s ở chế độ DDA 50 kHz, chỉ chạy đủ 13.9 rps ở chế độ PVT 200 kHz).",
+        "legacy_presets": "TRAJ_LIMIT_PRESETS['TIÊU CHUẨN']=50 rps (3000 RPM) và ['CAO NHẤT']=125 rps (7500 RPM) là tàn dư từ cấu hình 400 PPR, vượt xa tốc độ tối đa không tải (~2000 RPM = 33.3 rps) của NEMA 23."
+      },
+      "thesis_resolution": "Trong thuyết minh chỉ dùng thông số trần vật lý thực tế 45-54V (`SAFE_MOTOR_RPS_45V` kẹp bởi `FIRMWARE_MAX_STEP_HZ=50 kHz` hoặc `PVT_MAX_STEP_HZ=200 kHz`), không trích dẫn con số phi vật lý 7.500 RPM (Bảng 1.1 bản nháp)."
+    },
+    {
+      "id": "DISC-05",
+      "severity": "MEDIUM",
+      "topic": "Giới hạn hành trình khớp q2, q3 khác nhau giữa 3 nguồn và hệ quy chiếu góc CAD vs D-H",
+      "details": {
+        "actual_code_ko_encoder_lqr_enocder": "q2 in [30°, 130°], q3 in [-60°, 90°] (khóa an toàn cơ khí thật quanh Home q2=90°, q3=0°).",
+        "ban_nhap_and_lqr_ko_ecoder": "q2 in [0°, 150°], q3 in [-60°, 90°].",
+        "new5_json_mujoco": "q2 in [-90°, 90°], q3 in [-90°, 90°] tính tương đối quanh tư thế CAD (theta_cad_offset_deg = [0, 97.5001, -25.5006, 0, -71.999, 0])."
+      },
+      "thesis_resolution": "Ghi rõ công thức chuyển đổi q_DH = q_CAD + theta_cad_offset và giải thích phạm vi thu hẹp q2∈[30°, 130°] trên robot thật để chống va chạm mặt bàn & dây cáp."
+    },
+    {
+      "id": "DISC-06",
+      "severity": "MEDIUM",
+      "topic": "Tần số riêng HARMONIC_F_NOM_HZ = 16.60 Hz vs Mode 1 toàn hệ 6.56 / 7.92 Hz trong bản nháp",
+      "details": {
+        "local_j3_harmonic_hz": 16.60,
+        "global_6dof_home_modes_hz": [6.56, 9.76, 14.33, 30.52, 51.98, 68.92],
+        "global_writing_pose_f1_hz": 7.92,
+        "damping_ratio_zeta": 0.035
+      },
+      "thesis_resolution": "Phân tách rạch ròi giữa tần số riêng cục bộ khớp khuỷu J3 (16.60 Hz, dùng cho thiết kế bộ lọc Input Shaping / ZV cục bộ) và tần số riêng mode 1 toàn cánh tay 6-DOF có kể độ đàn hồi vai J2 (6.56–7.92 Hz)."
+    },
+    {
+      "id": "DISC-07",
+      "severity": "MEDIUM",
+      "topic": "Lỗi mã hiệu hộp số & sự khác biệt tên động cơ giữa CAD (new5.json), Code (thong_so_robot.py) và Bản nháp",
+      "details": {
+        "j4_gearbox_typo": "new5.json ghi 'Harmonic Planetary HPG-14A-11, 1:33' -> mã chuẩn phải là HPG-14A-33.",
+        "j3_gearbox_suffix": "new5.json ghi CSF-17-100-2UH (0.68 kg, bản vỏ kín có bạc đạn chéo — đúng thực tế lắp đặt), một số ghi chú ghi CSF-17-100-2XH (biến thể mặt bích motor cùng lõi 17-100).",
+        "motor_model_names": "CAD/Bản nháp dùng YK257EC80E1 (J1), 60AM30ED (J2), 57J1880EC-1000 (J3..J5), YK257EC56E1 (J6); comment thong_so_robot.py ghi họ tương đương 57HSE2.2N/57HSE3N + HBS57."
+      },
+      "thesis_resolution": "Chuẩn hóa 1 bảng cấu hình phần cứng thống nhất: ghi đúng mã thực tế từng khớp (YK257EC80E1, 60AM30ED, 57J1880EC-1000, YK257EC56E1; GT85C 1:18, SD64 1:70, CSF-17-100-2UH 1:100, HPG-14A-33 1:33, HPG-14A-21 1:21) kèm ghi chú tương đương họ Step-Servo 1000 PPR + HBS57."
+    },
+    {
+      "id": "DISC-08",
+      "severity": "LOW",
+      "topic": "Số lượng phanh từ (2 cụm trong CAD vs 1 kênh PB14), số chi tiết lắp (29 vs 24), làm tròn khối lượng 0.1 g, và phiên bản PCB",
+      "details": {
+        "electromagnetic_brakes": "new5.json có 2 cụm phanh 0.4 kg ở Link 1 (giữ trục J2) và Link 3 (giữ trục J3); mạch điều khiển có 1 kênh kích phanh Fail-Safe PB14 -> giải thích đấu song song 2 cuộn phanh 24V (hoặc chỉ lắp 1 phanh thực tế tùy cấu hình cuối).",
+        "cad_part_count": "new5.json có 29 chi tiết (15 nhôm + 14 mua ngoài, tổng 17.9933 kg); Hình 2.1 bản nháp ghi 24 chi tiết (phiên bản CAD trước).",
+        "mass_rounding": "Link 1 trong new5.json = 7.5042 kg vs thong_so_robot.py = 7.5041 kg (chênh 0.0001 kg).",
+        "pcb_revision": "Bản nháp Chương 4 mô tả PCB 4 lớp 212×158 mm (139 linh kiện), trong khi YEU_CAU_DO_AN.md mới đã tách 3 phiên bản độc lập (SMT 4L <=99×99 mm, THT 4L <=100×100 mm, DIY 2L <=200×150 mm)."
+      },
+      "thesis_resolution": "Đồng bộ chính xác số liệu CAD new5 (29 chi tiết, 17.9933 kg) và cập nhật Chương 4 theo phiên bản PCB cuối cùng được chế tạo."
+    }
+  ],
+  "ban_nhap_thesis_outline": {
+    "source_file": "E:\\DATN\\báo cáo\\thuyết minh\\bản nháp.docx",
+    "title": "NGHIÊN CỨU, THIẾT KẾ VÀ ĐIỀU KHIỂN CÁNH TAY ROBOT 6 BẬC TỰ DO ỨNG DỤNG VIẾT THƯ PHÁP",
+    "front_matter": [
+      "Bìa chính (Đồ án Tốt nghiệp Đại học, Năm 2026)",
+      "LỜI CAM ĐOAN VÀ LỜI NÓI ĐẦU",
+      "MỤC LỤC NỘI DUNG",
+      "DANH MỤC HÌNH VẼ (10 hình: 1.1, 2.1..2.3, 3.1, 4.1..4.2, 5.1, 6.1..6.2)",
+      "DANH MỤC BẢNG BIỂU (16 bảng: 1.1..1.2, 2.1..2.3, 3.1..3.2, 4.1..4.3, 5.1..5.3, 6.1..6.3)",
+      "DANH MỤC KÝ HIỆU VÀ CHỮ VIẾT TẮT"
+    ],
+    "chapters": [
+      {
+        "chapter": 1,
+        "title": "CHƯƠNG 1: TỔNG QUAN ĐỀ TÀI VÀ PHƯƠNG ÁN THIẾT KẾ HỆ THỐNG",
+        "sections": [
+          "1.1. Đặt vấn đề và tính cấp thiết của đề tài",
+          "1.2. Mục tiêu nghiên cứu, đối tượng và phạm vi của đồ án",
+          "1.3. Phân tích các yêu cầu kỹ thuật của cánh tay robot viết thư pháp",
+          "1.4. Lựa chọn phương án thiết kế và kiến trúc tổng thể hệ thống"
+        ]
+      },
+      {
+        "chapter": 2,
+        "title": "CHƯƠNG 2: THIẾT KẾ KẾT CẤU CƠ KHÍ VÀ MÔ HÌNH HÓA ĐỘNG HỌC ROBOT 6 BẬC TỰ DO",
+        "sections": [
+          "2.1. Thiết kế kết cấu cơ khí và tính chọn hệ truyền động 6 khớp",
+          "2.2. Thiết lập hệ trục tọa độ và bảng tham số Denavit–Hartenberg chuẩn",
+          "2.3. Giải bài toán Động học thuận và kiểm chứng trực giao trên SO(3)",
+          "2.4. Giải bài toán Động học nghịch giải tích 8 nghiệm bằng tách cổ tay cầu (2.4.1..2.4.3)",
+          "2.5. Ma trận Jacobian hình học, phân tích kỳ dị và quy hoạch động Viterbi"
+        ]
+      },
+      {
+        "chapter": 3,
+        "title": "CHƯƠNG 3: QUY HOẠCH QUỸ ĐẠO CHUYỂN ĐỘNG VIẾT THƯ PHÁP MƯỢT LIÊN TỤC",
+        "sections": [
+          "3.1. Chu trình viết thư pháp 3 pha (d1 → d2 → d3) và tiền xử lý nét chữ",
+          "3.2. Nội suy hướng không gian 3D bằng đường trắc địa Quaternion SLERP",
+          "3.3. Phân tích nguyên nhân giật từng điểm trên thế hệ thử nghiệm Arduino v2_1",
+          "3.4. Thiết kế quy luật vận tốc S-Curve C² Cruise kết hợp Corner Look-Ahead",
+          "3.5. Tìm kiếm thời gian tối ưu O(log N) và lượng tử hóa 0 trôi xung",
+          "3.6. Phân tích dao động cơ khí và hiệu quả khử rung dư của quỹ đạo S-Curve"
+        ]
+      },
+      {
+        "chapter": 4,
+        "title": "CHƯƠNG 4: THIẾT KẾ PHẦN CỨNG MẠCH ĐIỀU KHIỂN CÔNG NGHIỆP 4 LỚP",
+        "sections": [
+          "4.1. Vi điều khiển STM32H723ZGT6 và đồng bộ sơ đồ chân ghép nối bo lõi",
+          "4.2. Tính toán thiết kế khối nguồn bảo vệ đa tầng và chống xung đột OR-ing",
+          "4.3. Tính toán khối đệm xuất xung 5V, mắt lọc RC Encoder và bảo vệ ALARM (4.3.1..4.3.3)",
+          "4.4. Mạch kích phanh điện từ an toàn Fail-Safe 24 VDC và giao tiếp USB-C",
+          "4.5. Thiết kế mạch in PCB 4 lớp robot6dof_shield, SI/PI và hồ sơ chế tạo DFM"
+        ]
+      },
+      {
+        "chapter": 5,
+        "title": "CHƯƠNG 5: XÂY DỰNG FIRMWARE THỜI GIAN THỰC VÀ PHẦN MỀM GIAO DIỆN GIÁM SÁT HMI",
+        "sections": [
+          "5.1. Kiến trúc phát xung phần cứng TIM8 + DMA1 Double-Buffer BSRR",
+          "5.2. Thuật toán nội suy DDA 10 µs, đọc 6 kênh Encoder và Watchdog kép",
+          "5.3. Giao thức nhị phân CRC-16/CCITT-FALSE và truyền luồng cửa sổ trượt",
+          "5.4. Xây dựng giao diện điều khiển Python HMI và mô phỏng 3D thời gian thực",
+          "5.5. Quy trình vận hành chuẩn và bảng chẩn đoán xử lý sự cố thực tế"
+        ]
+      },
+      {
+        "chapter": 6,
+        "title": "CHƯƠNG 6: KIỂM THỬ THỰC NGHIỆM, ĐÁNH GIÁ KẾT QUẢ VÀ HƯỚNG PHÁT TRIỂN",
+        "sections": [
+          "6.1. Kết quả kiểm chứng độ chính xác mô hình động học thuận – nghịch",
+          "6.2. Thực nghiệm lập lịch quỹ đạo viết chữ thư pháp mẫu (chu_x)",
+          "6.3. Kiểm định thiết kế mạch ERC/DRC/Parity và kiểm thử tự động toàn hệ thống",
+          "6.4. Đánh giá tổng kết các đóng góp, hạn chế và hướng phát triển"
+        ]
+      }
+    ],
+    "back_matter": [
+      "KẾT LUẬN VÀ KIẾN NGHỊ",
+      "TÀI LIỆU THAM KHẢO"
+    ],
+    "integration_hooks_for_final_thesis": {
+      "vibration_volume_hook": "Mở rộng trực tiếp từ Mục 3.6 (Phân tích dao động cơ khí và khử rung dư) & Bảng 3.2: bổ sung mô hình đàn hồi khớp 2 khối lượng, độ cứng phi tuyến K1/K2/K3 của CSF-17-100, phổ tần 6 mode toàn hệ (6.56–68.92 Hz) vs cục bộ J3 (16.60 Hz), và kiểm chứng thực nghiệm giảm rung dư.",
+      "lqr_volume_hook": "Bổ sung thành Chương/Mục chuyên sâu Động lực học & Điều khiển tối ưu LQR / Deep-LQR (liên kết giữa Chương 2 động học/quán tính new5.json, Chương 3 quỹ đạo S-Curve & khử rung, và Chương 6 thực nghiệm so sánh PID/LQR/Deep-LQR trên MuJoCo & STM32H723)."
+    }
+  }
+}

@@ -1,0 +1,9 @@
+=== TRẠNG THÁI BÀO ĐA LUỒNG - ĐA PHIÊN V5 MAX-HARDWARE (FULL VẬT LÝ [BẢN V20] & MUJOCO V2) ===
+Cập nhật lúc (VN)             : 2026-12-10 06:09:31 GMT+7
+Phiên lập kỷ lục mới nhất     : V5MAX_S1_NVIDIAA1_27658 (Kết nối 4 phiên V4 song song)
+Vòng cày hiện tại             : Vòng 131 (502.1 / 500.0 phút)
+Tổng khối lượng điện toán     : 4,735,472.5 TRIỆU bước 1ms + 265,600,000 mẫu RNE trên q_DH
+RMSE Đầu bút thật (75 bài Full): 0.3913 mm (PD cố định: 43.775 mm)
+Giữ tĩnh 0 phanh: 1.3800 mm | Ripple: 0.1661 | Peak J3: 21.8/148.5 Nm | Stop Cat 1 Drop: 0.0000 mm
+Global Score V5               : 1.62447
+Kỷ lục chung cả 4 Phiên       : DATN_LQR_STM32_V5_MAX_PHAN_CUNG/00_KET_QUA_CHUAN_NHAT_V5_4_PHIEN/stm32_deep_lqr_thuphap_6dof.h

@@ -1,0 +1,17 @@
+﻿Phan_He,Chi_So,Truoc_Hoac_Danh_Dinh,Sau_PA7_Hoac_Khuyen_Nghi,Ket_Luan_Cai_Thien
+01. Vật lý CAD & DH,Tổng khối lượng robot (29 chi tiết),17.9933 kg (5.221 Al + 12.772 mua ngoài),"DH: a=(55,330,0..), d=(134,0,0,373,0,258) mm",Khớp CAD->DH 0.0068 mm
+01. Vật lý CAD & DH,Tỉ số lệch quán tính Khớp 1 (r_J1),62.25:1 (Viết),147.57:1 (Vươn xa),Vượt ngưỡng 10:1 -> nguyên nhân lắc K1
+02. Phân tích Modal,"6 Tần số riêng tại Home (0,90,0,0,-90,0)","[13.561, 14.489, 27.608, 76.053, 99.221, 223.669] Hz",Mode 1..3: 13.56 / 14.49 / 27.61 Hz,Khớp 12-DOF sai lệch < 1.0%
+02. Phân tích Modal,6 Tần số riêng tại vùng viết thư pháp,"[12.252, 14.539, 25.79, 74.76, 101.821, 223.669] Hz","Mode 1 (J1)=12.25 Hz, Mode 2 (J2+J3)=14.54 Hz",Mode 3 (J3)=25.79 Hz
+02. Phân tích Modal,Biến thiên tần số Mode 1 (Δf/fn),±21.27% (Mặt phẳng viết),±45.86% (Toàn không gian),Bắt buộc dùng EI 5% / ZVD + LQR
+02. Phân tích Modal,Tần số uốn dầm Al 6061-T6 (Euler-Bernoulli),Link 2 = 113.52 Hz,Link 3 = 110.08 Hz,Cao gấp 8-9x khớp -> đàn hồi tập trung khớp
+03. Cộng hưởng bước,Tần số cộng hưởng bước f0 (K1 / K2 / K3),28.12 / 109.97 / 149.32 Hz,Khớp tốc độ 2.7-2.8°/s (f0) & 1.3-1.4°/s (f0/2),Giải thích tiếng kêu 'ặc ặc' K2/K3
+03. Cộng hưởng bước,Tối ưu vi bước Driver HBS57,400 PPR (gợn bước 38.3% T_h),"4000 PPR (gợn bước 3.9% T_h, -20.1 dB)","Khớp 1:1 Encoder 4000 CPR, DDA 12.5 RPS"
+03. Cộng hưởng bước,"Chatter Stick-Slip K2 (v=2.6°/s, SD64 7')","400 PPR: σ_v=14.38%, Δτ=15.13 Nm","4000 PPR+LQR: σ_v=0.79%, Δτ=0.92 Nm",Triệt tiêu va đập răng gây 'ặc ặc'
+03. Cộng hưởng bước,Đỉnh cộng hưởng K3 (Step + KTE 2x/4x),400 PPR: 0.822 mm,4000 PPR+Notch+LQR: 0.063 mm,Giảm -92.33%
+04. So sánh 7 PA,Rung dư danh định (Δf=0%) PA1 vs PA7,PA1: 0.7217 mm (100%),PA7: 0.0249 mm (3.45%),Giảm -96.55%
+04. So sánh 7 PA,Rung dư xấu nhất (±20% lệch tần) PA1 vs PA7,PA1: 150.8% (ZV vỡ 44.67%),PA7: 3.52% (Ts=618.0 ms),"Bền vững toàn mặt phẳng viết, WCET 8.40 µs"
+05. Thư pháp thật,Chữ A.xlsx — Rung đàn hồi TCP (RMS / Peak),1.514 / 12.8633 mm,0.0453 / 0.1547 mm,Giảm RMS -97.01% / Peak -98.8%
+05. Thư pháp thật,Chữ Đ.xlsx — Rung đàn hồi TCP (RMS / Peak),1.0565 / 11.0488 mm,0.038 / 0.1304 mm,Giảm RMS -96.4% / Peak -98.82%
+05. Thư pháp thật,Chữ X.xlsx — Rung đàn hồi TCP (RMS / Peak),0.7416 / 7.4617 mm,0.0388 / 0.1582 mm,Giảm RMS -94.77% / Peak -97.88%
+05. Thư pháp thật,"Suy giảm phổ FFT đỉnh (Chữ X, J1/J2/J3)","Đỉnh tại f1=12.25, f2=14.54, f3=25.79 Hz","J1:-24.49 dB, J2:-18.01 dB, J3:-16.82 dB",Triệt sâu cả 3 mode cộng hưởng chính

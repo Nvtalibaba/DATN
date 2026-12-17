@@ -1,0 +1,534 @@
+{
+  "pipeline_status": "PASS",
+  "elapsed_total_s": 37.69,
+  "step_timings_s": {
+    "step_01_s": 1.89,
+    "step_02_s": 3.41,
+    "step_03_s": 2.82,
+    "step_04_s": 2.49,
+    "step_05_s": 27.07
+  },
+  "integrity_checks": {
+    "all_9_png_valid_300dpi": true,
+    "png_details": [
+      {
+        "exists": true,
+        "valid_png": true,
+        "file": "fig01_mo_hinh_2_khoi_spong_va_thong_so.png",
+        "size_kb": 642.8,
+        "width_px": 3746,
+        "height_px": 2592,
+        "dpi_x": 300.0,
+        "dpi_y": 300.0
+      },
+      {
+        "exists": true,
+        "valid_png": true,
+        "file": "fig02_tan_so_rieng_6_mode_va_mode_shape.png",
+        "size_kb": 406.1,
+        "width_px": 4227,
+        "height_px": 1774,
+        "dpi_x": 300.0,
+        "dpi_y": 300.0
+      },
+      {
+        "exists": true,
+        "valid_png": true,
+        "file": "fig03_ban_do_tan_so_rieng_khong_gian_lam_viec.png",
+        "size_kb": 1123.8,
+        "width_px": 4066,
+        "height_px": 3061,
+        "dpi_x": 300.0,
+        "dpi_y": 300.0
+      },
+      {
+        "exists": true,
+        "valid_png": true,
+        "file": "fig04_bieu_do_campbell_cong_huong_buoc_va_vi_buoc.png",
+        "size_kb": 996.4,
+        "width_px": 4294,
+        "height_px": 2942,
+        "dpi_x": 300.0,
+        "dpi_y": 300.0
+      },
+      {
+        "exists": true,
+        "valid_png": true,
+        "file": "fig05_giai_thich_lac_k1_va_ac_ac_k2_k3.png",
+        "size_kb": 990.1,
+        "width_px": 4294,
+        "height_px": 2882,
+        "dpi_x": 300.0,
+        "dpi_y": 300.0
+      },
+      {
+        "exists": true,
+        "valid_png": true,
+        "file": "fig06_duong_cong_do_nhay_zv_zvd_ei_2mode.png",
+        "size_kb": 532.0,
+        "width_px": 4268,
+        "height_px": 1714,
+        "dpi_x": 300.0,
+        "dpi_y": 300.0
+      },
+      {
+        "exists": true,
+        "valid_png": true,
+        "file": "fig07_so_sanh_toan_dien_7_phuong_an.png",
+        "size_kb": 841.6,
+        "width_px": 4468,
+        "height_px": 2942,
+        "dpi_x": 300.0,
+        "dpi_y": 300.0
+      },
+      {
+        "exists": true,
+        "valid_png": true,
+        "file": "fig08_dap_ung_tcp_chu_thu_phap_truoc_va_sau.png",
+        "size_kb": 1353.1,
+        "width_px": 4545,
+        "height_px": 2725,
+        "dpi_x": 300.0,
+        "dpi_y": 300.0
+      },
+      {
+        "exists": true,
+        "valid_png": true,
+        "file": "fig09_pho_fft_dao_dong_6_khop.png",
+        "size_kb": 1960.4,
+        "width_px": 4534,
+        "height_px": 2584,
+        "dpi_x": 300.0,
+        "dpi_y": 300.0
+      }
+    ],
+    "pycache_count": 0,
+    "pycache_paths": [],
+    "nan_or_inf_count": 0
+  },
+  "module_01_physical_summary": {
+    "total_mass_kg": 17.9933,
+    "dh_a_mm": [
+      55.0,
+      330.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "dh_d_mm": [
+      134.0,
+      0.0,
+      0.0,
+      373.0,
+      0.0,
+      258.0
+    ],
+    "k_eff_nm_rad": [
+      6673.2,
+      12871.04,
+      8388.8,
+      3881.04,
+      3560.03,
+      59.21
+    ],
+    "r_J_writing": [
+      62.25,
+      3.44,
+      0.9,
+      0.37,
+      0.46,
+      0.07
+    ],
+    "cad_to_dh_err_mm": 0.00676
+  },
+  "module_02_modal_summary": {
+    "home_freqs_hz": [
+      13.561,
+      14.489,
+      27.608,
+      76.053,
+      99.221,
+      223.669
+    ],
+    "writing_freqs_hz": [
+      12.252,
+      14.539,
+      25.79,
+      74.76,
+      101.821,
+      223.669
+    ],
+    "max_reach_freqs_hz": [
+      7.962,
+      10.496,
+      44.646,
+      75.194,
+      100.712,
+      223.669
+    ],
+    "retracted_freqs_hz": [
+      19.095,
+      23.56,
+      24.701,
+      74.825,
+      99.469,
+      223.669
+    ],
+    "variation_stats": {
+      "full_workspace_q2_q3": {
+        "mode1": {
+          "min_hz": 7.962,
+          "max_hz": 19.32,
+          "mean_hz": 12.385,
+          "delta_f_over_fn_pm_pct": 45.86,
+          "valid_points": 525
+        },
+        "mode2": {
+          "min_hz": 10.312,
+          "max_hz": 38.935,
+          "mean_hz": 18.29,
+          "delta_f_over_fn_pm_pct": 78.25,
+          "valid_points": 525
+        },
+        "mode3": {
+          "min_hz": 23.933,
+          "max_hz": 57.438,
+          "mean_hz": 34.759,
+          "delta_f_over_fn_pm_pct": 48.2,
+          "valid_points": 525
+        }
+      },
+      "calligraphy_plane_320_480_x_m100_100": {
+        "mode1": {
+          "min_hz": 10.577,
+          "max_hz": 16.144,
+          "mean_hz": 13.087,
+          "delta_f_over_fn_pm_pct": 21.27,
+          "valid_points": 289
+        },
+        "mode2": {
+          "min_hz": 13.145,
+          "max_hz": 16.798,
+          "mean_hz": 14.955,
+          "delta_f_over_fn_pm_pct": 12.21,
+          "valid_points": 289
+        },
+        "mode3": {
+          "min_hz": 24.097,
+          "max_hz": 27.943,
+          "mean_hz": 25.462,
+          "delta_f_over_fn_pm_pct": 7.55,
+          "valid_points": 289
+        }
+      },
+      "active_letters_ADX_zone": {
+        "mode1": {
+          "min_hz": 11.788,
+          "max_hz": 14.124,
+          "mean_hz": 12.912,
+          "delta_f_over_fn_pm_pct": 9.05,
+          "valid_points": 56
+        },
+        "mode2": {
+          "min_hz": 14.115,
+          "max_hz": 15.676,
+          "mean_hz": 14.898,
+          "delta_f_over_fn_pm_pct": 5.24,
+          "valid_points": 56
+        }
+      }
+    },
+    "euler_bernoulli_link2_f1_hz": 113.52,
+    "euler_bernoulli_link3_f1_hz": 110.08
+  },
+  "module_03_resonance_summary": {
+    "recommended_ppr": 4000,
+    "j1_start_stop": {
+      "t_move_end_s": 0.4585,
+      "dist_deg": 25.0,
+      "writing_pose": {
+        "fn1_hz": 12.27,
+        "M11_kgm2": 1.123642,
+        "R_arm_mm": 409.0,
+        "peak_during_move_tcp_mm": 1.406,
+        "post_stop_peak_deg": 0.1075,
+        "post_stop_peak_tcp_mm": 0.767,
+        "ringing_decay_time_to_0p05mm_s": 0.786
+      },
+      "max_reach_pose": {
+        "fn1_hz": 7.97,
+        "M11_kgm2": 2.663559,
+        "R_arm_mm": 714.0,
+        "peak_during_move_tcp_mm": 5.783,
+        "post_stop_peak_deg": 0.044,
+        "post_stop_peak_tcp_mm": 0.548,
+        "ringing_decay_time_to_0p05mm_s": 1.004
+      }
+    },
+    "j2_stick_slip": {
+      "v_ref_deg_s": 2.6,
+      "case_400ppr_open": {
+        "vel_ripple_std_pct": 14.38,
+        "torque_chatter_p2p_nm": 15.13,
+        "tracking_rms_mrad": 1.146
+      },
+      "case_4000ppr_lqr": {
+        "vel_ripple_std_pct": 0.79,
+        "torque_chatter_p2p_nm": 0.92,
+        "tracking_rms_mrad": 0.762
+      }
+    },
+    "j3_kte_sweep": {
+      "peak_400ppr_mm": 0.822,
+      "peak_400ppr_at_deg_s": 26.1,
+      "peak_4000ppr_open_mm": 0.82,
+      "peak_4000ppr_open_at_deg_s": 26.1,
+      "peak_4000ppr_opt_mm": 0.063,
+      "reduction_opt_vs_400_pct": 92.33
+    },
+    "f0_k1_k2_k3_hz": {
+      "J1": 28.12,
+      "J2": 109.97,
+      "J3": 149.32
+    }
+  },
+  "module_04_benchmark_summary": {
+    "selected_method": "PA7",
+    "comparison_table": [
+      {
+        "code": "PA1",
+        "method_name": "Hình thang (Không lọc)",
+        "cmd_duration_ms": 456.5,
+        "residual_osc_nom_mm": 0.7217,
+        "steady_state_err_nom_mm": 0.0013,
+        "residual_peak_nom_mm": 0.723,
+        "residual_vib_nom_pct_of_base": 100.0,
+        "suppression_nom_pct": 0.0,
+        "residual_osc_minus20_mm": 1.0883,
+        "residual_osc_plus20_mm": 0.5403,
+        "residual_vib_worst_pm20_pct_of_base": 150.8,
+        "suppression_pm20_pct": 0.0,
+        "settling_time_nom_ms": 972.0,
+        "settling_time_worst_pm20_ms": 1600.0,
+        "peak_overshoot_nom_pct": 0.4056,
+        "peak_overshoot_pm20_pct": 0.6188,
+        "robustness_5pct_bw_total_pct": 0.0,
+        "stm32h723_wcet_us": 0.45,
+        "cpu_load_1khz_pct": 0.045,
+        "selected": false,
+        "notes": "Baseline (Vòng hở)"
+      },
+      {
+        "code": "PA2",
+        "method_name": "S-Curve 7 pha (Jerk)",
+        "cmd_duration_ms": 562.5,
+        "residual_osc_nom_mm": 0.2579,
+        "steady_state_err_nom_mm": 0.0056,
+        "residual_peak_nom_mm": 0.2522,
+        "residual_vib_nom_pct_of_base": 35.74,
+        "suppression_nom_pct": 64.26,
+        "residual_osc_minus20_mm": 0.1761,
+        "residual_osc_plus20_mm": 0.0622,
+        "residual_vib_worst_pm20_pct_of_base": 24.4,
+        "suppression_pm20_pct": 75.6,
+        "settling_time_nom_ms": 1026.5,
+        "settling_time_worst_pm20_ms": 1026.5,
+        "peak_overshoot_nom_pct": 0.1553,
+        "peak_overshoot_pm20_pct": 0.1003,
+        "robustness_5pct_bw_total_pct": 0.0,
+        "stm32h723_wcet_us": 1.15,
+        "cpu_load_1khz_pct": 0.115,
+        "selected": false,
+        "notes": "Vòng hở mượt gia tốc"
+      },
+      {
+        "code": "PA3",
+        "method_name": "ZV Shaper (2 xung)",
+        "cmd_duration_ms": 496.5,
+        "residual_osc_nom_mm": 0.1238,
+        "steady_state_err_nom_mm": 0.0048,
+        "residual_peak_nom_mm": 0.1287,
+        "residual_vib_nom_pct_of_base": 17.15,
+        "suppression_nom_pct": 82.85,
+        "residual_osc_minus20_mm": 0.3224,
+        "residual_osc_plus20_mm": 0.2598,
+        "residual_vib_worst_pm20_pct_of_base": 44.67,
+        "suppression_pm20_pct": 55.33,
+        "settling_time_nom_ms": 1038.0,
+        "settling_time_worst_pm20_ms": 1600.0,
+        "peak_overshoot_nom_pct": 0.0504,
+        "peak_overshoot_pm20_pct": 0.1514,
+        "robustness_5pct_bw_total_pct": 7.0,
+        "stm32h723_wcet_us": 0.85,
+        "cpu_load_1khz_pct": 0.085,
+        "selected": false,
+        "notes": "Vòng hở (nhạy lệch tần)"
+      },
+      {
+        "code": "PA4",
+        "method_name": "ZVD Shaper (3 xung)",
+        "cmd_duration_ms": 536.0,
+        "residual_osc_nom_mm": 0.2151,
+        "steady_state_err_nom_mm": 0.0801,
+        "residual_peak_nom_mm": 0.135,
+        "residual_vib_nom_pct_of_base": 29.8,
+        "suppression_nom_pct": 70.2,
+        "residual_osc_minus20_mm": 0.1218,
+        "residual_osc_plus20_mm": 0.0522,
+        "residual_vib_worst_pm20_pct_of_base": 16.88,
+        "suppression_pm20_pct": 83.12,
+        "settling_time_nom_ms": 1600.0,
+        "settling_time_worst_pm20_ms": 1600.0,
+        "peak_overshoot_nom_pct": 0.0756,
+        "peak_overshoot_pm20_pct": 0.0476,
+        "robustness_5pct_bw_total_pct": 30.8,
+        "stm32h723_wcet_us": 1.05,
+        "cpu_load_1khz_pct": 0.105,
+        "selected": false,
+        "notes": "Vòng hở bền vững"
+      },
+      {
+        "code": "PA5",
+        "method_name": "EI Shaper 5% (3 xung)",
+        "cmd_duration_ms": 536.0,
+        "residual_osc_nom_mm": 0.1778,
+        "steady_state_err_nom_mm": 0.0227,
+        "residual_peak_nom_mm": 0.1851,
+        "residual_vib_nom_pct_of_base": 24.64,
+        "suppression_nom_pct": 75.36,
+        "residual_osc_minus20_mm": 0.0539,
+        "residual_osc_plus20_mm": 0.0251,
+        "residual_vib_worst_pm20_pct_of_base": 7.47,
+        "suppression_pm20_pct": 92.53,
+        "settling_time_nom_ms": 927.0,
+        "settling_time_worst_pm20_ms": 927.0,
+        "peak_overshoot_nom_pct": 0.1037,
+        "peak_overshoot_pm20_pct": 0.0429,
+        "robustness_5pct_bw_total_pct": 41.2,
+        "stm32h723_wcet_us": 1.05,
+        "cpu_load_1khz_pct": 0.105,
+        "selected": false,
+        "notes": "Vòng hở siêu bền vững"
+      },
+      {
+        "code": "PA6",
+        "method_name": "2-Mode ZVD (9 xung)",
+        "cmd_duration_ms": 600.0,
+        "residual_osc_nom_mm": 0.0641,
+        "steady_state_err_nom_mm": 0.0229,
+        "residual_peak_nom_mm": 0.0567,
+        "residual_vib_nom_pct_of_base": 8.88,
+        "suppression_nom_pct": 91.12,
+        "residual_osc_minus20_mm": 0.1246,
+        "residual_osc_plus20_mm": 0.1031,
+        "residual_vib_worst_pm20_pct_of_base": 17.26,
+        "suppression_pm20_pct": 82.74,
+        "settling_time_nom_ms": 608.0,
+        "settling_time_worst_pm20_ms": 734.0,
+        "peak_overshoot_nom_pct": 0.0336,
+        "peak_overshoot_pm20_pct": 0.0665,
+        "robustness_5pct_bw_total_pct": 76.0,
+        "stm32h723_wcet_us": 1.72,
+        "cpu_load_1khz_pct": 0.172,
+        "selected": false,
+        "notes": "Vòng hở đa mode (trễ dài)"
+      },
+      {
+        "code": "PA7",
+        "method_name": "S-Curve+EI+Notch+LQR",
+        "cmd_duration_ms": 638.0,
+        "residual_osc_nom_mm": 0.0249,
+        "steady_state_err_nom_mm": 0.0139,
+        "residual_peak_nom_mm": 0.0142,
+        "residual_vib_nom_pct_of_base": 3.45,
+        "suppression_nom_pct": 96.55,
+        "residual_osc_minus20_mm": 0.0244,
+        "residual_osc_plus20_mm": 0.0254,
+        "residual_vib_worst_pm20_pct_of_base": 3.52,
+        "suppression_pm20_pct": 96.48,
+        "settling_time_nom_ms": 618.0,
+        "settling_time_worst_pm20_ms": 618.0,
+        "peak_overshoot_nom_pct": 0.0062,
+        "peak_overshoot_pm20_pct": 0.0065,
+        "robustness_5pct_bw_total_pct": 65.0,
+        "stm32h723_wcet_us": 8.4,
+        "cpu_load_1khz_pct": 0.84,
+        "selected": true,
+        "notes": "TỐI ƯU ĐƯỢC CHỌN (Vòng kín + Tiền định hình)"
+      }
+    ],
+    "selection_justification": [
+      "1. Bền vững tuyệt đối dưới lệch tần ±20% (phủ trọn biến thiên ±21.3% trên mặt phẳng viết thư pháp Mục 02), khắc phục điểm yếu chí mạng của ZV.",
+      "2. Rút ngắn thời gian xác lập vượt trội (không bị kéo dài trễ như 2-Mode ZVD 9 xung và không kéo dài đuôi rung như vòng hở).",
+      "3. Kết hợp Biquad Notch triệt rãnh cộng hưởng Mode 2/KTE và LQR Encoder 4000 CPR khử sai số tĩnh do ma sát Stribeck + khe hở backlash SD64 (điều mà mọi phương án vòng hở PA1..PA6 đều không làm được).",
+      "4. Chi phí tính toán WCET chỉ 8.40 µs/chu kỳ trên STM32H723 @ 550 MHz (< 0.85% tải ISR 1 kHz), hoàn toàn tương thích triển khai thời gian thực nhánh `lqr_enocder`."
+    ]
+  },
+  "module_05_calligraphy_summary": {
+    "mean_tcp_vib_rms_reduction_pct": 96.06,
+    "mean_tcp_vib_peak_reduction_pct": 98.5,
+    "max_pa7_tcp_vib_rms_mm": 0.0453,
+    "max_pa7_tcp_vib_peak_mm": 0.1582,
+    "per_letter": {
+      "A": {
+        "baseline_rms_mm": 1.514,
+        "baseline_peak_mm": 12.8633,
+        "open_shaped_rms_mm": 0.4127,
+        "pa7_rms_mm": 0.0453,
+        "pa7_peak_mm": 0.1547,
+        "contour_rms_before_mm": 0.9935,
+        "contour_rms_after_mm": 0.2084,
+        "rms_reduction_pct": 97.01,
+        "peak_reduction_pct": 98.8,
+        "fft_attenuation_db": {
+          "J1": 34.85,
+          "J2": 22.93,
+          "J3": 15.64,
+          "J4": 8.16,
+          "J5": 5.35,
+          "J6": 20.3
+        }
+      },
+      "Đ": {
+        "baseline_rms_mm": 1.0565,
+        "baseline_peak_mm": 11.0488,
+        "open_shaped_rms_mm": 0.4161,
+        "pa7_rms_mm": 0.038,
+        "pa7_peak_mm": 0.1304,
+        "contour_rms_before_mm": 0.6821,
+        "contour_rms_after_mm": 0.163,
+        "rms_reduction_pct": 96.4,
+        "peak_reduction_pct": 98.82,
+        "fft_attenuation_db": {
+          "J1": 33.89,
+          "J2": 17.57,
+          "J3": 22.95,
+          "J4": 21.83,
+          "J5": 7.61,
+          "J6": 24.25
+        }
+      },
+      "X": {
+        "baseline_rms_mm": 0.7416,
+        "baseline_peak_mm": 7.4617,
+        "open_shaped_rms_mm": 0.4316,
+        "pa7_rms_mm": 0.0388,
+        "pa7_peak_mm": 0.1582,
+        "contour_rms_before_mm": 0.4441,
+        "contour_rms_after_mm": 0.13,
+        "rms_reduction_pct": 94.77,
+        "peak_reduction_pct": 97.88,
+        "fft_attenuation_db": {
+          "J1": 24.49,
+          "J2": 18.01,
+          "J3": 16.82,
+          "J4": 5.86,
+          "J5": 10.75,
+          "J6": 23.53
+        }
+      }
+    }
+  },
+  "embedded_stm32_file": "E:\\DATN\\phân tích dao động\\tính toán, mô phỏng, kết quả\\06_Tong_Hop_Ket_Qua_Va_Thong_So_Nhung\\thong_so_nhung_stm32.json"
+}

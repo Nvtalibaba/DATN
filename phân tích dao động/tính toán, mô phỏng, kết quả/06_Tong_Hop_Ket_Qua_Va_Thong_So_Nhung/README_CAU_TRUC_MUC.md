@@ -8,7 +8,7 @@
 
 ---
 
-## 1. Cấu trúc 6 thư mục logic & Dòng dữ liệu (`01 → 06`)
+## 1. Cấu trúc 9 thư mục logic & Dòng dữ liệu (`01 → 09`)
 
 ```text
 E:\DATN\phân tích dao động\tính toán, mô phỏng, kết quả\
@@ -44,12 +44,31 @@ E:\DATN\phân tích dao động\tính toán, mô phỏng, kết quả\
 │   ├── fig08_dap_ung_tcp_chu_thu_phap_truoc_va_sau.png   # [300 DPI] Nét chữ A, Đ, X (kèm Zoom ±6 mm) & lịch sử rung TCP trước/sau PA7
 │   └── fig09_pho_fft_dao_dong_6_khop.png                 # [300 DPI] Phổ FFT dao động xoắn 6 khớp J1..J6 (Trước vs Vòng hở vs PA7 + LQR)
 │
-└── 06_Tong_Hop_Ket_Qua_Va_Thong_So_Nhung\
-    ├── run_all_vibration_pipeline.py                     # Script chạy tuần tự 01→05 và kiểm chứng 0 NaN/Inf, 9/9 PNG 300 DPI, 0 __pycache__
-    ├── ket_qua_tong_hop_dao_dong.json                    # Tổng hợp toàn bộ chỉ số đồng bộ cho viết thuyết minh
-    ├── bang_tong_hop_chi_so.csv                          # Bảng tổng hợp 16 chỉ số then chốt dạng CSV
-    ├── thong_so_nhung_stm32.json                         # Hệ số nhúng 1:1 cho `lqr_enocder` (fn/zeta, ZVD/EI Q31, Biquad Notch, LQR 6 trục, dải tốc độ)
-    └── README_CAU_TRUC_MUC.md                            # Tài liệu hướng dẫn cấu trúc & vận hành (file này)
+├── 06_Tong_Hop_Ket_Qua_Va_Thong_So_Nhung\
+│   ├── run_all_vibration_pipeline.py                     # Script chạy tuần tự 01→09 và kiểm chứng 0 NaN/Inf, 13/13 PNG 300 DPI, 0 __pycache__
+│   ├── ket_qua_tong_hop_dao_dong.json                    # Tổng hợp toàn bộ chỉ số đồng bộ (01..09) cho viết thuyết minh
+│   ├── bang_tong_hop_chi_so.csv                          # Bảng tổng hợp 22 chỉ số then chốt dạng CSV
+│   ├── thong_so_nhung_stm32.json                         # Hệ số nhúng 1:1 cho `lqr_enocder` v502..v505 (fn/zeta, ZVD/EI/2M-EI Q31, Biquad Notch, LQR 6 trục, dải tốc độ & khóa `compliance_lugre_ekf_v505`)
+│   └── README_CAU_TRUC_MUC.md                            # Tài liệu hướng dẫn cấu trúc & vận hành (file này)
+│
+├── 07_Chung_Minh_Lyapunov_Va_Monte_Carlo_Ben_Vung\
+│   ├── run_07_lyapunov_va_monte_carlo.py                 # Chứng minh Lyapunov liên tục/rời rạc/ISS (24-st Spong & 12-st LQR) & Monte Carlo 5.000 mẫu
+│   ├── ket_qua_lyapunov_mc5000.json                      # Trị riêng P, sai số Frobenius < 1e-11, ρ(Ad) < 1, biên ISS, phân vị MC 5000 & Sobol/Spearman
+│   ├── bang_phan_vi_monte_carlo.csv                      # Bảng phân vị Mean/Median/P95/P99/Max & 99% CI (Unshaped vs PA7)
+│   ├── fig10_chung_minh_on_dinh_lyapunov_va_iss.png      # [300 DPI] Phổ trị riêng P, cực rời rạc 1 kHz, suy giảm V(z(t)) & biên ISS
+│   └── fig11_chung_nhan_monte_carlo_5000_mau.png         # [300 DPI] Histogram/ECDF 5.000 mẫu Unshaped vs PA7 & độ nhạy Spearman/Sobol 6 tham số
+│
+├── 08_Ban_Do_Tan_So_Vung_Viet_225_Tu_The_Va_FRF\
+│   ├── run_08_ban_do_225_tu_the_va_frf.py                # Quét 15×15=225 tư thế bàn viết (220..480 × ±220 mm), V(f,ζ) cố định & FRF Bode 1–300 Hz
+│   ├── ket_qua_vung_viet_225_frf.json                    # Phân bố f1/f2/f3, r_J1, chứng minh V<5% trên 225/225 tư thế, FRF dB & Phase/Gain Margin
+│   ├── ban_do_225_tu_the_vung_viet.csv                   # Bảng 225 điểm lưới đầy đủ (x, y, q1..q6, f1..f3, r_J1, V_ZV..V_PA7)
+│   └── fig12_ban_do_tan_so_vung_viet_225_tu_the_va_frf.png # [300 DPI] 4 panel: Contour f1, Contour f2, Bản đồ V_PA7 vs ZV/ZVD/EI & FRF Bode + Phase Margin
+│
+└── 09_Bu_Do_Vong_Dan_Hoi_TCP_Backlash_Va_StickSlip_LuGre\
+    ├── run_09_bu_vong_backlash_lugre_iso9283.py          # Bản đồ độ võng tĩnh TCP 225 tư thế, Backlash + Stick-Slip LuGre 6 trục, EKF DARE & ISO 9283 (4 cấu hình)
+    ├── ket_qua_vong_backlash_lugre_iso9283.json          # Kết quả 225 điểm bù võng, Hình thoi ISO 9283 (7' & 12'), 3 chữ A/Đ/X & khối `compliance_lugre_ekf_v505`
+    ├── ban_do_vong_tcp_225_tu_the.csv                    # Bảng 225 điểm độ võng tĩnh δ_Z, δ_3D trước & sau bù trực tuyến α=0.985 (±0.35°)
+    └── fig13_bu_do_vong_tcp_backlash_lugre_va_iso9283.png # [300 DPI] 4 panel: Contour δ_Z trước/sau bù, Gai đổi chiều Backlash+LuGre & phổ 10–160 Hz, cột ISO 9283 AT/CO/RMS_Z/ST
 ```
 
 ---
@@ -63,6 +82,10 @@ E:\DATN\phân tích dao động\tính toán, mô phỏng, kết quả\
 | **Cộng hưởng K1–K2–K3 (Mục 03)** | Tần số cộng hưởng bước mang tải: `J1 = 28.12 Hz` (`2.81°/s`), `J2 = 109.97 Hz` (`2.83°/s`), `J3 = 149.32 Hz` (`2.69°/s`). Kết hợp phân hài `f0/2`, ma sát cản âm Stribeck, khe hở backlash `7'` (SD64) và sóng hài KTE `2×/4×` (CSF-17-100) gây tiếng kêu **"ặc ặc"** ở K2/K3 vùng tốc độ thấp/trung. Chuyển từ `400 PPR` → **`4000 PPR`** giảm `-20.1 dB` gợn bước, khớp `1:1` Encoder `4000 CPR`; kết hợp LQR giảm dao động tốc độ Stick-Slip K2 từ `14.38%` xuống **`0.79%`** và đỉnh cộng hưởng K3 từ `0.822 mm` xuống **`0.063 mm` (-92.33%)**. |
 | **So sánh 7 Phương án (Mục 04)** | **CHỌN PA7 (S-Curve + EI 5% + Biquad Notch + LQR Encoder 4000 CPR)**: rung dư tại danh định `0%` giảm từ `0.7217 mm` xuống **`0.0249 mm` (3.45%, giảm -96.55%)**, tại lệch tần xấu nhất `±20%` chỉ còn **`3.52%`** (trong khi ZV vỡ lên `44.67%`), thời gian xác lập nhanh nhất **`618.0 ms`** (so với `1600 ms` của hình thang/ZV/ZVD), chi phí tính toán STM32H723 **`WCET = 8.40 µs`** (`0.84%` tải ISR 1 kHz). |
 | **Chữ thư pháp thật (Mục 05)** | Trên tốc độ gốc `1.0×` của 3 file Excel (`IK err < 4e-13 mm`): **Chữ A** rung TCP RMS `1.514 → 0.045 mm` (**-97.0%**, Peak `-98.8%`); **Chữ Đ** `1.057 → 0.038 mm` (**-96.4%**, Peak `-98.8%`); **Chữ X** `0.742 → 0.039 mm` (**-94.8%**, Peak `-97.9%`). Phổ FFT đỉnh trên chữ X giảm `-24.5 dB` (J1), `-18.0 dB` (J2), `-16.8 dB` (J3). |
+| **Lyapunov & ISS (Mục 07)** | Chứng minh $A_{cl}^T P + P A_{cl} = -Q$ & rời rạc `1 kHz` đạt **100% trên 4/4 tư thế chuẩn + 8/8 góc bất định cực trị**: Spong 24 trạng thái tâm viết $\max\mathrm{Re}(\lambda) = -27.75\text{ s}^{-1}$, $\lambda_{\min}(P) = 3.084\times 10^{-5} > 0$, sai số Frobenius **`5.39e-13 < 1e-11`**, $\rho(A_{d,cl}) = 0.9726 < 1$ (rời rạc `3.91e-14`), biên ISS `1×` Stribeck+KTE = **`0.2305 mm`** (thu gọn **`7.07×`** so với không bù xoắn DOB; hệ rút gọn 12-st đạt `0.1016 mm`, `res = 2.40e-14`). |
+| **Monte Carlo 5.000 mẫu (Mục 07)** | Bất định đồng thời 6 tham số (`±20%` khối lượng, `±20%` độ cứng $K_j$, `±30%` cản $\zeta$, `±25%` Stribeck, `±15%` backlash, nhiễu Encoder `4000 CPR`): **Unshaped** Mean `1.0626 mm`, P99 `1.8769 mm`, Max `2.0254 mm` (`0.00%` `< 0.15 mm`, `0.26%` `< 0.50 mm`); **PA7** Tổng đỉnh Mean **`0.0212 mm`** (`-97.98%`), Median **`0.0196 mm`**, P95 **`0.0392 mm`**, P99 **`0.0459 mm`** (`-97.52%`), Max **`0.0548 mm`** (Rung AC P99 `0.0271 mm`), đạt **`100.00%` (`5.000/5.000`)** cả `< 0.15 mm` & `< 0.50 mm`, **99% CI `[99.8941%, 100.0000%]`**. Độ nhạy độ cứng $K_j$ giảm từ Sobol `77.9% → 0.3%` (Spearman `-0.501 → +0.001`). |
+| **Bản đồ 225 tư thế & FRF (Mục 08)** | Lưới `15×15 = 225/225` tư thế hợp lệ phủ kín bàn viết `x ∈ [220, 480] mm, y ∈ [-220, +220] mm` (`IK-FK err ≤ 2.47e-13 mm`): `f1 = 9.761–18.608 Hz` (`±31.15%`), `f2 = 12.432–21.771 Hz` (`±29.37%`), `f3 = 23.933–29.929 Hz` (`±11.89%`), `r_J1 = 19.77–98.17` (`100% > 10:1`). Với **PA7 2-Mode EI 5% cố định** (`12.252 × 18.500 Hz`, `T = 135.76 ms`), rung dư lý thuyết đạt **`225/225 (100.0%) < 5%`** cho cả Mode 1 & Mode 2 (**`Max V = 2.024% << 5%`**, gấp `2.47×` dưới ngưỡng; trong khi ZV vỡ `85.14%`, `0/225`). FRF Bode `1–300 Hz`: suy giảm đỉnh cộng hưởng MIMO TCP đạt **`-57.01 / -76.61 / -31.70 dB`** tại `f1 / f2 / f3` (đơn trục `-95.58 / -103.98 / -76.62 dB`); bảo toàn 100% **Phase Margin** `J1/J2/J3 = 40.70° / 41.60° / 48.92°` liên tục (**`38.40° / 38.57° / 45.49°`** rời rạc `1 kHz + 128 µs` WCET, `GM ≥ 13.39 dB`, so với vòng hở chỉ `3.36° / 4.88° / 8.29°`). |
+| **Bù võng TCP, Backlash, LuGre & ISO 9283 (Mục 09)** | Trên `225` tư thế bàn viết, độ võng đàn hồi tĩnh trục Z trước bù `δ_Z = -1.5841..-0.4546 mm` (`RMS = 0.9280 mm`, chênh phẳng `ΔZ = 1.1295 mm`, `Max 3D = 1.8525 mm`). Áp dụng bù trực tuyến `q_cmd_comp = q_ref + clip(0.985 · K_j^{-1} τ_g(q_ref), ±0.35°)` giảm **`-98.44%`** RMS `δ_Z` xuống **`0.0145 mm`** (`Max |δ_Z| = 0.0278 mm`, `ΔZ = 0.0248 mm`, `0/225` chạm kẹp; bền vững trên đặc tuyến 3 đoạn `CSF-17` đạt `-99.28%`). Trên quỹ đạo Hình thoi đổi chiều ISO 9283 (Backlash `GT85C/SD64/CSF-17` + ma sát động học LuGre 6 trạng thái), **Full Hybrid v505** (`PA7 + Bù võng + Bù LuGre mềm + Anti-Backlash + EKF α-β DARE`) đưa `AT = 2.0124 → 0.2281 mm` (**-88.67%**), `CO_xy = 1.0862 → 0.0873 mm` (**-91.96%**), `RMS_Z = 1.2594 → 0.0455 mm` (**-96.39%**), `ST (±0.15/±0.10 mm) = >550 → 0 / 41 ms`, rung `10–160 Hz` giảm **`-78.6%`** (chữ thật `A/Đ/X`: `-96.7%..-97.9%`), chi phí tăng thêm chỉ **`+2.95 µs`** (`WCET = 11.35 µs = 1.14%` tải ISR 1 kHz). |
 
 ---
 
@@ -71,9 +94,9 @@ E:\DATN\phân tích dao động\tính toán, mô phỏng, kết quả\
 Luôn chạy với cờ `-B` để bảo đảm không phát sinh tệp cache `.pyc`/`__pycache__`:
 
 ```powershell
-# Chạy toàn chuỗi 01 -> 02 -> 03 -> 04 -> 05 -> 06 và tự động kiểm định chất lượng
+# Chạy toàn chuỗi 01 -> 02 -> 03 -> 04 -> 05 -> 06 -> 07 -> 08 -> 09 và tự động kiểm định chất lượng (13/13 PNG 300 DPI)
 python -B "E:\DATN\phân tích dao động\tính toán, mô phỏng, kết quả\06_Tong_Hop_Ket_Qua_Va_Thong_So_Nhung\run_all_vibration_pipeline.py"
 
-# Hoặc chạy riêng từng mục độc lập (ví dụ Mục 04):
-python -B "E:\DATN\phân tích dao động\tính toán, mô phỏng, kết quả\04_So_Sanh_Lua_Chon_Giai_Phap_Chong_Rung\run_04_so_sanh_phuong_an_chong_rung.py"
+# Hoặc chạy riêng Mục 09 (Bù độ võng TCP 225 tư thế, Backlash, Stick-Slip LuGre & ISO 9283):
+python -B "E:\DATN\phân tích dao động\tính toán, mô phỏng, kết quả\09_Bu_Do_Vong_Dan_Hoi_TCP_Backlash_Va_StickSlip_LuGre\run_09_bu_vong_backlash_lugre_iso9283.py"
 ```

@@ -715,8 +715,6 @@ class Capture:
         self.flush_interval_s = max(0.01, float(flush_interval_s))
         self.queue = queue.Queue(maxsize=4096)
         self._q_put_nowait = self.queue.put_nowait
-        self._q_get = self.queue.get
-        self._q_get_nowait = self.queue.get_nowait
         self._monotonic = time.monotonic
         self.dropped = 0
         self.write_errors = 0
@@ -750,10 +748,12 @@ class Capture:
             self.stream = None
         except Exception:
             self._closed = True
-            if self.stream is not None:
+            st = self.stream
+            self.stream = None
+            if st is not None:
                 try:
-                    self.stream.close()
-                except OSError:
+                    st.close()
+                except (OSError, ValueError):
                     pass
             raise
 
@@ -791,9 +791,11 @@ class Capture:
         self.error = str(exc)
         self._write_disabled = True
         self._add_dropped(lost)
-        if self.stream is not None:
+        st = self.stream
+        self.stream = None
+        if st is not None:
             try:
-                self.stream.close()
+                st.close()
             except (OSError, ValueError):
                 pass
 
@@ -986,7 +988,10 @@ class Capture:
                         write_exc = exc
                     with c._io_lock:
                         if write_exc is not None:
-                            c._disable_unlocked(write_exc, n_lines)
+                            if not c._write_disabled:
+                                c._disable_unlocked(write_exc, n_lines)
+                            else:
+                                c._add_dropped(n_lines)
                         else:
                             c.flush_batches += 1
                         if pending_max_seq > c._flushed_seq:
@@ -1100,9 +1105,11 @@ class Capture:
             cap = self_ref()
             if cap is not None:
                 with cap._io_lock:
-                    if cap.stream is not None:
+                    st = cap.stream
+                    cap.stream = None
+                    if st is not None:
                         try:
-                            cap.stream.close()
+                            st.close()
                         except (OSError, ValueError) as exc:
                             cap.write_errors += 1
                             cap.error = str(exc)
@@ -1148,7 +1155,7 @@ class Capture:
                         item = self.queue.get_nowait()
                     except queue.Empty:
                         break
-                    if item is not None:
+                    if item is not None and item is not _FLUSH_WAKE:
                         dropped_on_close += 1
                 if dropped_on_close > 0:
                     with self._seq_lock:
@@ -1165,7 +1172,7 @@ class Capture:
                         item = self.queue.get_nowait()
                     except queue.Empty:
                         break
-                    if item is not None:
+                    if item is not None and item is not _FLUSH_WAKE:
                         dropped_on_close += 1
                 if dropped_on_close > 0:
                     with self._seq_lock:
@@ -1177,15 +1184,17 @@ class Capture:
                     item = self.queue.get_nowait()
                 except queue.Empty:
                     break
-                if item is not None:
+                if item is not None and item is not _FLUSH_WAKE:
                     dropped_on_close += 1
             if dropped_on_close > 0:
                 with self._seq_lock:
                     self.dropped += dropped_on_close
             with self._io_lock:
-                if self.stream is not None:
+                st = self.stream
+                self.stream = None
+                if st is not None:
                     try:
-                        self.stream.close()
+                        st.close()
                     except (OSError, ValueError) as exc:
                         self.write_errors += 1
                         self.error = str(exc)
@@ -1212,9 +1221,9 @@ def replay_capture_lqr_diag_stream(path):
     lqr_kinds = frozenset((RESP_LQR_DIAG, "RESP_LQR_DIAG", "LQR_DIAG"))
     file_path = Path(path)
     results = []
-    if not file_path.is_file():
-        return results
     try:
+        if not file_path.is_file():
+            return results
         with file_path.open("r", encoding="utf-8", errors="replace") as f:
             for line in f:
                 s = line.strip()

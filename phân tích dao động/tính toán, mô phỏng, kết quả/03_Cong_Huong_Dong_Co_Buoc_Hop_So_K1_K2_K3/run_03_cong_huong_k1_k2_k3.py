@@ -33,18 +33,27 @@ import matplotlib.pyplot as plt
 
 THIS_DIR = Path(__file__).resolve().parent
 ROOT_SIM_DIR = THIS_DIR.parent
-MOD01_DIR = ROOT_SIM_DIR / "01_Thong_So_Vat_Ly_Va_Mo_Hinh_Dong_Luc_Hoc"
-MOD02_DIR = ROOT_SIM_DIR / "02_Phan_Tich_Modal_Va_Ban_Do_Tan_So_Rieng"
+if str(ROOT_SIM_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_SIM_DIR))
 
-if str(MOD01_DIR) not in sys.path:
-    sys.path.insert(0, str(MOD01_DIR))
-
-from run_01_thong_so_va_mo_hinh import (  # noqa: E402
+from _vib_core import (  # noqa: E402
+    LUGRE_SIGMA0_SSOT,
+    LUGRE_SIGMA1_SSOT,
+    MOD_DIRS,
     PALETTE,
+    biquad_freqz,
+    build_k123_notch_bank,
+    compute_stm32_ctrl_inertia_diag,
+    compute_stm32_v509_gains,
     configure_matplotlib_style,
+    gen_trapezoidal_cmd,
+    load_firmware_ssot,
     load_robot_physical_params,
+    localize_figure_vn,
     style_axis,
+    write_json_atomic,
 )
+MOD02_DIR = MOD_DIRS["02"]
 
 
 def compute_stepper_resonance_k123(params: Dict, modal: Dict) -> Dict:
@@ -84,43 +93,21 @@ def compute_stepper_resonance_k123(params: Dict, modal: Dict) -> Dict:
         rps_f0_half, deg_f0_half = fstep_to_rps_deg(0.5 * f0_write_full)
         rps_f0_run, deg_f0_run = fstep_to_rps_deg(f0_write_run70)
 
-        # Các giao điểm cộng hưởng Campbell giữa order (2x, 4x, 50x, 100x, 200x) và tần số riêng
         intersections = []
-        target_modes = (
-            [("Mode 1 (J1)", f_write[0])] if idx == 0 else
-            [("Mode 2 (J2+J3)", f_write[1]), ("Mode 3 (J3)", f_write[2])]
-        )
+        target_modes = [("Mode 1 (J1)", f_write[0])] if idx == 0 else [("Mode 2 (J2+J3)", f_write[1]), ("Mode 3 (J3)", f_write[2])]
         for m_lbl, fm in target_modes:
-            for order_lbl, order_val in [("KTE 2x", 2.0), ("KTE 4x", 4.0), ("Điện 50x", 50.0)]:
+            for order_lbl, order_val in (("KTE 2x", 2.0), ("KTE 4x", 4.0), ("Điện 50x", 50.0)):
                 rps_c = fm / order_val
-                deg_c = rps_c * 360.0 / N
                 if 0.05 <= rps_c <= 15.0:
-                    intersections.append({
-                        "excitation": order_lbl,
-                        "target_mode": m_lbl,
-                        "freq_hz": round(fm, 2),
-                        "motor_rps": round(rps_c, 3),
-                        "motor_rpm": round(rps_c * 60.0, 1),
-                        "joint_deg_s": round(deg_c, 2),
-                    })
-        # Giao điểm cộng hưởng bước 200x và phân hài 100x với f0
-        for exc_lbl, ord_v, tgt_f in [
-            ("Full-Step 200x -> f0", 200.0, f0_write_full),
-            ("Half-Step 100x -> f0 (hoặc 200x -> f0/2)", 200.0, 0.5 * f0_write_full),
-            ("Full-Step 200x -> f0 (70% I)", 200.0, f0_write_run70),
-        ]:
+                    intersections.append({"excitation": order_lbl, "target_mode": m_lbl, "freq_hz": round(fm, 2),
+                                          "motor_rps": round(rps_c, 3), "motor_rpm": round(rps_c * 60.0, 1), "joint_deg_s": round(rps_c * 360.0 / N, 2)})
+        for exc_lbl, ord_v, tgt_f in (("Full-Step 200x -> f0", 200.0, f0_write_full),
+                                      ("Half-Step 100x -> f0 (hoặc 200x -> f0/2)", 200.0, 0.5 * f0_write_full),
+                                      ("Full-Step 200x -> f0 (70% I)", 200.0, f0_write_run70)):
             rps_c = tgt_f / ord_v
-            deg_c = rps_c * 360.0 / N
-            intersections.append({
-                "excitation": exc_lbl,
-                "target_mode": "Cộng hưởng bước nội tại",
-                "freq_hz": round(tgt_f, 2),
-                "motor_rps": round(rps_c, 3),
-                "motor_rpm": round(rps_c * 60.0, 1),
-                "joint_deg_s": round(deg_c, 2),
-            })
+            intersections.append({"excitation": exc_lbl, "target_mode": "Cộng hưởng bước nội tại", "freq_hz": round(tgt_f, 2),
+                                  "motor_rps": round(rps_c, 3), "motor_rpm": round(rps_c * 60.0, 1), "joint_deg_s": round(rps_c * 360.0 / N, 2)})
 
-        # Xác định dải tốc độ cấm (vùng tránh cộng hưởng) và dải khuyến nghị
         if idx == 0:
             avoid_bands = [
                 {"band_name": "Cộng hưởng bước f0_J1 (200x)", "joint_deg_s": [round(deg_f0 * 0.72, 2), round(deg_f0 * 1.25, 2)], "motor_rps": [round(rps_f0 * 0.72, 3), round(rps_f0 * 1.25, 3)]},
@@ -140,28 +127,18 @@ def compute_stepper_resonance_k123(params: Dict, modal: Dict) -> Dict:
                 {"band_name": "KTE 4x Harmonic kích Mode 2 (14.54 Hz)", "joint_deg_s": [round((f_write[1] / 4.0) * 360.0 / N * 0.85, 2), round((f_write[1] / 4.0) * 360.0 / N * 1.15, 2)], "motor_rps": [round(f_write[1] / 4.0 * 0.85, 2), round(f_write[1] / 4.0 * 1.15, 2)]},
                 {"band_name": "KTE 2x Harmonic kích Mode 2 & 4x kích Mode 3", "joint_deg_s": [round((f_write[2] / 4.0) * 360.0 / N * 0.85, 2), round((f_write[1] / 2.0) * 360.0 / N * 1.15, 2)], "motor_rps": [round(f_write[2] / 4.0 * 0.85, 2), round(f_write[1] / 2.0 * 1.15, 2)]},
             ]
-            rec_band = {"joint_deg_s": [4.0, 11.0], "motor_rps": [1.11, 3.06], "note": "Dùng 4000 PPR + Notch tại 14.54/25.79 Hz; kẹp tốc độ tối đa DDA 50 kHz ở 12.5 RPS (45 deg/s)"}
+            rec_band = {"joint_deg_s": [4.0, 11.0], "motor_rps": [1.11, 3.06], "note": "Dùng 4000 PPR + 3 tầng Notch K3 tại 16.60/25.79/14.54 Hz; kẹp tốc độ tối đa DDA 50 kHz ở 12.5 RPS (45 deg/s)"}
 
         k123[jname] = {
-            "motor_model": j["motor_model"],
-            "gearbox_model": j["gearbox_model"],
-            "gear_ratio": N,
-            "J_in_motor_kgm2": round(J_in_motor, 8),
-            "J_eq_motor_writing_kgm2": round(J_eq_wr, 8),
-            "J_eq_motor_maxreach_kgm2": round(J_eq_mr, 8),
-            "inertia_mismatch_writing": j["inertia_mismatch_writing"],
-            "inertia_mismatch_maxreach": j["inertia_mismatch_max_reach"],
-            "f0_stepper_noload_hz": round(f0_noload, 2),
-            "f0_stepper_writing_hz": round(f0_write_full, 2),
-            "f0_stepper_writing_70pct_I_hz": round(f0_write_run70, 2),
-            "f0_stepper_maxreach_hz": round(f0_maxreach, 2),
-            "f0_half_subharmonic_hz": round(0.5 * f0_write_full, 2),
-            "f0_speed_motor_rps": round(rps_f0, 3),
-            "f0_speed_joint_deg_s": round(deg_f0, 2),
-            "f0_half_speed_joint_deg_s": round(deg_f0_half, 2),
-            "campbell_intersections": intersections,
-            "avoid_speed_bands": avoid_bands,
-            "recommended_speed_band": rec_band,
+            "motor_model": j["motor_model"], "gearbox_model": j["gearbox_model"], "gear_ratio": N,
+            "J_in_motor_kgm2": round(J_in_motor, 8), "J_eq_motor_writing_kgm2": round(J_eq_wr, 8),
+            "J_eq_motor_maxreach_kgm2": round(J_eq_mr, 8), "inertia_mismatch_writing": j["inertia_mismatch_writing"],
+            "inertia_mismatch_maxreach": j["inertia_mismatch_max_reach"], "f0_stepper_noload_hz": round(f0_noload, 2),
+            "f0_stepper_writing_hz": round(f0_write_full, 2), "f0_stepper_writing_70pct_I_hz": round(f0_write_run70, 2),
+            "f0_stepper_maxreach_hz": round(f0_maxreach, 2), "f0_half_subharmonic_hz": round(0.5 * f0_write_full, 2),
+            "f0_speed_motor_rps": round(rps_f0, 3), "f0_speed_joint_deg_s": round(deg_f0, 2),
+            "f0_half_speed_joint_deg_s": round(deg_f0_half, 2), "campbell_intersections": intersections,
+            "avoid_speed_bands": avoid_bands, "recommended_speed_band": rec_band,
         }
 
     return {"structural_modes_writing_hz": fn_struct, "joints_k1_k2_k3": k123}
@@ -214,8 +191,8 @@ def analyze_microstepping_levels(params: Dict) -> List[Dict]:
             "assessment": (
                 "KHÔNG KHUYẾN NGHỊ: Bước thô 0.9°, kích mạnh cộng hưởng f0 & tiếng 'ặc ặc'" if ppr == 400 else
                 "Tạm ổn tốc độ cao, vẫn còn gợn bước lớn ở tốc độ viết chậm" if ppr == 800 else
-                "Tốt cho vòng hở, giảm -12 dB gợn bước, nhưng lệch tỉ lệ 0.4:1 với Encoder" if ppr == 1600 else
-                "TỐI ƯU KHUYẾN NGHỊ: Giảm -20.1 dB gợn bước, khớp 1:1 Encoder 4000 CPR, DDA đạt 12.5 RPS (750 RPM)" if ppr == 4000 else
+                f"Tốt cho vòng hở, giảm {ripple_reduction_db:.2f} dB gợn bước, nhưng lệch tỉ lệ 0.4:1 với Encoder" if ppr == 1600 else
+                f"TỐI ƯU KHUYẾN NGHỊ: Giảm {ripple_reduction_db:.2f} dB gợn bước, khớp 1:1 Encoder 4000 CPR, DDA đạt {v_max_dda_rps:.1f} RPS ({int(round(v_max_dda_rps * 60.0))} RPM)" if ppr == 4000 else
                 "Dư độ phân giải: DDA 50 kHz bị kẹp tốc độ xuống 7.81 RPS (469 RPM), lệch tỉ lệ 1.6:1 với Encoder"
             ),
         })
@@ -225,40 +202,6 @@ def analyze_microstepping_levels(params: Dict) -> List[Dict]:
 # ==============================================================================
 # MÔ PHỎNG HIỆN TƯỢNG (a): KHỚP 1 LẮC KHI KHỞI ĐỘNG & DỪNG
 # ==============================================================================
-def build_trapezoidal_profile(dist_rad: float, v_max: float, a_max: float, dt: float, t_total: float) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    t = np.arange(0.0, t_total + 0.5 * dt, dt)
-    t_acc = v_max / a_max
-    d_acc = 0.5 * a_max * t_acc * t_acc
-    if 2.0 * d_acc >= abs(dist_rad):
-        t_acc = math.sqrt(abs(dist_rad) / a_max)
-        t_cruise = 0.0
-        v_peak = a_max * t_acc
-    else:
-        t_cruise = (abs(dist_rad) - 2.0 * d_acc) / v_max
-        v_peak = v_max
-    t_move = 2.0 * t_acc + t_cruise
-    sgn = 1.0 if dist_rad >= 0.0 else -1.0
-
-    q = np.zeros_like(t)
-    qd = np.zeros_like(t)
-    for i, ti in enumerate(t):
-        if ti <= t_acc:
-            q[i] = 0.5 * a_max * ti * ti
-            qd[i] = a_max * ti
-        elif ti <= t_acc + t_cruise:
-            dt1 = ti - t_acc
-            q[i] = 0.5 * a_max * t_acc * t_acc + v_peak * dt1
-            qd[i] = v_peak
-        elif ti <= t_move:
-            dt2 = ti - (t_acc + t_cruise)
-            q[i] = 0.5 * a_max * t_acc * t_acc + v_peak * t_cruise + v_peak * dt2 - 0.5 * a_max * dt2 * dt2
-            qd[i] = max(0.0, v_peak - a_max * dt2)
-        else:
-            q[i] = abs(dist_rad)
-            qd[i] = 0.0
-    return t, sgn * q, sgn * qd
-
-
 def simulate_j1_start_stop_oscillation(params: Dict) -> Dict:
     """Mô phỏng 2-mass Spong cho Khớp 1 (GT85C 1:18) khi khởi động & dừng đột ngột."""
     j1 = params["joints"][0]
@@ -274,7 +217,7 @@ def simulate_j1_start_stop_oscillation(params: Dict) -> Dict:
     dist_rad = math.radians(25.0)
     v_max = math.radians(75.0)
     a_max = math.radians(600.0)
-    t_vec, th_cmd, thd_cmd = build_trapezoidal_profile(dist_rad, v_max, a_max, dt, t_total)
+    t_vec, th_cmd, thd_cmd = gen_trapezoidal_cmd(dist_rad, v_max, a_max, dt, t_total, return_vel=True)
 
     # Tìm thời điểm lệnh kết thúc di chuyển
     idx_move_end = int(np.argmax(np.abs(th_cmd - dist_rad) < 1e-9))
@@ -354,20 +297,34 @@ def simulate_j1_start_stop_oscillation(params: Dict) -> Dict:
 # ==============================================================================
 def simulate_j2_stick_slip_and_backlash(params: Dict) -> Dict:
     """
-    Mô phỏng J2 (SD64 1:70, backlash 7', ma sát Stribeck + gợn bước 400 PPR vs 4000 PPR)
+    Mô phỏng minh họa 2-mass collocated 1-DOF cho J2 (SD64 1:70, backlash 7', LuGre SSOT
+    sigma0=4200 / sigma1=38, 0 skyhook trên link, đầy đủ -1.0*tau_el trên rotor, độ lợi v509)
     khi chạy tốc độ thấp v2 = 2.6 deg/s (~0.506 RPS motor, ngay vùng f0_J2 = 110 Hz & Stribeck).
     """
+    ssot = load_firmware_ssot(verify_c_python_parity=True)
     j2 = params["joints"][1]
+    K_mech = float(j2["k_mech_series_nm_rad"])
+    K_em = float(j2["k_em_output_nm_rad"])
     K_eff = float(j2["k_eff_total_nm_rad"])
+    J_arm = float(j2["armature_reflected_kgm2"])
     M22 = float(j2["M_diag_writing_kgm2"])
     N2 = float(j2["gear_ratio"])
-    bl_half = 0.5 * float(j2["backlash_rad"])  # +-3.5 arcmin
-    fc = float(j2["friction_coulomb_nm"])
-    fs = float(j2["friction_static_nm"])
-    vs = float(j2["v_stribeck_rad_s"])
+    bl_half = 0.5 * float(j2["backlash_rad"])  # +-3.5 arcmin (7.0' đầy đủ)
+    # S08: Đồng bộ thống nhất ma sát Stribeck/LuGre J2 theo SSOT firmware v509+ (tau_c=1.85, tau_s=2.30 Nm)
+    fc = float(ssot.lugre_tau_c[1])
+    fs = float(ssot.lugre_tau_s[1])
+    vs = float(ssot.lugre_vs[1])
     d_visc = float(j2["damping_viscous_nms_rad"])
     zeta = float(j2["zeta_structural_nominal"])
     D_j = 2.0 * zeta * math.sqrt(K_eff * M22)
+    B_foc = 2.0 * 0.55 * math.sqrt((K_em + K_mech) * J_arm)
+
+    M_diag_wr = np.array([float(j["M_diag_writing_kgm2"]) for j in params["joints"]], dtype=np.float64)
+    M_ctrl_wr = compute_stm32_ctrl_inertia_diag(M_diag_wr, params, j6_already_includes_rotor=True)
+    Kp_v, Kd_v, _ = compute_stm32_v509_gains(M_ctrl_wr, ssot, schedule="low")
+    Kp2, Kd2 = float(Kp_v[1]), float(Kd_v[1])
+    sigma0 = float(LUGRE_SIGMA0_SSOT[1])  # 4200.0 Nm/rad (SSOT)
+    sigma1 = float(LUGRE_SIGMA1_SSOT[1])  # 38.0 Nms/rad (SSOT)
 
     dt = 0.0005  # 2 kHz
     t = np.arange(0.0, 1.2 + 0.5 * dt, dt)
@@ -375,38 +332,35 @@ def simulate_j2_stick_slip_and_backlash(params: Dict) -> Dict:
     v_ref_rad_s = math.radians(v_ref_deg_s)
     th_ideal = v_ref_rad_s * t
 
-    # Hàm ma sát LuGre bán giải tích + vùng chết backlash SD64
     def run_case(ppr: int, enable_lugre_comp: bool) -> Dict:
         step_rad_joint = (2.0 * math.pi) / (N2 * ppr)
-        # Lệnh bước lượng tử hóa thực tế (tạo xung bậc thang trên trục động cơ)
         th_cmd = np.round(th_ideal / step_rad_joint) * step_rad_joint
-        thd_cmd = np.gradient(th_cmd, dt)
+        k_em_e = K_em if enable_lugre_comp else 0.70 * K_em
+        b_rot_e = B_foc if enable_lugre_comp else 0.50 * B_foc
+        rot_den = 1.0 + dt * (b_rot_e / J_arm) + (dt * dt) * (k_em_e / J_arm)
 
-        q = 0.0
-        qd = 0.0
-        z_bristle = 0.0
-        sigma0 = 60000.0
-        sigma1 = 220.0
+        gv_ref = fc + (fs - fc) * math.exp(-((v_ref_rad_s / vs) ** 2))
+        u_off_ss = bl_half + (0.95 * gv_ref + 0.35 * d_visc * v_ref_rad_s) / K_eff
+        q, qd, th, thd, z_bristle = 0.0, (v_ref_rad_s if enable_lugre_comp else 0.0), (u_off_ss if enable_lugre_comp else 0.0), (v_ref_rad_s if enable_lugre_comp else 0.0), ((gv_ref / sigma0) if enable_lugre_comp else 0.0)
         tau_hist = np.zeros_like(t)
         qd_hist = np.zeros_like(t)
         err_mrad = np.zeros_like(t)
 
-        # Thêm mô-men răng động cơ bước 200 bước/vòng (mạnh ở 400 PPR, rất nhỏ ở 4000 PPR)
-        rip_amp = 2.8 * (400.0 / ppr)  # Nm quy đổi trục ra (chứa sóng hài bước + sai số pha)
-        f_step = (v_ref_rad_s * N2 / (2.0 * math.pi)) * 200.0  # ~101 Hz (sát f0_J2!)
+        rip_amp = 2.8 * (400.0 / ppr)
+        f_step = (v_ref_rad_s * N2 / (2.0 * math.pi)) * 200.0
 
         for i in range(len(t)):
-            # Độ lệch qua khe hở backlash SD64
-            delta = th_cmd[i] - q
+            delta = th - q
             if abs(delta) <= bl_half:
                 delta_eff = 0.0
+                c_act = 0.08 * D_j
             else:
                 delta_eff = delta - math.copysign(bl_half, delta)
-
-            tau_spring = K_eff * delta_eff + D_j * (thd_cmd[i] - qd)
+                c_act = D_j
+            tau_el = K_mech * delta_eff + c_act * (thd - qd)
             tau_ripple = rip_amp * math.sin(2.0 * math.pi * f_step * t[i]) + 0.45 * rip_amp * math.sin(math.pi * f_step * t[i])
 
-            # LuGre Stribeck
+            # LuGre giải tích mũ SSOT (sigma0=4200, sigma1=38) trên khâu tải
             gv = fc + (fs - fc) * math.exp(-((qd / vs) ** 2))
             denom = 1.0 + dt * (sigma0 * abs(qd) / max(gv, 1e-9))
             z_next = (z_bristle + dt * qd) / denom
@@ -414,21 +368,27 @@ def simulate_j2_stick_slip_and_backlash(params: Dict) -> Dict:
             z_bristle = z_next
             tau_fric = sigma0 * z_bristle + sigma1 * dz + 0.35 * d_visc * qd
 
-            # Bù feedforward LuGre + giảm chấn LQR khi bật
-            tau_comp = 0.0
-            if enable_lugre_comp:
-                tau_comp = 0.90 * gv * math.tanh(v_ref_rad_s / 0.005) + 28.0 * (v_ref_rad_s - qd) + 320.0 * (th_ideal[i] - q)
-
-            tau_net = tau_spring + tau_ripple + tau_comp - tau_fric
-            qdd = tau_net / M22
+            # 0 skyhook trên khâu tải! Chỉ nhận +tau_el - tau_fric
+            qdd = (tau_el - tau_fric) / M22
             qd += qdd * dt
             q += qd * dt
 
-            tau_hist[i] = tau_spring + tau_ripple
+            # Phía rotor: LQR v509 + LuGre FF đồng vị trí + ĐẦY ĐỦ -1.0 * tau_el ĐL III Newton!
+            tau_ctrl = 0.0
+            th_ref_eff = th_cmd[i]
+            if enable_lugre_comp:
+                u_ff = th_ideal[i] + u_off_ss
+                th_ref_eff = round(u_ff / step_rad_joint) * step_rad_joint
+                tau_ctrl = Kp2 * (u_ff - th) + Kd2 * (v_ref_rad_s - thd) + 0.90 * gv_ref
+            tau_m = k_em_e * (th_ref_eff - th) + b_rot_e * v_ref_rad_s + tau_ctrl + tau_ripple - tau_el
+            thd = (thd + dt * (tau_m / J_arm)) / rot_den
+            th += thd * dt
+
+            tau_hist[i] = tau_el + tau_ripple
             qd_hist[i] = qd
             err_mrad[i] = (q - th_ideal[i]) * 1000.0
 
-        sl = slice(int(0.25 / dt), None)  # Bỏ đoạn quá độ đầu 0.25 s
+        sl = slice(int(0.25 / dt), None)
         vel_ripple_pct = float(np.std(qd_hist[sl]) / max(v_ref_rad_s, 1e-9) * 100.0)
         torque_chatter_nm = float(np.max(tau_hist[sl]) - np.min(tau_hist[sl]))
         return {
@@ -447,6 +407,8 @@ def simulate_j2_stick_slip_and_backlash(params: Dict) -> Dict:
         "stribeck_curve": {
             "v_deg_s": np.linspace(0.0, 5.0, 120),
             "tau_nm": fc + (fs - fc) * np.exp(-((np.radians(np.linspace(0.0, 5.0, 120)) / vs) ** 2)) + 0.35 * d_visc * np.radians(np.linspace(0.0, 5.0, 120)),
+            "fc_nm": round(fc, 4),
+            "fs_nm": round(fs, 4),
         },
         "case_400ppr_open": c_400,
         "case_4000ppr_lqr": c_4000_comp,
@@ -458,8 +420,10 @@ def simulate_j3_speed_sweep_kte(params: Dict, modal: Dict) -> Dict:
     Quét vận tốc khớp J3 (CSF-17-100 1:100) từ 0.8 đến 38 deg/s để tính đáp ứng biên độ
     cộng hưởng do đồng thời: KTE 2x/4x Harmonic Drive + gợn bước 200x (400 PPR vs 4000 PPR).
     """
+    ssot = load_firmware_ssot(verify_c_python_parity=True)
     j3 = params["joints"][2]
     N3 = float(j3["gear_ratio"])
+    f1 = float(modal["reference_poses_modal"]["writing_center"]["freqs_6dof_hz"][0])
     f2 = float(modal["reference_poses_modal"]["writing_center"]["freqs_6dof_hz"][1])  # 14.54 Hz (J3 đóng góp 32.7% động năng)
     f3 = float(modal["reference_poses_modal"]["writing_center"]["freqs_6dof_hz"][2])  # 25.79 Hz (J3 đóng góp 65.4% động năng)
     zeta2 = 0.040
@@ -506,10 +470,25 @@ def simulate_j3_speed_sweep_kte(params: Dict, modal: Dict) -> Dict:
 
     tot_400 = amp_kte_mm + amp_step_400_mm
     tot_4000 = amp_kte_mm + amp_step_4000_mm
-    # Với Biquad Notch tại Mode 2 & Mode 3 + 4000 PPR + giảm chấn LQR (tăng zeta hiệu dụng -> 0.35)
+    # S06: Thay hệ số phẳng *0.25 phi vật lý tại DC bằng đáp ứng thực |H_notch(j2πf)| của 3 tầng Biquad Notch K3!
+    nbk_k3 = build_k123_notch_bank(
+        f1, f2, f3, ssot.j3_local_hz, fs_hz=1000.0,
+        q_default=ssot.notch_q_default, q_m3=ssot.notch_q_m3,
+    )
+
+    def _k3_notch_mag(f_exc: np.ndarray) -> np.ndarray:
+        h_tot = (
+            biquad_freqz(nbk_k3["K3_notch_j3_local_16p60hz"], f_exc)
+            * biquad_freqz(nbk_k3["K3_notch_mode2"], f_exc)
+            * biquad_freqz(nbk_k3["K3_notch_mode3"], f_exc)
+        )
+        return np.abs(h_tot)
+
+    h_n_2x = _k3_notch_mag(f_2x)
+    h_n_4x = _k3_notch_mag(f_4x)
     amp_kte_damped = R_forearm_mm * (
-        kte2_rad * (0.65 * frf_mag(f_2x, f2, 0.38) + 1.0 * frf_mag(f_2x, f3, 0.38)) * 0.25
-        + kte4_rad * (0.65 * frf_mag(f_4x, f2, 0.38) + 1.0 * frf_mag(f_4x, f3, 0.38)) * 0.25
+        kte2_rad * (0.65 * frf_mag(f_2x, f2, 0.38) + 1.0 * frf_mag(f_2x, f3, 0.38)) * h_n_2x
+        + kte4_rad * (0.65 * frf_mag(f_4x, f2, 0.38) + 1.0 * frf_mag(f_4x, f3, 0.38)) * h_n_4x
     )
     tot_4000_opt = amp_kte_damped + 0.35 * amp_step_4000_mm
 
@@ -525,6 +504,8 @@ def simulate_j3_speed_sweep_kte(params: Dict, modal: Dict) -> Dict:
             "peak_4000ppr_open_mm": round(float(np.max(tot_4000)), 3),
             "peak_4000ppr_open_at_deg_s": round(float(v_deg_s[int(np.argmax(tot_4000))]), 2),
             "peak_4000ppr_opt_mm": round(float(np.max(tot_4000_opt)), 3),
+            "notch_dc_gain_at_v0p8_2x": round(float(h_n_2x[0]), 5),
+            "notch_dc_gain_at_v0p8_4x": round(float(h_n_4x[0]), 5),
             "reduction_opt_vs_400_pct": round((1.0 - float(np.max(tot_4000_opt)) / float(np.max(tot_400))) * 100.0, 2),
         },
     }
@@ -590,7 +571,7 @@ def plot_fig04(campbell: Dict, micro_rows: List[Dict], save_path: Path) -> None:
         ax.set_xlabel(f"Tốc độ khớp {jkey} (độ/s)  [1 RPS = {360.0/N:.1f}°/s]")
         ax.set_ylabel("Tần số kích thích / tần số riêng (Hz)")
         ax.set_title(title, loc="left", color=PALETTE["navy"])
-        ax.legend(loc="upper right", fontsize=7.0, frameon=True, framealpha=0.92)
+        ax.legend(loc="upper right", fontsize=7.2, frameon=True, framealpha=0.92)
 
     # Panel (d): So sánh 5 mức vi bước (400 / 800 / 1600 / 4000 / 6400 PPR)
     ax_d = axes[1, 1]
@@ -608,8 +589,10 @@ def plot_fig04(campbell: Dict, micro_rows: List[Dict], save_path: Path) -> None:
     ax_d.set_xticks(x)
     ax_d.set_xticklabels([f"{p}\nPPR" for p in pprs], fontweight="bold")
     ax_d.set_ylabel("Gợn mô-men bước góc (% T_h)", color=PALETTE["navy"])
-    ax_d.set_ylim(0, 54)
-    ax_d.set_title("(d) So sánh 5 mức vi bước: Chọn 4000 PPR (-20.1 dB, 1:1 Encoder)", loc="left", color=PALETTE["navy"])
+    ax_d.set_ylim(0, 56)
+    r4000 = next(r for r in micro_rows if int(r["ppr"]) == 4000)
+    db4000 = float(r4000["ripple_vs_400ppr_db"])
+    ax_d.set_title(f"(d) So sánh 5 mức vi bước: Chọn 4000 PPR ({db4000:.2f} dB, 1:1 Encoder)", loc="left", color=PALETTE["navy"])
 
     ax_d2 = ax_d.twinx()
     ax_d2.spines["top"].set_visible(False)
@@ -624,7 +607,7 @@ def plot_fig04(campbell: Dict, micro_rows: List[Dict], save_path: Path) -> None:
     ax_d2.set_ylim(0, 52)
 
     # Nhãn nổi bật cho cột 4000 PPR (đặt vùng trống góc phải trên)
-    ax_d.annotate("CHỌN 4000 PPR\n• -20.1 dB gợn bước\n• Khớp 1:1 Encoder\n• Đủ tốc độ 12.5 RPS",
+    ax_d.annotate(f"CHỌN 4000 PPR\n• {db4000:.2f} dB gợn bước\n• Khớp 1:1 Encoder\n• Đủ tốc độ {r4000['max_motor_rps_at_50khz_dda']:.1f} RPS",
                   xy=(3 - 0.18, ripples[3] + 1.2), xytext=(3.15, 29.0),
                   arrowprops=dict(arrowstyle="->", color=PALETTE["emerald"], lw=1.5),
                   fontsize=7.6, fontweight="bold", color="#065F46", ha="center",
@@ -632,13 +615,14 @@ def plot_fig04(campbell: Dict, micro_rows: List[Dict], save_path: Path) -> None:
 
     h1, l1 = ax_d.get_legend_handles_labels()
     h2, l2 = ax_d2.get_legend_handles_labels()
-    ax_d.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=7.0, frameon=True, framealpha=0.92)
+    ax_d.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=7.2, frameon=True, framealpha=0.92)
 
     fig.suptitle(
         "MỤC 03: BIỂU ĐỒ CAMPBELL CỘNG HƯỞNG K1–K2–K3 & TỐI ƯU VI BƯỚC DRIVER HBS57",
         fontsize=12.2, fontweight="bold", color=PALETTE["navy"], y=0.995
     )
     fig.tight_layout()
+    localize_figure_vn(fig)
     fig.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
@@ -670,14 +654,16 @@ def plot_fig05(j1_sim: Dict, j2_sim: Dict, j3_sim: Dict, save_path: Path) -> Non
     sc = j2_sim["stribeck_curve"]
     ax.plot(sc["v_deg_s"], sc["tau_nm"], color=PALETTE["crimson"], lw=2.2, label="Đường cong ma sát thực Stribeck (SD64)")
     ax.axvspan(0.0, 1.4, color="#FEE2E2", alpha=0.45, label=r"Vùng dốc âm $d\tau_f/dv < 0$ (tự kích Stick-Slip)")
-    ax.axhline(1.85, color=PALETTE["slate"], linestyle="--", lw=1.2, label="Ma sát Coulomb F_c = 1.85 Nm")
+    fc_j2 = float(sc.get("fc_nm", 1.85))
+    fs_j2 = float(sc.get("fs_nm", float(sc["tau_nm"][0])))
+    ax.axhline(fc_j2, color=PALETTE["slate"], linestyle="--", lw=1.2, label=f"Ma sát Coulomb F_c = {fc_j2:.2f} N·m")
     ax.scatter([0.0], [sc["tau_nm"][0]], color=PALETTE["crimson"], s=45, zorder=5)
-    ax.annotate("Ma sát nghỉ F_s = 2.96 Nm\n(nhảy đột ngột khi bắt đầu trượt)", xy=(0.05, sc["tau_nm"][0]),
-                xytext=(1.55, 2.75), arrowprops=dict(arrowstyle="->", color=PALETTE["crimson"], lw=1.3),
+    ax.annotate(f"Ma sát nghỉ F_s = {fs_j2:.2f} N·m (SSOT)\n(nhảy đột ngột khi bắt đầu trượt)", xy=(0.05, sc["tau_nm"][0]),
+                xytext=(1.55, fs_j2 - 0.12), arrowprops=dict(arrowstyle="->", color=PALETTE["crimson"], lw=1.3),
                 fontsize=7.8, fontweight="bold", color=PALETTE["crimson"],
                 bbox=dict(boxstyle="round,pad=0.25", fc="#FEF2F2", ec=PALETTE["crimson"], lw=0.8))
     ax.set_xlabel("Vận tốc khớp J2 (độ/s)")
-    ax.set_ylabel("Mô-men ma sát khớp J2 (Nm)")
+    ax.set_ylabel("Mô-men ma sát khớp J2 (N·m)")
     ax.set_title("(b) Cơ chế điện trở cản âm Stribeck & khe hở Backlash 7' ở SD64", loc="left", color=PALETTE["navy"])
     ax.legend(loc="lower right", fontsize=7.6, frameon=True, framealpha=0.92)
 
@@ -688,9 +674,9 @@ def plot_fig05(j1_sim: Dict, j2_sim: Dict, j3_sim: Dict, save_path: Path) -> Non
     c4k = j2_sim["case_4000ppr_lqr"]
     sl = (c400["t"] >= 0.30) & (c400["t"] <= 0.90)
     ax.plot(c400["t"][sl], c400["qd_deg_s"][sl], color=PALETTE["crimson"], lw=1.3,
-            label=f"400 PPR vòng hở: dao động tốc độ σ={c400['vel_ripple_std_pct']:.1f}%, va đập Δτ={c400['torque_chatter_p2p_nm']:.1f} Nm")
+            label=f"400 PPR vòng hở: dao động tốc độ σ={c400['vel_ripple_std_pct']:.1f}%, va đập Δτ={c400['torque_chatter_p2p_nm']:.1f} N·m")
     ax.plot(c4k["t"][sl], c4k["qd_deg_s"][sl], color=PALETTE["emerald"], lw=1.6,
-            label=f"4000 PPR + Bù LuGre/LQR: σ={c4k['vel_ripple_std_pct']:.1f}%, Δτ={c4k['torque_chatter_p2p_nm']:.1f} Nm")
+            label=f"4000 PPR + Bù LuGre/LQR: σ={c4k['vel_ripple_std_pct']:.1f}%, Δτ={c4k['torque_chatter_p2p_nm']:.1f} N·m")
     ax.axhline(j2_sim["v_ref_deg_s"], color="#111827", linestyle="--", lw=1.1, label=f"Tốc độ đặt v_ref = {j2_sim['v_ref_deg_s']:.1f}°/s")
     ax.set_xlabel("Thời gian (s)")
     ax.set_ylabel("Vận tốc thực tế khớp J2 (độ/s)")
@@ -732,14 +718,17 @@ def plot_fig05(j1_sim: Dict, j2_sim: Dict, j3_sim: Dict, save_path: Path) -> Non
         fontsize=12.0, fontweight="bold", color=PALETTE["navy"], y=0.995
     )
     fig.tight_layout()
+    localize_figure_vn(fig)
     fig.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
-def main() -> Dict:
-    params = load_robot_physical_params()
-    with open(MOD02_DIR / "ket_qua_modal_6dof.json", "r", encoding="utf-8") as f:
-        modal = json.load(f)
+def main(params: Dict | None = None, modal: Dict | None = None, do_plot: bool = True) -> Dict:
+    if params is None:
+        params = load_robot_physical_params()
+    if modal is None:
+        with open(MOD02_DIR / "ket_qua_modal_6dof.json", "r", encoding="utf-8") as f:
+            modal = json.load(f)
 
     campbell = compute_stepper_resonance_k123(params, modal)
     micro_rows = analyze_microstepping_levels(params)
@@ -753,6 +742,7 @@ def main() -> Dict:
         "recommended_microstep_ppr": 4000,
         "j1_start_stop_oscillation": j1_sim["summary"],
         "j2_stick_slip_backlash_chatter": {
+            "model_note": "Mô hình minh họa 2-mass collocated 1-DOF J2 đồng bộ SSOT sigma0=4200/sigma1=38 & v509 (0 skyhook, đủ -tau_el)",
             "v_ref_deg_s": j2_sim["v_ref_deg_s"],
             "case_400ppr_open": {k: v for k, v in j2_sim["case_400ppr_open"].items() if k not in ("t", "qd_deg_s", "tau_nm")},
             "case_4000ppr_lqr": {k: v for k, v in j2_sim["case_4000ppr_lqr"].items() if k not in ("t", "qd_deg_s", "tau_nm")},
@@ -761,11 +751,13 @@ def main() -> Dict:
     }
 
     json_out = THIS_DIR / "ket_qua_cong_huong_k1_k2_k3.json"
-    with open(json_out, "w", encoding="utf-8") as f:
-        json.dump(out_data, f, ensure_ascii=False, indent=2)
+    write_json_atomic(json_out, out_data)
 
-    plot_fig04(campbell, micro_rows, THIS_DIR / "fig04_bieu_do_campbell_cong_huong_buoc_va_vi_buoc.png")
-    plot_fig05(j1_sim, j2_sim, j3_sim, THIS_DIR / "fig05_giai_thich_lac_k1_va_ac_ac_k2_k3.png")
+    if do_plot:
+        plot_fig04(campbell, micro_rows, THIS_DIR / "fig04_bieu_do_campbell_cong_huong_buoc_va_vi_buoc.png")
+        plot_fig05(j1_sim, j2_sim, j3_sim, THIS_DIR / "fig05_giai_thich_lac_k1_va_ac_ac_k2_k3.png")
+    else:
+        out_data["_plot_args"] = (campbell, micro_rows, j1_sim, j2_sim, j3_sim)
 
     print("[MỤC 03 OK] Đã xuất:")
     print(f"  - {json_out}")

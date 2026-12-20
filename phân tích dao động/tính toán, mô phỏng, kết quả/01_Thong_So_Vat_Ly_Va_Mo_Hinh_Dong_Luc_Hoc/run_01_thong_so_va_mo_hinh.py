@@ -6,15 +6,12 @@ Dự án: Robot 6-DOF STM32H723ZGT6 (E:\DATN)
 Chức năng:
 1. Nạp thông số CAD SolidWorks 2024 thực tế (29 chi tiết, 17.9933 kg, Al 6061-T6)
    từ `E:\DATN\LQR\mujoco\v2\thong_so_robot_ctay_rb_new5.json` và hình học DH hiện hành
-   từ `E:\DATN\code\STM32\ko_encoder\python\modules\thong_so_robot.py`.
+   từ `E:\DATN\code\STM32\lqr_enocder\python\modules\thong_so_robot.py` (SSOT qua `_vib_core.py`).
 2. Ánh xạ chính xác tọa độ trọng tâm và tensor quán tính 3x3 của 6 khâu động từ hệ
    tọa độ CAD về hệ khung địa phương DH {1..6} (bảo toàn 100% tính dương xác định).
 3. Xây dựng thông số đàn hồi - cản nhớt - ma sát Stribeck - backlash - KTE dựa trên
-   datasheet thực tế của 6 cụm động cơ bước vòng kín & hộp số (GT85C, SD64, CSF-17-100,
-   HPG-14A-11, HPG-14A-21, Direct-Drive 1:1).
-4. Cung cấp hàm tính chính xác FK, Jacobian 6x6, M(q), C(q, qd)*qd, g(q), hệ 6-DOF
-   và hệ 12-DOF Spong đầy đủ (6 khâu + 6 rotor + lò xo điện từ) dùng chung cho Mục 02..06.
-5. Xuất:
+   datasheet thực tế & đồng bộ sống SSOT firmware v509/v510/v511 (`J2 T_R = 128.0 N·m`).
+4. Xuất:
    - `thong_so_vat_ly_dao_dong_6dof.json`
    - `bang_thong_so_6khop.csv`
    - `fig01_mo_hinh_2_khoi_spong_va_thong_so.png` (300 DPI)
@@ -29,7 +26,7 @@ import csv
 import json
 import math
 from pathlib import Path
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict
 
 import numpy as np
 from scipy.linalg import eigh
@@ -39,19 +36,29 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch
 
-# ==============================================================================
-# ĐƯỜNG DẪN NGUỒN CHUẨN (SSOT)
-# ==============================================================================
 THIS_DIR = Path(__file__).resolve().parent
-CAD_JSON_PATH = Path(r"E:\DATN\LQR\mujoco\v2\thong_so_robot_ctay_rb_new5.json")
-PY_MODULES_DIR = Path(r"E:\DATN\code\STM32\ko_encoder\python")
+ROOT_SIM_DIR = THIS_DIR.parent
+if str(ROOT_SIM_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_SIM_DIR))
 
-if str(PY_MODULES_DIR) not in sys.path:
-    sys.path.insert(0, str(PY_MODULES_DIR))
-
-from modules import thong_so_robot as tsr  # noqa: E402
-
-GRAVITY_M_S2 = 9.80665
+from _vib_core import (  # noqa: E402
+    CAD_JSON_PATH,
+    GRAVITY_M_S2,
+    PALETTE,
+    PY_MODULES_DIR,
+    build_spong_12dof_matrices,
+    compute_coriolis_6dof,
+    compute_dynamics_6dof,
+    configure_matplotlib_style,
+    fk_chain_dh,
+    load_firmware_ssot,
+    load_robot_physical_params,
+    localize_figure_vn,
+    save_fig_rgb_png,
+    style_axis,
+    tsr,
+    write_json_atomic,
+)
 
 # Ma trận quay trực giao det=+1 chuyển hệ trục SolidWorks CAD (X: trước, Y: lên, Z: phải)
 # sang hệ trục World DH chuẩn (X: trước, Y: trái, Z: lên): X_w=X_c, Y_w=-Z_c, Z_w=Y_c
@@ -61,215 +68,12 @@ R_CAD_TO_WORLD = np.array([
     [0.0, 1.0,  0.0],
 ], dtype=np.float64)
 
-# Bảng màu khoa học đồng bộ cho toàn bộ 9 hình vẽ
-PALETTE = {
-    "navy": "#1E3A5F",
-    "blue": "#2563EB",
-    "teal": "#0F766E",
-    "emerald": "#059669",
-    "amber": "#D97706",
-    "crimson": "#B91C1C",
-    "purple": "#6D28D9",
-    "slate": "#475569",
-    "light_bg": "#F8FAFC",
-}
-
-
-def configure_matplotlib_style() -> None:
-    plt.rcParams.update({
-        "font.family": "sans-serif",
-        "font.sans-serif": ["DejaVu Sans", "Segoe UI", "Arial"],
-        "axes.unicode_minus": False,
-        "font.size": 9.5,
-        "axes.titlesize": 10.8,
-        "axes.titleweight": "bold",
-        "axes.labelsize": 9.5,
-        "xtick.labelsize": 8.8,
-        "ytick.labelsize": 8.8,
-        "legend.fontsize": 8.4,
-        "figure.facecolor": "white",
-        "axes.facecolor": "white",
-        "savefig.facecolor": "white",
-    })
-
-
-def style_axis(ax: plt.Axes) -> None:
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.spines["left"].set_color("#334155")
-    ax.spines["bottom"].set_color("#334155")
-    ax.grid(True, linestyle="--", linewidth=0.55, alpha=0.45, color="#94A3B8")
-
 
 # ==============================================================================
-# CÁC HÀM ĐỘNG HỌC & ĐỘNG LỰC HỌC DÙNG CHUNG CHO TOÀN BỘ PIPELINE (01 -> 06)
-# ==============================================================================
-def fk_chain_dh(
-    q_rad: np.ndarray,
-    a_m: Sequence[float] | np.ndarray,
-    d_m: Sequence[float] | np.ndarray,
-    alpha_rad: Sequence[float] | np.ndarray,
-) -> List[np.ndarray]:
-    """Tính chuỗi 7 ma trận biến đổi đồng nhất T_0^0 .. T_0^6 theo chuẩn DH tiêu chuẩn."""
-    T = np.eye(4, dtype=np.float64)
-    transforms = [T.copy()]
-    for i in range(6):
-        ct = math.cos(float(q_rad[i]))
-        st = math.sin(float(q_rad[i]))
-        ca = math.cos(float(alpha_rad[i]))
-        sa = math.sin(float(alpha_rad[i]))
-        ai = float(a_m[i])
-        di = float(d_m[i])
-        A_i = np.array([
-            [ct, -st * ca,  st * sa, ai * ct],
-            [st,  ct * ca, -ct * sa, ai * st],
-            [0.0, sa,       ca,      di],
-            [0.0, 0.0,      0.0,     1.0],
-        ], dtype=np.float64)
-        T = T @ A_i
-        transforms.append(T.copy())
-    return transforms
-
-
-def load_robot_physical_params(json_path: Path | None = None) -> Dict:
-    """Nạp file JSON thông số vật lý chuẩn đã xuất từ Mục 01."""
-    path = (THIS_DIR / "thong_so_vat_ly_dao_dong_6dof.json") if json_path is None else Path(json_path)
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def compute_dynamics_6dof(
-    q_rad: np.ndarray,
-    params: Dict,
-    payload_kg: float = 0.0,
-    include_direct_drive_j6_rotor: bool = True,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Tính chính xác:
-      - M_link(q): Ma trận quán tính không gian 3D (6x6, đối xứng dương xác định) của 6 khâu động
-        (nếu include_direct_drive_j6_rotor=True, cộng quán tính rotor J6 truyền trực tiếp 1:1
-         vào M[5,5] để mô hình 6-DOF rút gọn khớp tuyệt đối 6 mode thấp của hệ 12-DOF).
-      - g(q): Vector mô-men trọng trường (6,) [Nm].
-      - J_tcp(q): Ma trận Jacobian hình học (6x6) tại đầu bút TCP [m/rad; rad/rad].
-      - p_tcp(q): Tọa độ đầu bút TCP (3,) [m].
-    """
-    dh = params["dh_active"]
-    a_m = dh["a_m"]
-    d_m = dh["d_m"]
-    alpha_rad = dh["alpha_rad"]
-
-    Ts = fk_chain_dh(q_rad, a_m, d_m, alpha_rad)
-
-    M = np.zeros((6, 6), dtype=np.float64)
-    g_vec = np.zeros(6, dtype=np.float64)
-    g_world = np.array([0.0, 0.0, -GRAVITY_M_S2], dtype=np.float64)
-
-    for k, lk in enumerate(params["moving_links_1_to_6"], start=1):
-        mk = float(lk["mass_kg"])
-        c_loc = np.asarray(lk["com_local_dh_m"], dtype=np.float64)
-        I_loc = np.asarray(lk["inertia_local_dh_3x3_kgm2"], dtype=np.float64)
-
-        Tk = Ts[k]
-        Rk = Tk[:3, :3]
-        p_com = Tk[:3, 3] + Rk @ c_loc
-
-        Jv = np.zeros((3, 6), dtype=np.float64)
-        Jw = np.zeros((3, 6), dtype=np.float64)
-        for j in range(k):
-            zj = Ts[j][:3, 2]
-            pj = Ts[j][:3, 3]
-            Jv[:, j] = np.cross(zj, p_com - pj)
-            Jw[:, j] = zj
-
-        Iw = Rk @ I_loc @ Rk.T
-        M += mk * (Jv.T @ Jv) + (Jw.T @ Iw @ Jw)
-        g_vec -= Jv.T @ (mk * g_world)
-
-    p_tcp = Ts[6][:3, 3].copy()
-    J_tcp = np.zeros((6, 6), dtype=np.float64)
-    for j in range(6):
-        zj = Ts[j][:3, 2]
-        pj = Ts[j][:3, 3]
-        J_tcp[:3, j] = np.cross(zj, p_tcp - pj)
-        J_tcp[3:, j] = zj
-
-    if payload_kg > 0.0:
-        I_load = payload_kg * (0.035 ** 2) * np.eye(3, dtype=np.float64)
-        M += payload_kg * (J_tcp[:3, :].T @ J_tcp[:3, :]) + (J_tcp[3:, :].T @ I_load @ J_tcp[3:, :])
-        g_vec -= J_tcp[:3, :].T @ (payload_kg * g_world)
-
-    if include_direct_drive_j6_rotor:
-        # Khớp 6 truyền trực tiếp 1:1 (không hộp số): rotor và gá bút nối cứng cùng trục
-        M[5, 5] += float(params["joints"][5]["armature_reflected_kgm2"])
-
-    M = 0.5 * (M + M.T)
-    return M, g_vec, J_tcp, p_tcp
-
-
-def compute_coriolis_6dof(
-    q_rad: np.ndarray,
-    qd_rad: np.ndarray,
-    params: Dict,
-    payload_kg: float = 0.0,
-) -> np.ndarray:
-    """
-    Tính vector Coriolis & ly tâm C(q, qd)*qd từ hằng đẳng thức Euler-Lagrange:
-      C(q, qd)*qd = M_dot(q, qd)*qd - 0.5 * grad_q(qd^T M(q) qd)
-    bảo toàn chính xác tính phản đối xứng năng lượng qd^T (M_dot - 2C) qd = 0.
-    """
-    spd = float(np.linalg.norm(qd_rad))
-    if spd < 1e-9:
-        return np.zeros(6, dtype=np.float64)
-
-    eps = 1e-5
-    dt_dir = eps / max(spd, 1.0)
-    Mp, _, _, _ = compute_dynamics_6dof(q_rad + dt_dir * qd_rad, params, payload_kg=payload_kg)
-    Mm, _, _, _ = compute_dynamics_6dof(q_rad - dt_dir * qd_rad, params, payload_kg=payload_kg)
-    M_dot_qd = ((Mp - Mm) / (2.0 * dt_dir)) @ qd_rad
-
-    grad_ke = np.zeros(6, dtype=np.float64)
-    # q1 quay quanh trục thẳng đứng Z nên dM/dq1 = 0
-    for k in range(1, 6):
-        dq = np.zeros(6, dtype=np.float64)
-        dq[k] = eps
-        Mkp, _, _, _ = compute_dynamics_6dof(q_rad + dq, params, payload_kg=payload_kg)
-        Mkm, _, _, _ = compute_dynamics_6dof(q_rad - dq, params, payload_kg=payload_kg)
-        grad_ke[k] = float(qd_rad @ ((Mkp - Mkm) @ qd_rad)) / (2.0 * eps)
-
-    return M_dot_qd - 0.5 * grad_ke
-
-
-def build_spong_12dof_matrices(
-    q_rad: np.ndarray,
-    params: Dict,
-    payload_kg: float = 0.0,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Xây dựng cặp ma trận (M_12, K_12) của mô hình khớp đàn hồi 2-khối Spong mở rộng (12 bậc tự do):
-      Tọa độ tổng quát x = [q_1..q_6 (khâu), theta_1..theta_6 (rotor quy đổi)]^T
-      M_12 = blkdiag(M_link(q), diag(J_arm))
-      K_12 = [[ K_mech,          -K_mech       ],
-              [-K_mech,   K_mech + K_em_out    ]]
-    """
-    M_link, _, _, _ = compute_dynamics_6dof(
-        q_rad, params, payload_kg=payload_kg, include_direct_drive_j6_rotor=False
-    )
-    J_arm = np.array([j["armature_reflected_kgm2"] for j in params["joints"]], dtype=np.float64)
-    K_mech = np.array([j["k_mech_series_nm_rad"] for j in params["joints"]], dtype=np.float64)
-    K_em = np.array([j["k_em_output_nm_rad"] for j in params["joints"]], dtype=np.float64)
-
-    Z6 = np.zeros((6, 6), dtype=np.float64)
-    M12 = np.block([[M_link, Z6], [Z6, np.diag(J_arm)]])
-    Km = np.diag(K_mech)
-    Ke = np.diag(K_em)
-    K12 = np.block([[Km, -Km], [-Km, Km + Ke]])
-    return 0.5 * (M12 + M12.T), 0.5 * (K12 + K12.T)
-
-
-# ==============================================================================
-# XÂY DỰNG BỘ THÔNG SỐ VẬT LÝ CHUẨN TỪ CAD + DATASHEET
+# XÂY DỰNG BỘ THÔNG SỐ VẬT LÝ CHUẨN TỪ CAD + DATASHEET + FIRMWARE SSOT
 # ==============================================================================
 def build_physical_model_data() -> Dict:
+    ssot = load_firmware_ssot(verify_c_python_parity=True)
     with open(CAD_JSON_PATH, "r", encoding="utf-8") as f:
         cad = json.load(f)
 
@@ -336,268 +140,119 @@ def build_physical_model_data() -> Dict:
     nr_rotor_teeth = 50  # 1.8 deg / full-step -> 200 full-steps/rev -> 50 pole pairs
     zeta_nominal = float(tsr.HARMONIC_ZETA)  # 0.035
 
-    specs_raw = [
-        {
-            "joint": "J1", "role": "Đế quay (Base Yaw)",
-            "motor_model": "Yako YK257EC80E1 (NEMA 23)",
-            "motor_holding_torque_nm": 2.2,
-            "motor_rotor_inertia_gcm2": 520.0,
-            "motor_rated_current_a": 5.0,
-            "motor_phase_resistance_ohm": 0.40,
-            "motor_phase_inductance_mh": 2.0,
-            "gearbox_model": "Li-Ming GT85C (Bàn xoay rỗng 1:18)",
-            "gear_ratio": 18.0,
-            "gearbox_efficiency_pct": 98.0,
-            "k_gearbox_datasheet_nm_rad": 12000.0,
-            "k_flange_mount_nm_rad": 26000.0,
-            "backlash_arcmin": 1.0,
-            "lost_motion_arcmin": 2.0,
-            "gearbox_tn_rated_nm": 22.5,
-            "gearbox_tr_peak_nm": 45.0,
-            "gearbox_tm_estop_nm": 65.0,
-            "kte_2x_arcsec": 18.0,
-            "kte_4x_arcsec": 7.5,
-            "stribeck_ratio_fs_fc": 1.55,
-            "v_stribeck_rad_s": 0.015,
-            "datasheet_source": "Yako YK257EC80E1 (2.2 Nm, 520 g.cm^2) + Li-Ming GT85C (<=1', eta>98%)",
-        },
-        {
-            "joint": "J2", "role": "Vai nâng hạ (Shoulder Pitch)",
-            "motor_model": "Rtelligent 60AM30ED (NEMA 24)",
-            "motor_holding_torque_nm": 3.0,
-            "motor_rotor_inertia_gcm2": 690.0,
-            "motor_rated_current_a": 5.0,
-            "motor_phase_resistance_ohm": 0.50,
-            "motor_phase_inductance_mh": 2.2,
-            "gearbox_model": "ServoBox SD64 (Hành tinh 2 cấp 1:70)",
-            "gear_ratio": 70.0,
-            "gearbox_efficiency_pct": 94.0,
-            "k_gearbox_datasheet_nm_rad": 48128.5,  # 14 Nm/arcmin trong dải 11..15 Nm/arcmin (3.78e4..5.16e4 Nm/rad)
-            "k_flange_mount_nm_rad": 18000.0,       # Mặt bích vai nhôm + gối đỡ + vùng đàn hồi tiếp xúc tải nhỏ
-            "backlash_arcmin": 7.0,                 # Cấp P1 <= 7..9 arcmin (P0 <= 5 arcmin)
-            "lost_motion_arcmin": 7.0,
-            "gearbox_tn_rated_nm": 46.0,
-            "gearbox_tr_peak_nm": 82.8,
-            "gearbox_tm_estop_nm": 138.0,
-            "kte_2x_arcsec": 26.0,
-            "kte_4x_arcsec": 12.0,
-            "stribeck_ratio_fs_fc": 1.60,
-            "v_stribeck_rad_s": 0.012,
-            "datasheet_source": "Rtelligent 60AM30ED (3.0 Nm, 690 g.cm^2) + ServoBox SD64 (3.78e4..5.16e4 Nm/rad, 5-9')",
-        },
-        {
-            "joint": "J3", "role": "Khuỷu tay (Elbow Pitch)",
-            "motor_model": "Leadshine/JMC 57J1880EC-1000 (NEMA 23)",
-            "motor_holding_torque_nm": 2.0,
-            "motor_rotor_inertia_gcm2": 480.0,
-            "motor_rated_current_a": 5.0,
-            "motor_phase_resistance_ohm": 0.36,
-            "motor_phase_inductance_mh": 1.05,
-            "gearbox_model": "Harmonic Drive CSF-17-100-2UH (1:100)",
-            "gear_ratio": 100.0,
-            "gearbox_efficiency_pct": 88.0,
-            "k_gearbox_datasheet_nm_rad": 11500.0,  # Vùng viết thư pháp K1=1.0e4 (T1=3.9), K2=1.4e4 (T2=12), K3=1.6e4 Nm/rad
-            "k_flange_mount_nm_rad": 32000.0,
-            "backlash_arcmin": 0.0,                 # Zero backlash (lost motion <= 1.5 arcmin)
-            "lost_motion_arcmin": 1.5,
-            "gearbox_tn_rated_nm": 24.0,
-            "gearbox_tr_peak_nm": 54.0,
-            "gearbox_tm_estop_nm": 108.0,
-            "kte_2x_arcsec": 30.0,                  # Sóng hài đặc trưng 2x của bộ tạo sóng elip Harmonic
-            "kte_4x_arcsec": 13.0,
-            "stribeck_ratio_fs_fc": 1.58,
-            "v_stribeck_rad_s": 0.014,
-            "datasheet_source": "57J1880EC-1000 (2.0 Nm, 480 g.cm^2) + CSF-17-100-2UH (K1/2/3=1.0/1.4/1.6e4, TN=24/TR=54/TM=108 Nm, Jin=0.079e-4)",
-        },
-        {
-            "joint": "J4", "role": "Xoay cẳng tay (Forearm Roll)",
-            "motor_model": "Leadshine/JMC 57J1880EC-1000 (NEMA 23)",
-            "motor_holding_torque_nm": 2.0,
-            "motor_rotor_inertia_gcm2": 480.0,
-            "motor_rated_current_a": 5.0,
-            "motor_phase_resistance_ohm": 0.36,
-            "motor_phase_inductance_mh": 1.05,
-            "gearbox_model": "Harmonic Planetary HPG-14A-33 (1:33)",
-            "gear_ratio": 33.0,
-            "gearbox_efficiency_pct": 92.0,
-            "k_gearbox_datasheet_nm_rad": 4700.0,   # Datasheet HPG-14A K1 = 0.47e4 Nm/rad
-            "k_flange_mount_nm_rad": 28000.0,
-            "backlash_arcmin": 3.0,                 # BL3 < 3 arcmin
-            "lost_motion_arcmin": 3.0,
-            "gearbox_tn_rated_nm": 10.0,
-            "gearbox_tr_peak_nm": 30.0,
-            "gearbox_tm_estop_nm": 63.0,
-            "kte_2x_arcsec": 24.0,
-            "kte_4x_arcsec": 10.0,
-            "stribeck_ratio_fs_fc": 1.45,
-            "v_stribeck_rad_s": 0.020,
-            "datasheet_source": "57J1880EC-1000 + Harmonic Planetary HPG-14A-33 (K1=4700 Nm/rad, <3', TN=10/TR=30 Nm; new5 ghi nham HPG-14A-11)",
-        },
-        {
-            "joint": "J5", "role": "Gập cổ tay (Wrist Pitch)",
-            "motor_model": "Leadshine/JMC 57J1880EC-1000 (NEMA 23)",
-            "motor_holding_torque_nm": 2.0,
-            "motor_rotor_inertia_gcm2": 480.0,
-            "motor_rated_current_a": 5.0,
-            "motor_phase_resistance_ohm": 0.36,
-            "motor_phase_inductance_mh": 1.05,
-            "gearbox_model": "Harmonic Planetary HPG-14A-21 (1:21)",
-            "gear_ratio": 21.0,
-            "gearbox_efficiency_pct": 92.0,
-            "k_gearbox_datasheet_nm_rad": 4700.0,   # Datasheet HPG-14A K1 = 0.47e4 Nm/rad
-            "k_flange_mount_nm_rad": 22000.0,
-            "backlash_arcmin": 3.0,
-            "lost_motion_arcmin": 3.0,
-            "gearbox_tn_rated_nm": 8.8,
-            "gearbox_tr_peak_nm": 30.0,
-            "gearbox_tm_estop_nm": 63.0,
-            "kte_2x_arcsec": 24.0,
-            "kte_4x_arcsec": 10.0,
-            "stribeck_ratio_fs_fc": 1.45,
-            "v_stribeck_rad_s": 0.022,
-            "datasheet_source": "57J1880EC-1000 + Harmonic Planetary HPG-14A-21 (K1=4700 Nm/rad, <3', TN=8.8/TR=30 Nm)",
-        },
-        {
-            "joint": "J6", "role": "Xoay bút (Tool Roll Direct-Drive)",
-            "motor_model": "Yako YK257EC56E1 (NEMA 23)",
-            "motor_holding_torque_nm": 1.2,
-            "motor_rotor_inertia_gcm2": 280.0,
-            "motor_rated_current_a": 4.0,
-            "motor_phase_resistance_ohm": 0.43,
-            "motor_phase_inductance_mh": 1.6,
-            "gearbox_model": "Truyền trực tiếp 1:1 (Direct-Drive)",
-            "gear_ratio": 1.0,
-            "gearbox_efficiency_pct": 100.0,
-            "k_gearbox_datasheet_nm_rad": 1e9,      # Không có hộp số
-            "k_flange_mount_nm_rad": 4500.0,        # Trục kẹp bút nhôm
-            "backlash_arcmin": 0.0,
-            "lost_motion_arcmin": 0.0,
-            "gearbox_tn_rated_nm": 0.85,
-            "gearbox_tr_peak_nm": 1.20,
-            "gearbox_tm_estop_nm": 1.20,
-            "kte_2x_arcsec": 0.0,
-            "kte_4x_arcsec": 0.0,
-            "stribeck_ratio_fs_fc": 1.35,
-            "v_stribeck_rad_s": 0.030,
-            "datasheet_source": "Yako YK257EC56E1 (1.2 Nm, 280 g.cm^2, Direct 1:1)",
-        },
-    ]
+    _SPEC_KEYS = (
+        "joint", "role", "motor_model", "motor_holding_torque_nm", "motor_rotor_inertia_gcm2",
+        "motor_rated_current_a", "motor_phase_resistance_ohm", "motor_phase_inductance_mh",
+        "gearbox_model", "gear_ratio", "gearbox_efficiency_pct", "k_gearbox_datasheet_nm_rad",
+        "k_flange_mount_nm_rad", "backlash_arcmin", "lost_motion_arcmin", "gearbox_tn_rated_nm",
+        "gearbox_tr_peak_nm", "gearbox_tm_estop_nm", "kte_2x_arcsec", "kte_4x_arcsec",
+        "stribeck_ratio_fs_fc", "v_stribeck_rad_s", "datasheet_source",
+    )
+    specs_raw = [dict(zip(_SPEC_KEYS, row)) for row in (
+        ("J1", "Đế quay (Base Yaw)", "Yako YK257EC80E1 (NEMA 23)", 2.2, 520.0, 5.0, 0.40, 2.0,
+         "Li-Ming GT85C (Bàn xoay rỗng 1:18)", 18.0, 98.0, 12000.0, 26000.0, 1.0, 2.0, 22.5, 45.0, 65.0, 18.0, 7.5, 1.55, 0.015,
+         "Yako YK257EC80E1 (2.2 N·m, 520 g.cm^2) + Li-Ming GT85C (<=1', eta>98%)"),
+        ("J2", "Vai nâng hạ (Shoulder Pitch)", "Rtelligent 60AM30ED (NEMA 24)", 3.0, 690.0, 5.0, 0.50, 2.2,
+         "ServoBox SD64 (Hành tinh 2 cấp 1:70)", 70.0, 94.0, 48128.5, 18000.0, 7.0, 7.0, 46.0, float(ssot.gearbox_tr_nm[1]), 138.0, 26.0, 12.0, 1.60, 0.012,
+         "Rtelligent 60AM30ED (3.0 N·m, 690 g.cm^2) + ServoBox SD64 (3.78e4..5.16e4 N·m/rad, 5-9')"),
+        ("J3", "Khuỷu tay (Elbow Pitch)", "Leadshine/JMC 57J1880EC-1000 (NEMA 23)", 2.0, 480.0, 5.0, 0.36, 1.05,
+         "Harmonic Drive CSF-17-100-2UH (1:100)", 100.0, 88.0, 11500.0, 32000.0, 0.0, 1.5, 24.0, 54.0, 108.0, 30.0, 13.0, 1.58, 0.014,
+         "57J1880EC-1000 (2.0 N·m, 480 g.cm^2) + CSF-17-100-2UH (K1/2/3=1.0/1.4/1.6e4, TN=24/TR=54/TM=108 N·m, Jin=0.079e-4)"),
+        ("J4", "Xoay cẳng tay (Forearm Roll)", "Leadshine/JMC 57J1880EC-1000 (NEMA 23)", 2.0, 480.0, 5.0, 0.36, 1.05,
+         "Harmonic Planetary HPG-14A-33 (1:33)", 33.0, 92.0, 4700.0, 28000.0, 3.0, 3.0, 10.0, 30.0, 63.0, 24.0, 10.0, 1.45, 0.020,
+         "57J1880EC-1000 + Harmonic Planetary HPG-14A-33 (K1=4700 N·m/rad, <3', TN=10/TR=30 N·m; new5 ghi nham HPG-14A-11)"),
+        ("J5", "Gập cổ tay (Wrist Pitch)", "Leadshine/JMC 57J1880EC-1000 (NEMA 23)", 2.0, 480.0, 5.0, 0.36, 1.05,
+         "Harmonic Planetary HPG-14A-21 (1:21)", 21.0, 92.0, 4700.0, 22000.0, 3.0, 3.0, 8.8, 30.0, 63.0, 24.0, 10.0, 1.45, 0.022,
+         "57J1880EC-1000 + Harmonic Planetary HPG-14A-21 (K1=4700 N·m/rad, <3', TN=8.8/TR=30 N·m)"),
+        ("J6", "Xoay bút (Tool Roll Direct-Drive)", "Yako YK257EC56E1 (NEMA 23)", 1.2, 280.0, 4.0, 0.43, 1.6,
+         "Truyền trực tiếp 1:1 (Direct-Drive)", 1.0, 100.0, 1e9, 4500.0, 0.0, 0.0, 0.85, 1.20, 1.20, 0.0, 0.0, 1.35, 0.030,
+         "Yako YK257EC56E1 (1.2 N·m, 280 g.cm^2, Direct 1:1)"),
+    )]
+    specs_raw[1]["gearbox_tr_conservative_ref_nm"] = 82.8
 
     joints_list = []
     for idx, sp in enumerate(specs_raw):
         jd = cad["joints_dynamics"][idx]
-        N = float(sp["gear_ratio"])
-        Th = float(sp["motor_holding_torque_nm"])
-        Jm_motor = float(sp["motor_rotor_inertia_gcm2"]) * 1e-7  # g.cm^2 -> kg.m^2
-        J_arm = float(jd["armature_kgm2"])  # Bao gồm rotor + trục nối/wave gen/phanh quy đổi qua N^2
-        K_em_motor = float(nr_rotor_teeth) * Th
-        K_em_out = K_em_motor * (N ** 2)
-        K_gear = float(sp["k_gearbox_datasheet_nm_rad"])
-        K_flng = float(sp["k_flange_mount_nm_rad"])
-        K_mech = 1.0 / (1.0 / K_gear + 1.0 / K_flng)
-        K_eff = 1.0 / (1.0 / K_mech + 1.0 / K_em_out)
-
-        fc = float(jd["frictionloss_nm"])
-        fs = fc * float(sp["stribeck_ratio_fs_fc"])
-        d_visc = float(jd["damping_nms_rad"])
-        tau_lim = float(jd["tau_limit_nm"])
-
+        N, Th = float(sp["gear_ratio"]), float(sp["motor_holding_torque_nm"])
+        Jm_motor, J_arm = float(sp["motor_rotor_inertia_gcm2"]) * 1e-7, float(jd["armature_kgm2"])
+        K_em_motor = float(nr_rotor_teeth) * Th; K_em_out = K_em_motor * (N ** 2)
+        K_gear, K_flng = float(sp["k_gearbox_datasheet_nm_rad"]), float(sp["k_flange_mount_nm_rad"])
+        K_mech = 1.0 / (1.0 / K_gear + 1.0 / K_flng); K_eff = 1.0 / (1.0 / K_mech + 1.0 / K_em_out)
+        fc = float(ssot.lugre_tau_c[idx])
+        fs_raw_ds = fc * float(sp["stribeck_ratio_fs_fc"])
+        fs = float(ssot.lugre_tau_s[idx])
+        vs_ssot = float(ssot.lugre_vs[idx])
         joints_list.append({
-            "index": idx + 1,
-            "joint": sp["joint"],
-            "role": sp["role"],
-            "motor_model": sp["motor_model"],
-            "gearbox_model": sp["gearbox_model"],
-            "gear_ratio": N,
-            "motor_holding_torque_nm": Th,
-            "motor_rotor_inertia_kgm2": round(Jm_motor, 8),
-            "motor_rotor_inertia_gcm2": sp["motor_rotor_inertia_gcm2"],
-            "motor_rated_current_a": sp["motor_rated_current_a"],
-            "motor_phase_resistance_ohm": sp["motor_phase_resistance_ohm"],
-            "motor_phase_inductance_mh": sp["motor_phase_inductance_mh"],
-            "gearbox_efficiency_pct": sp["gearbox_efficiency_pct"],
-            "rotor_teeth_Nr": nr_rotor_teeth,
-            "armature_reflected_kgm2": J_arm,
-            "k_gearbox_datasheet_nm_rad": round(K_gear, 2),
-            "k_flange_mount_nm_rad": round(K_flng, 2),
-            "k_mech_series_nm_rad": round(K_mech, 2),
-            "k_em_motor_nm_rad": round(K_em_motor, 2),
-            "k_em_output_nm_rad": round(K_em_out, 2),
-            "k_eff_total_nm_rad": round(K_eff, 2),
-            "backlash_arcmin": sp["backlash_arcmin"],
-            "backlash_rad": round(sp["backlash_arcmin"] * math.pi / (180.0 * 60.0), 7),
-            "lost_motion_arcmin": sp["lost_motion_arcmin"],
-            "gearbox_tn_rated_nm": sp["gearbox_tn_rated_nm"],
+            "index": idx + 1, "joint": sp["joint"], "role": sp["role"],
+            "motor_model": sp["motor_model"], "gearbox_model": sp["gearbox_model"], "gear_ratio": N,
+            "motor_holding_torque_nm": Th, "motor_rotor_inertia_kgm2": round(Jm_motor, 8),
+            "motor_rotor_inertia_gcm2": sp["motor_rotor_inertia_gcm2"], "motor_rated_current_a": sp["motor_rated_current_a"],
+            "motor_phase_resistance_ohm": sp["motor_phase_resistance_ohm"], "motor_phase_inductance_mh": sp["motor_phase_inductance_mh"],
+            "gearbox_efficiency_pct": sp["gearbox_efficiency_pct"], "rotor_teeth_Nr": nr_rotor_teeth, "armature_reflected_kgm2": J_arm,
+            "k_gearbox_datasheet_nm_rad": round(K_gear, 2), "k_flange_mount_nm_rad": round(K_flng, 2),
+            "k_mech_series_nm_rad": round(K_mech, 2), "k_em_motor_nm_rad": round(K_em_motor, 2),
+            "k_em_output_nm_rad": round(K_em_out, 2), "k_eff_total_nm_rad": round(K_eff, 2),
+            "backlash_arcmin": sp["backlash_arcmin"], "backlash_rad": round(sp["backlash_arcmin"] * math.pi / 10800.0, 7),
+            "lost_motion_arcmin": sp["lost_motion_arcmin"], "gearbox_tn_rated_nm": sp["gearbox_tn_rated_nm"],
             "gearbox_tr_peak_nm": sp["gearbox_tr_peak_nm"],
-            "gearbox_tm_estop_nm": sp["gearbox_tm_estop_nm"],
-            "kte_2x_arcsec": sp["kte_2x_arcsec"],
-            "kte_4x_arcsec": sp["kte_4x_arcsec"],
-            "damping_viscous_nms_rad": d_visc,
-            "friction_coulomb_nm": fc,
-            "friction_static_nm": round(fs, 4),
-            "v_stribeck_rad_s": sp["v_stribeck_rad_s"],
-            "tau_limit_nm": tau_lim,
-            "zeta_structural_nominal": zeta_nominal,
+            "gearbox_tr_conservative_ref_nm": sp.get("gearbox_tr_conservative_ref_nm", sp["gearbox_tr_peak_nm"]),
+            "gearbox_tm_estop_nm": sp["gearbox_tm_estop_nm"], "kte_2x_arcsec": sp["kte_2x_arcsec"], "kte_4x_arcsec": sp["kte_4x_arcsec"],
+            "damping_viscous_nms_rad": float(jd["damping_nms_rad"]), "friction_coulomb_nm": round(fc, 4),
+            "friction_static_nm": round(fs, 4), "friction_static_datasheet_raw_nm": round(fs_raw_ds, 4),
+            "v_stribeck_rad_s": round(vs_ssot, 4), "tau_limit_nm": float(jd["tau_limit_nm"]), "zeta_structural_nominal": zeta_nominal,
+            "k_s_firmware_h_nm_rad": round(float(ssot.gearbox_ks_fw_nm_rad[idx]), 2),
+            "backlash_half_firmware_h_rad": round(float(ssot.backlash_half_fw_rad[idx]), 7),
+            "v509_lugre_tau_s_nm": round(float(ssot.lugre_tau_s[idx]), 4),
+            "v509_lugre_v_s_rad_s": round(float(ssot.lugre_vs[idx]), 4),
             "safe_motor_rps_45v": float(tsr.SAFE_MOTOR_RPS_45V[idx]),
             "safe_motor_accel_rps2_45v": float(tsr.SAFE_MOTOR_ACCEL_RPS2_45V[idx]),
-            "limit_deg": [q_min_deg[idx], q_max_deg[idx]],
-            "datasheet_source": sp["datasheet_source"],
+            "limit_deg": [q_min_deg[idx], q_max_deg[idx]], "datasheet_source": sp["datasheet_source"],
         })
 
+    cm = cad["metadata"]
     params = {
         "metadata": {
-            "project": "Robot 6-DOF STM32H723ZGT6 (E:\\DATN)",
-            "cad_source_file": str(CAD_JSON_PATH),
-            "dh_source_file": str(PY_MODULES_DIR / "modules" / "thong_so_robot.py"),
-            "cad_model": cad["metadata"]["model"],
-            "total_parts_count": int(cad["metadata"]["total_parts_count"]),
-            "aluminum_parts_count": int(cad["metadata"]["aluminum_parts_count"]),
-            "purchased_parts_count": int(cad["metadata"]["purchased_parts_count"]),
-            "total_robot_mass_kg": float(cad["metadata"]["total_robot_mass_kg"]),
-            "fixed_base_mass_kg": float(cad["metadata"]["fixed_base_mass_kg"]),
-            "moving_links_1_to_6_mass_kg": float(cad["metadata"]["moving_links_1_to_6_mass_kg"]),
-            "total_aluminum_mass_kg": float(cad["metadata"]["total_aluminum_mass_kg"]),
-            "total_purchased_mass_kg": float(cad["metadata"]["total_purchased_mass_kg"]),
+            "project": "Robot 6-DOF STM32H723ZGT6 (E:\\DATN)", "cad_source_file": str(CAD_JSON_PATH),
+            "dh_source_file": str(PY_MODULES_DIR / "modules" / "thong_so_robot.py"), "cad_model": cm["model"],
+            "total_parts_count": int(cm["total_parts_count"]), "aluminum_parts_count": int(cm["aluminum_parts_count"]),
+            "purchased_parts_count": int(cm["purchased_parts_count"]), "total_robot_mass_kg": float(cm["total_robot_mass_kg"]),
+            "fixed_base_mass_kg": float(cm["fixed_base_mass_kg"]), "moving_links_1_to_6_mass_kg": float(cm["moving_links_1_to_6_mass_kg"]),
+            "total_aluminum_mass_kg": float(cm["total_aluminum_mass_kg"]), "total_purchased_mass_kg": float(cm["total_purchased_mass_kg"]),
             "cad_to_dh_tcp_alignment_err_mm": round(cad_dh_alignment_err_mm, 5),
-            "encoder_optical_ppr": float(tsr.MOTOR_ENCODER_OPTICAL_PPR),
-            "encoder_quadrature_cpr": float(tsr.ENCODER_COUNTS_PER_REV),
-            "default_motor_step_ppr": float(tsr.MOTOR_PULSES_PER_REV),
-            "firmware_max_step_hz": float(tsr.FIRMWARE_MAX_STEP_HZ),
-            "pvt_max_step_hz": float(tsr.PVT_MAX_STEP_HZ),
-            "dc_bus_voltage_v": 45.0,
+            "encoder_optical_ppr": float(tsr.MOTOR_ENCODER_OPTICAL_PPR), "encoder_quadrature_cpr": float(tsr.ENCODER_COUNTS_PER_REV),
+            "default_motor_step_ppr": float(tsr.MOTOR_PULSES_PER_REV), "firmware_max_step_hz": float(tsr.FIRMWARE_MAX_STEP_HZ),
+            "pvt_max_step_hz": float(tsr.PVT_MAX_STEP_HZ), "dc_bus_voltage_v": 45.0,
         },
         "material_al6061_t6": {
-            "grade": "Aluminum 6061-T6",
-            "young_modulus_pa": 68.9e9,
-            "young_modulus_gpa": 68.9,
-            "density_kg_m3": 2700.0,
-            "poisson_ratio": 0.33,
-            "shear_modulus_gpa": round(68.9 / (2.0 * (1.0 + 0.33)), 3),
-            "yield_strength_mpa": 276.0,
-            "ultimate_tensile_strength_mpa": 310.0,
-            "source": "ASM International / MatWeb 6061-T6 Datasheet",
+            "grade": "Aluminum 6061-T6", "young_modulus_pa": 68.9e9, "young_modulus_gpa": 68.9, "density_kg_m3": 2700.0,
+            "poisson_ratio": 0.33, "shear_modulus_gpa": round(68.9 / 2.66, 3), "yield_strength_mpa": 276.0,
+            "ultimate_tensile_strength_mpa": 310.0, "source": "ASM International / MatWeb 6061-T6 Datasheet",
         },
         "dh_active": {
-            "a_mm": a_act_mm,
-            "d_mm": d_act_mm,
-            "a_m": [x * 1e-3 for x in a_act_mm],
-            "d_m": [x * 1e-3 for x in d_act_mm],
-            "alpha_deg": alpha_act_deg,
-            "alpha_rad": [math.radians(x) for x in alpha_act_deg],
-            "q_home_deg": q_home_deg,
-            "q_min_deg": q_min_deg,
-            "q_max_deg": q_max_deg,
-            "home_tcp_mm": [float(x) for x in tsr.HOME_TCP_POS_MM],
+            "a_mm": a_act_mm, "d_mm": d_act_mm, "a_m": [x * 1e-3 for x in a_act_mm], "d_m": [x * 1e-3 for x in d_act_mm],
+            "alpha_deg": alpha_act_deg, "alpha_rad": [math.radians(x) for x in alpha_act_deg],
+            "q_home_deg": q_home_deg, "q_min_deg": q_min_deg, "q_max_deg": q_max_deg, "home_tcp_mm": [float(x) for x in tsr.HOME_TCP_POS_MM],
+        },
+        "dh_cad_mujoco_ref": {
+            "d_mm": [round(float(x), 4) for x in ssot.dh_cad_d_mm],
+            "delta_d1_mm": round(float(d_act_mm[0] - ssot.dh_cad_d_mm[0]), 4),
+            "delta_d4_mm": round(float(d_act_mm[3] - ssot.dh_cad_d_mm[3]), 4),
+            "delta_d6_mm": round(float(d_act_mm[5] - ssot.dh_cad_d_mm[5]), 4),
+            "delta_tcp_home_mm": round(float(np.linalg.norm(
+                fk_chain_dh(np.radians(q_home_deg), [x * 1e-3 for x in a_act_mm], [x * 1e-3 for x in d_act_mm], [math.radians(x) for x in alpha_act_deg])[6][:3, 3]
+                - fk_chain_dh(np.radians(q_home_deg), [x * 1e-3 for x in a_act_mm], [x * 1e-3 for x in ssot.dh_cad_d_mm], [math.radians(x) for x in alpha_act_deg])[6][:3, 3]
+            ) * 1e3), 3),
+            "note": "DH hoạt động (134/373/258 mm) giữ làm chuẩn bàn viết & IK; DH CAD/MuJoCo (131.0002/365.001/258.6148 mm) là gốc trích COM/Inertia.",
+        },
+        "q_limits_firmware_hard_deg": {
+            "q_min_fw_deg": [round(float(x), 2) for x in ssot.q_min_fw_deg], "q_max_fw_deg": [round(float(x), 2) for x in ssot.q_max_fw_deg],
+            "note": "Giới hạn cứng firmware .h cho J2 là [0, 150]°; vùng viết hoạt động trong dh_active kẹp an toàn J2=[30, 130]°.",
         },
         "fixed_base_link0": {
-            "link_name": base_link["link_name"],
-            "mass_kg": float(base_link["total_mass_kg"]),
-            "aluminum_mass_kg": float(base_link["total_mass_kg"]),
-            "purchased_mass_kg": 0.0,
-            "parts_count": len(base_link["parts"]),
+            "link_name": base_link["link_name"], "mass_kg": float(base_link["total_mass_kg"]),
+            "aluminum_mass_kg": float(base_link["total_mass_kg"]), "purchased_mass_kg": 0.0, "parts_count": len(base_link["parts"]),
         },
-        "moving_links_1_to_6": moving_links,
-        "joints": joints_list,
+        "moving_links_1_to_6": moving_links, "joints": joints_list,
     }
 
     # 5. Tính kiểm chứng ma trận M(q), g(q), C_j, tỉ số lệch quán tính r_J tại các tư thế chuẩn
@@ -737,11 +392,11 @@ def plot_fig01(params: Dict, save_path: Path) -> None:
     ax_a.set_title("(a) Mô hình khớp đàn hồi 2-khối Spong mở rộng (12-DOF)", loc="left", color=PALETTE["navy"])
 
     boxes = [
-        (1.0, 35.0, 23.5, 19.0, "#EFF6FF", PALETTE["navy"], "LỆNH STATOR\nSTM32 + HBS57",
+        (0.5, 35.0, 22.5, 19.0, "#EFF6FF", PALETTE["navy"], "LỆNH STATOR\nSTM32 + HBS57",
          r"$\theta_{\mathrm{cmd}}(t)$" + "\n4000 PPR (1:1 Enc)"),
-        (35.0, 35.0, 24.5, 19.0, "#FFFBEB", PALETTE["amber"], "KHỐI 1: ROTOR\n(Động cơ bước lai)",
+        (33.2, 35.0, 23.5, 19.0, "#FFFBEB", PALETTE["amber"], "KHỐI 1: ROTOR\n(Động cơ bước lai)",
          r"$J_m N^2 \ddot{\theta}$" + "\n" + r"Lò xo từ $K_{\mathrm{em}} N^2$"),
-        (71.5, 35.0, 27.5, 19.0, "#F0FDFA", PALETTE["teal"], "KHỐI 2: KHÂU & TẢI\n(Al 6061-T6, 16.73 kg)",
+        (71.5, 35.0, 27.8, 19.0, "#F0FDFA", PALETTE["teal"], "KHỐI 2: KHÂU & TẢI\n(Al 6061-T6, 16.73 kg)",
          r"$M(q)\ddot{q}+C\dot{q}+g(q)$" + "\nMa sát Stribeck + TCP"),
     ]
     for x, y, w, h, bg, bd, ttl, sub in boxes:
@@ -753,29 +408,29 @@ def plot_fig01(params: Dict, save_path: Path) -> None:
                   fontsize=7.3, color="#1E293B")
 
     # Kết nối Stator -> Rotor (K_em)
-    ax_a.annotate("", xy=(34.6, 44.5), xytext=(24.8, 44.5),
+    ax_a.annotate("", xy=(32.8, 44.5), xytext=(23.3, 44.5),
                   arrowprops=dict(arrowstyle="-|>", color=PALETTE["navy"], lw=1.8))
-    ax_a.text(29.7, 48.8, r"$K_{\mathrm{em}}N^2$", ha="center", fontsize=7.6, fontweight="bold", color=PALETTE["navy"])
-    ax_a.text(29.7, 39.2, r"$N_r T_h N^2$", ha="center", fontsize=6.9, color=PALETTE["slate"])
+    ax_a.text(28.1, 48.8, r"$K_{\mathrm{em}}N^2$", ha="center", fontsize=7.6, fontweight="bold", color=PALETTE["navy"])
+    ax_a.text(28.1, 39.2, r"$N_r T_h N^2$", ha="center", fontsize=7.2, color=PALETTE["slate"])
 
     # Kết nối Rotor -> Link (K_mech, D_j, Backlash, KTE)
-    ax_a.annotate("", xy=(71.1, 44.5), xytext=(59.8, 44.5),
+    ax_a.annotate("", xy=(71.1, 44.5), xytext=(57.0, 44.5),
                   arrowprops=dict(arrowstyle="<->", color=PALETTE["crimson"], lw=1.9))
-    ax_a.text(65.45, 49.0, r"$K_{\mathrm{mech}}, D_j$", ha="center", fontsize=7.6, fontweight="bold", color=PALETTE["crimson"])
-    ax_a.text(65.45, 38.0, "Backlash\n+ KTE 2x/4x", ha="center", fontsize=6.8, color=PALETTE["crimson"])
+    ax_a.text(64.1, 49.0, r"$K_{\mathrm{mech}}, D_j$", ha="center", fontsize=7.6, fontweight="bold", color=PALETTE["crimson"])
+    ax_a.text(64.1, 37.8, "Backlash\n+ KTE 2x/4x", ha="center", fontsize=7.2, color=PALETTE["crimson"])
 
     # Hộp hệ phương trình vi phân
     eq_box = FancyBboxPatch((1.0, 2.0), 98.0, 28.5, boxstyle="round,pad=0.4,rounding_size=1.2",
                             facecolor="#F8FAFC", edgecolor="#94A3B8", linewidth=1.2)
     ax_a.add_patch(eq_box)
     eq_text = (
-        "Hệ phương trình động lực học khớp đàn hồi 6-DOF (12 biến trạng thái):\n"
+        "Hệ phương trình động lực học khớp đàn hồi 6-DOF (12-DOF, 24 biến trạng thái):\n"
         r"1) Khâu:  $M(q)\ddot{q} + C(q,\dot{q})\dot{q} + g(q) + \tau_{\mathrm{Stribeck}}(\dot{q}) = K_{\mathrm{mech}}(\theta + \delta_{\mathrm{KTE}} - q) + D_j(\dot{\theta} - \dot{q})$" "\n"
         r"2) Rotor: $J_{\mathrm{arm}}\ddot{\theta} + K_{\mathrm{mech}}(\theta - q) + D_j(\dot{\theta} - \dot{q}) = K_{\mathrm{em}}N^2(\theta_{\mathrm{cmd}} - \theta) + \tau_{\mathrm{LQR}}$" "\n"
         r"3) Độ cứng nối tiếp: $K_{\mathrm{eff}}^{-1} = K_{\mathrm{gear}}^{-1} + K_{\mathrm{flange}}^{-1} + (K_{\mathrm{em}}N^2)^{-1}$" "\n"
         "4) DH hoạt động: a = (55, 330, 0, 0, 0, 0) mm;  d = (134, 0, 0, 373, 0, 258) mm"
     )
-    ax_a.text(2.8, 16.2, eq_text, ha="left", va="center", fontsize=7.1, color="#0F172A", linespacing=1.48)
+    ax_a.text(2.6, 16.2, eq_text, ha="left", va="center", fontsize=7.2, color="#0F172A", linespacing=1.48)
 
     # ---- Panel B: Phân bố khối lượng CAD 29 chi tiết (17.9933 kg) ----
     ax_b = fig.add_subplot(gs[0, 1])
@@ -816,7 +471,7 @@ def plot_fig01(params: Dict, save_path: Path) -> None:
     ax_c.set_ylim(20, 3.5e6)
     ax_c.set_xticks(xj)
     ax_c.set_xticklabels([f"{j['joint']}\n(1:{int(j['gear_ratio'])})" for j in params["joints"]])
-    ax_c.set_ylabel("Độ cứng xoắn quy về trục ra (Nm/rad)")
+    ax_c.set_ylabel("Độ cứng xoắn quy về trục ra (N·m/rad)")
     ax_c.set_title("(c) Độ cứng xoắn thành phần & độ cứng hiệu dụng nối tiếp 6 khớp", loc="left", color=PALETTE["navy"])
     ax_c.legend(loc="upper right", frameon=True, framealpha=0.92)
     ax_c.annotate("J6: Direct 1:1\n(không hộp số,\nchỉ còn K_em=60)", xy=(5 + w, 60.0), xytext=(4.35, 650),
@@ -833,8 +488,9 @@ def plot_fig01(params: Dict, save_path: Path) -> None:
     ax_d.bar(xj + 0.19, r_max, width=0.35, color=PALETTE["crimson"], label="Tư thế vươn tối đa (x≈714 mm)")
     ax_d.axhline(10.0, color=PALETTE["emerald"], linestyle="--", linewidth=1.6, label="Ngưỡng khuyến nghị công nghiệp (r_J ≤ 10:1)")
     for i, (rw, rm) in enumerate(zip(r_write, r_max)):
-        ax_d.text(i - 0.21, rw * 1.18, f"{rw:.1f}x", ha="center", va="bottom", fontsize=7.4, color=PALETTE["navy"], fontweight="bold")
-        ax_d.text(i + 0.21, rm * 1.18, f"{rm:.1f}x", ha="center", va="bottom", fontsize=7.4, color=PALETTE["crimson"], fontweight="bold")
+        halo = dict(boxstyle="round,pad=0.10", fc="white", ec="none", alpha=0.84)
+        ax_d.text(i - 0.21, rw * 1.20, f"{rw:.1f}x", ha="center", va="bottom", fontsize=7.4, color=PALETTE["navy"], fontweight="bold", bbox=halo)
+        ax_d.text(i + 0.21, rm * 1.20, f"{rm:.1f}x", ha="center", va="bottom", fontsize=7.4, color=PALETTE["crimson"], fontweight="bold", bbox=halo)
     ax_d.set_yscale("log")
     ax_d.set_ylim(0.05, 550)
     ax_d.set_xticks(xj)
@@ -847,24 +503,25 @@ def plot_fig01(params: Dict, save_path: Path) -> None:
     ax_d.legend(loc="upper right", frameon=True, framealpha=0.92)
 
     fig.suptitle(
-        "MỤC 01: MÔ HÌNH KHỚP ĐÀN HỒI 2-KHỐI SPONG & THÔNG SỐ VẬT LÝ THỰC TẾ ROBOT 6-DOF (17.9933 kg)",
+        "MỤC 01: MÔ HÌNH KHỚP ĐÀN HỒI 2-KHỐI SPONG & THÔNG SỐ VẬT LÝ THỰC TẾ ROBOT 6-DOF (17,9933 kg)",
         fontsize=12.4, fontweight="bold", color=PALETTE["navy"], y=0.985
     )
-    fig.savefig(save_path, dpi=300, bbox_inches="tight")
+    localize_figure_vn(fig)
+    save_fig_rgb_png(fig, save_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
-def main() -> Dict:
+def main(do_plot: bool = True) -> Dict:
     params = build_physical_model_data()
     json_out = THIS_DIR / "thong_so_vat_ly_dao_dong_6dof.json"
     csv_out = THIS_DIR / "bang_thong_so_6khop.csv"
     fig_out = THIS_DIR / "fig01_mo_hinh_2_khoi_spong_va_thong_so.png"
 
-    with open(json_out, "w", encoding="utf-8") as f:
-        json.dump(params, f, ensure_ascii=False, indent=2)
+    write_json_atomic(json_out, params)
 
     export_csv(params, csv_out)
-    plot_fig01(params, fig_out)
+    if do_plot:
+        plot_fig01(params, fig_out)
 
     mv = params["model_verification"]
     print("[MỤC 01 OK] Đã xuất:")

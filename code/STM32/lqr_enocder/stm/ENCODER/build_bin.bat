@@ -7,7 +7,9 @@ for %%A in (%*) do (
     if /I "%%~A"=="--no-pause" set "NO_PAUSE=1"
     if /I "%%~A"=="--clean" set "DO_CLEAN=1"
 )
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = [System.IO.File]::ReadAllText('%~f0', [System.Text.Encoding]::UTF8); $idx = $raw.LastIndexOf('#___PS_BEGIN___'); $code = $raw.Substring($idx); & ([ScriptBlock]::Create($code)) '%~dp0' '%DO_CLEAN%'"
+set "BUILD_BAT_SELF=%~f0"
+set "BUILD_BAT_DIR=%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = [System.IO.File]::ReadAllText($env:BUILD_BAT_SELF, [System.Text.Encoding]::UTF8); $idx = $raw.LastIndexOf('#___PS_BEGIN___'); $code = $raw.Substring($idx); & ([ScriptBlock]::Create($code)) $env:BUILD_BAT_DIR '%DO_CLEAN%'"
 set "RC=%ERRORLEVEL%"
 if "%NO_PAUSE%"=="0" (
     echo.
@@ -64,9 +66,9 @@ function Get-HeaderDepsFromDFile([string]$DFile, [string]$BaseDir) {
         $colon = $txt.IndexOf(':')
         if ($colon -lt 0) { return $deps }
         $rhs = $txt.Substring($colon + 1)
-        foreach ($tok in ($rhs -split '\s+')) {
+        foreach ($tok in ($rhs -split '(?<!\\)\s+')) {
             if ([string]::IsNullOrWhiteSpace($tok)) { continue }
-            $p = $tok.Trim('"')
+            $p = ($tok.Trim('"') -replace '\\ ', ' ')
             if (-not [System.IO.Path]::IsPathRooted($p)) {
                 $p = [System.IO.Path]::GetFullPath((Join-Path $BaseDir $p))
             }
@@ -108,31 +110,6 @@ try {
         New-Item -ItemType Directory -Path $DebugDir -Force | Out-Null
     }
 
-    # 3. Clean if requested
-    if ($DoClean) {
-        Write-Host "[CLEAN] Xoa cac file .o/.d/.su/.cyclo va ENCODER.{elf,bin,hex,map} trong Debug\..." -ForegroundColor Yellow
-        foreach ($sub in @('Core', 'Drivers')) {
-            $pSub = Join-Path $DebugDir $sub
-            if (Test-Path $pSub) {
-                Get-ChildItem -Path $pSub -Recurse -File -Include '*.o','*.d','*.su','*.cyclo' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-            }
-        }
-        foreach ($art in @('ENCODER.elf','ENCODER.bin','ENCODER.hex','ENCODER.map','objects.list')) {
-            $pArt = Join-Path $DebugDir $art
-            if (Test-Path $pArt) { Remove-Item -Path $pArt -Force -ErrorAction SilentlyContinue }
-        }
-    }
-
-    # 4. Auto-scan all .c, .s, .S sources in Core/ and Drivers/
-    $scanDirs = @((Join-Path $ProjDir 'Core'), (Join-Path $ProjDir 'Drivers')) | Where-Object { Test-Path $_ }
-    $srcFiles = Get-ChildItem -Path $scanDirs -Recurse -File -Include '*.c','*.s','*.S' |
-        Where-Object { $_.Name -notlike '*_template.c' } |
-        Sort-Object FullName
-
-    if ($srcFiles.Count -eq 0) {
-        throw "Khong tim thay file nguon .c/.s nao trong Core/ va Drivers/."
-    }
-
     # Collect exact include paths from Debug/makefile + any extra header folders inside Core/
     $incPaths = [System.Collections.Generic.List[string]]::new()
     $stdIncs = @(
@@ -156,6 +133,56 @@ try {
         }
     }
     $incFlags = ($incPaths | ForEach-Object { "-I`"$_`"" }) -join ' '
+
+    $asmCommonFlags = '-mcpu=cortex-m7 -g3 -DDEBUG -c -x assembler-with-cpp --specs=nano.specs -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb'
+    $cCommonFlags = '-mcpu=cortex-m7 -std=gnu11 -g3 -DDEBUG -DUSE_PWR_LDO_SUPPLY -DUSE_HAL_DRIVER -DSTM32H723xx -c -ffunction-sections -fdata-sections -fno-strict-aliasing -fstack-usage -fcyclomatic-complexity --specs=nano.specs -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb'
+    $optLqrFlag = '-O3 -fno-math-errno'
+    $optDefFlag = '-O2'
+    $warnCoreFlags = '-Wall -Wextra -Werror=uninitialized'
+    $warnDrvFlags = '-Wall'
+    $ldArgs = @('-o', 'ENCODER.elf', '@objects.list', '-mcpu=cortex-m7', "-T$ldScript", '--specs=nosys.specs', '-Wl,-Map=ENCODER.map', '-Wl,--gc-sections', '-Wl,--print-memory-usage', '-static', '--specs=nano.specs', '-mfpu=fpv5-d16', '-mfloat-abi=hard', '-mthumb', '-Wl,--start-group', '-lc', '-lm', '-Wl,--end-group')
+
+    # Check compile/link flags hash in Debug\.cflags.hash (auto-clean on any flag change)
+    $cflagsHashFile = Join-Path $DebugDir '.cflags.hash'
+    $flagSig = "GCC=$gccExe|INC=$incFlags|ASM=$asmCommonFlags|C=$cCommonFlags|OPT_LQR=$optLqrFlag|OPT_DEF=$optDefFlag|WARN_CORE=$warnCoreFlags|WARN_DRV=$warnDrvFlags|LD=$($ldArgs -join ' ')"
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $curFlagsHash = ([System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($flagSig))) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+    if (-not $DoClean) {
+        $prevFlagsHash = if (Test-Path $cflagsHashFile) { ([System.IO.File]::ReadAllText($cflagsHashFile)).Trim() } else { '' }
+        if ($prevFlagsHash -ne $curFlagsHash) {
+            Write-Host "[FLAGS] Phat hien thay doi co bien dich/lien ket -> tu dong clean rebuild..." -ForegroundColor Yellow
+            $DoClean = $true
+        }
+    }
+
+    # 3. Clean if requested or flags changed
+    if ($DoClean) {
+        Write-Host "[CLEAN] Xoa cac file .o/.d/.su/.cyclo va ENCODER.{elf,bin,hex,map} trong Debug\..." -ForegroundColor Yellow
+        foreach ($sub in @('Core', 'Drivers')) {
+            $pSub = Join-Path $DebugDir $sub
+            if (Test-Path $pSub) {
+                Get-ChildItem -Path $pSub -Recurse -File -Include '*.o','*.d','*.su','*.cyclo' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+        }
+        foreach ($art in @('ENCODER.elf','ENCODER.bin','ENCODER.hex','ENCODER.map','objects.list','.cflags.hash')) {
+            $pArt = Join-Path $DebugDir $art
+            if (Test-Path $pArt) { Remove-Item -Path $pArt -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    # 4. Auto-scan all .c, .s, .S sources in Core/ and Drivers/
+    $scanDirs = @((Join-Path $ProjDir 'Core'), (Join-Path $ProjDir 'Drivers')) | Where-Object { Test-Path $_ }
+    $srcFiles = Get-ChildItem -Path $scanDirs -Recurse -File -Include '*.c','*.s','*.S' |
+        Where-Object { $_.Name -notlike '*_template.c' } |
+        Sort-Object FullName
+
+    if ($srcFiles.Count -eq 0) {
+        throw "Khong tim thay file nguon .c/.s nao trong Core/ va Drivers/."
+    }
 
     # 5. Prepare compile jobs (incremental check)
     $jobs = @()
@@ -192,9 +219,11 @@ try {
         if ($needCompile) {
             $isAsm = ($sf.Extension -ieq '.s')
             if ($isAsm) {
-                $argsStr = "-mcpu=cortex-m7 -g3 -DDEBUG -c -x assembler-with-cpp -MMD -MP -MF`"$depPath`" -MT`"$objRelPosix`" --specs=nano.specs -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb -o `"$objPath`" `"$($sf.FullName)`""
+                $argsStr = "$asmCommonFlags -MMD -MP -MF`"$depPath`" -MT`"$objRelPosix`" -o `"$objPath`" `"$($sf.FullName)`""
             } else {
-                $argsStr = "`"$($sf.FullName)`" -mcpu=cortex-m7 -std=gnu11 -g3 -DDEBUG -DUSE_PWR_LDO_SUPPLY -DUSE_HAL_DRIVER -DSTM32H723xx -c $incFlags -O2 -ffunction-sections -fdata-sections -Wall -fstack-usage -fcyclomatic-complexity -MMD -MP -MF`"$depPath`" -MT`"$objRelPosix`" --specs=nano.specs -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb -o `"$objPath`""
+                $optFlag = if ($sf.Name -ieq 'lqr_enc_vib.c') { $optLqrFlag } else { $optDefFlag }
+                $warnFlags = if ($rel -like 'Core\Src\*') { $warnCoreFlags } else { $warnDrvFlags }
+                $argsStr = "`"$($sf.FullName)`" $cCommonFlags $incFlags $optFlag $warnFlags -MMD -MP -MF`"$depPath`" -MT`"$objRelPosix`" -o `"$objPath`""
             }
             $jobs += [PSCustomObject]@{ Rel = $rel; Args = $argsStr }
         } else {
@@ -220,12 +249,23 @@ try {
             $psi.RedirectStandardError = $true
             $psi.CreateNoWindow = $true
             $p = [System.Diagnostics.Process]::Start($psi)
-            $stdout = $p.StandardOutput.ReadToEnd()
-            $stderr = $p.StandardError.ReadToEnd()
-            $p.WaitForExit()
+            try {
+                $tOut = $p.StandardOutput.ReadToEndAsync()
+                $tErr = $p.StandardError.ReadToEndAsync()
+                if (-not $p.WaitForExit(120000)) {
+                    try { $p.Kill() } catch {}
+                    throw "Timeout 120s khi bien dich $Rel"
+                }
+                [System.Threading.Tasks.Task]::WaitAll(@($tOut, $tErr), 10000) | Out-Null
+                $stdout = if ($tOut.IsCompleted) { $tOut.Result } else { '' }
+                $stderr = if ($tErr.IsCompleted) { $tErr.Result } else { '' }
+                $ec = $p.ExitCode
+            } finally {
+                $p.Dispose()
+            }
             [PSCustomObject]@{
                 Rel = $Rel
-                ExitCode = $p.ExitCode
+                ExitCode = $ec
                 StdOut = $stdout
                 StdErr = $stderr
             }
@@ -271,9 +311,13 @@ try {
     [System.IO.File]::WriteAllText($objListFile, $objListContent + "`n", [System.Text.UTF8Encoding]::new($false))
 
     Write-Host "[2/3] Lien ket ENCODER.elf va xuat ENCODER.bin / ENCODER.hex..." -ForegroundColor Cyan
+    foreach ($stale in @('ENCODER.elf', 'ENCODER.bin', 'ENCODER.hex')) {
+        $pStale = Join-Path $DebugDir $stale
+        if (Test-Path $pStale) { Remove-Item -Path $pStale -Force -ErrorAction SilentlyContinue }
+    }
     Push-Location $DebugDir
     try {
-        & $gccExe -o 'ENCODER.elf' '@objects.list' -mcpu=cortex-m7 "-T$ldScript" '--specs=nosys.specs' '-Wl,-Map=ENCODER.map' '-Wl,--gc-sections' -static '--specs=nano.specs' -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb '-Wl,--start-group' -lc -lm '-Wl,--end-group'
+        & $gccExe @ldArgs
         if ($LASTEXITCODE -ne 0) { throw "Lien ket ENCODER.elf that bai (ExitCode=$LASTEXITCODE)." }
 
         & $objcopyExe -O binary 'ENCODER.elf' 'ENCODER.bin'
@@ -284,6 +328,7 @@ try {
 
         Write-Host "[3/3] Thong ke Flash / RAM (arm-none-eabi-size):" -ForegroundColor Cyan
         $sizeLines = & $sizeExe 'ENCODER.elf'
+        if ($LASTEXITCODE -ne 0) { throw "arm-none-eabi-size that bai (ExitCode=$LASTEXITCODE)." }
         $sizeLines | ForEach-Object { Write-Host "  $_" -ForegroundColor White }
         if ($sizeLines.Count -ge 2) {
             $cols = ($sizeLines[1].Trim() -split '\s+')
@@ -303,6 +348,7 @@ try {
     $binSize = (Get-Item $binPath).Length
     $hexSize = (Get-Item $hexPath).Length
     $elfSize = (Get-Item $elfPath).Length
+    [System.IO.File]::WriteAllText($cflagsHashFile, $curFlagsHash + "`n", [System.Text.UTF8Encoding]::new($false))
     $swTotal.Stop()
 
     Write-Banner ("BUILD THANH CONG (0 ERRORS) | {0} | {1:N2}s | {2} file nguon" -f $appVer, $swTotal.Elapsed.TotalSeconds, $srcFiles.Count) 'Green'
@@ -311,6 +357,10 @@ try {
     Write-Host ("  ELF : {0} ({1:N0} bytes)" -f $elfPath, $elfSize) -ForegroundColor Green
     exit 0
 } catch {
+    foreach ($stale in @('ENCODER.elf', 'ENCODER.bin', 'ENCODER.hex')) {
+        $pStale = Join-Path $DebugDir $stale
+        if (Test-Path $pStale) { Remove-Item -Path $pStale -Force -ErrorAction SilentlyContinue }
+    }
     $swTotal.Stop()
     Write-Banner ("BUILD THAT BAI ({0:N2}s)" -f $swTotal.Elapsed.TotalSeconds) 'Red'
     Write-Host "  [ERROR] $($_.Exception.Message)" -ForegroundColor Red

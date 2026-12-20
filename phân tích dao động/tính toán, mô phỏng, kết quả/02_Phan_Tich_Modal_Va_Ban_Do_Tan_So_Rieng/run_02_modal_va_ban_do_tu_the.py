@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 import numpy as np
-import openpyxl
 from scipy.linalg import eigh
 from scipy.optimize import brentq
 
@@ -32,23 +31,22 @@ import matplotlib.pyplot as plt
 
 THIS_DIR = Path(__file__).resolve().parent
 ROOT_SIM_DIR = THIS_DIR.parent
-MOD01_DIR = ROOT_SIM_DIR / "01_Thong_So_Vat_Ly_Va_Mo_Hinh_Dong_Luc_Hoc"
-PY_MODULES_DIR = Path(r"E:\DATN\code\STM32\ko_encoder\python")
-CHAR_DIR = Path(r"E:\DATN\code\tool_ghep_ki_tu\new")
+if str(ROOT_SIM_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_SIM_DIR))
 
-for p in (str(MOD01_DIR), str(PY_MODULES_DIR)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
-
-from run_01_thong_so_va_mo_hinh import (  # noqa: E402
+from _vib_core import (  # noqa: E402
     PALETTE,
     build_spong_12dof_matrices,
     compute_dynamics_6dof,
+    compute_dynamics_6dof_batch,
     configure_matplotlib_style,
+    dh_nghich,
+    load_char_xy_mm,
     load_robot_physical_params,
+    localize_figure_vn,
     style_axis,
+    write_json_atomic,
 )
-from modules import dh_nghich  # noqa: E402
 
 
 def solve_modal_at_pose(
@@ -163,15 +161,9 @@ def solve_euler_bernoulli_cantilever_tip_mass(
     }
 
 
-def load_char_xy_mm(filename: str) -> np.ndarray:
-    wb = openpyxl.load_workbook(CHAR_DIR / filename, data_only=True)
-    ws = wb.active
-    pts = [r[:3] for r in ws.iter_rows(min_row=2, values_only=True) if r[0] is not None]
-    return np.asarray(pts, dtype=np.float64)
-
-
-def run_modal_analysis() -> Dict:
-    params = load_robot_physical_params()
+def run_modal_analysis(params: Dict | None = None, do_plot: bool = True) -> Dict:
+    if params is None:
+        params = load_robot_physical_params()
     K_eff = np.array([j["k_eff_total_nm_rad"] for j in params["joints"]], dtype=np.float64)
 
     # 1. Giải Modal tại 4 tư thế chuẩn
@@ -248,14 +240,26 @@ def run_modal_analysis() -> Dict:
     surrogate_y1 = []
     surrogate_y2 = []
 
+    n2, n3 = len(q2_vals), len(q3_vals)
+    Q_ws_deg = np.zeros((n2 * n3, 6), dtype=np.float64)
     for i2, q2d in enumerate(q2_vals):
         for i3, q3d in enumerate(q3_vals):
-            # Giữ đầu bút hướng thẳng xuống (q2 + q3 + q5 = 0 -> q5 = -(q2+q3) kẹp trong [-120, 120])
-            q5d = float(np.clip(-(q2d + q3d), -120.0, 120.0))
-            qd = [0.0, float(q2d), float(q3d), 0.0, q5d, 0.0]
-            q_rad = np.radians(np.array(qd))
-            M, _, _, p_tcp = compute_dynamics_6dof(q_rad, params)
-            ev, _ = eigh(np.diag(K_eff), M)
+            idx_w = i2 * n3 + i3
+            Q_ws_deg[idx_w, 1] = float(q2d)
+            Q_ws_deg[idx_w, 2] = float(q3d)
+            Q_ws_deg[idx_w, 4] = float(np.clip(-(q2d + q3d), -120.0, 120.0))
+    Q_ws_rad = np.radians(Q_ws_deg)
+    M_ws_all, _, _, P_ws_all = compute_dynamics_6dof_batch(Q_ws_rad, params, return_jacobian_tcp=True)
+    K_diag_ws = np.diag(K_eff)
+
+    for i2, q2d in enumerate(q2_vals):
+        for i3, q3d in enumerate(q3_vals):
+            idx_w = i2 * n3 + i3
+            q5d = float(Q_ws_deg[idx_w, 4])
+            q_rad = Q_ws_rad[idx_w]
+            M = M_ws_all[idx_w]
+            p_tcp = P_ws_all[idx_w]
+            ev, _ = eigh(K_diag_ws, M)
             fs = np.sqrt(np.maximum(ev, 1e-9)) / (2.0 * np.pi)
             F1_ws[i2, i3] = fs[0]
             F2_ws[i2, i3] = fs[1]
@@ -332,30 +336,17 @@ def run_modal_analysis() -> Dict:
             })
 
     def stats_band(arr: np.ndarray) -> Dict:
-        v = arr[np.isfinite(arr)]
-        fmin, fmax, fmean = float(np.min(v)), float(np.max(v)), float(np.mean(v))
-        half_span_pct = (fmax - fmin) / (2.0 * fmean) * 100.0
-        return {
-            "min_hz": round(fmin, 3),
-            "max_hz": round(fmax, 3),
-            "mean_hz": round(fmean, 3),
-            "delta_f_over_fn_pm_pct": round(half_span_pct, 2),
-            "valid_points": int(len(v)),
-        }
+        v = arr[np.isfinite(arr)]; fmin, fmax, fmean = float(np.min(v)), float(np.max(v)), float(np.mean(v))
+        return {"min_hz": round(fmin, 3), "max_hz": round(fmax, 3), "mean_hz": round(fmean, 3),
+                "delta_f_over_fn_pm_pct": round((fmax - fmin) / (2.0 * fmean) * 100.0, 2), "valid_points": int(len(v))}
 
-    # Tính thống kê trên vùng viết thực tế của 3 chữ A, Đ, X (x in [365, 440], y in [-40, 40])
-    mask_x_ch = (x_grid >= 365.0) & (x_grid <= 440.0)
-    mask_y_ch = (y_grid >= -40.0) & (y_grid <= 40.0)
-    F1_ch = F1_wp[np.ix_(mask_y_ch, mask_x_ch)]
-    F2_ch = F2_wp[np.ix_(mask_y_ch, mask_x_ch)]
-
+    mx_c, my_c = (x_grid >= 365.0) & (x_grid <= 440.0), (y_grid >= -40.0) & (y_grid <= 40.0)
+    F1_ch, F2_ch = F1_wp[np.ix_(my_c, mx_c)], F2_wp[np.ix_(my_c, mx_c)]
     result = {
-        "reference_poses_modal": poses_modal,
-        "csf17_nonlinear_stiffness_sensitivity": csf_sensitivity,
+        "reference_poses_modal": poses_modal, "csf17_nonlinear_stiffness_sensitivity": csf_sensitivity,
         "payload_sensitivity_writing_hz": payload_sensitivity,
         "euler_bernoulli_beams_al6061": {
-            "link2_upper_arm": eb_link2,
-            "link3_forearm": eb_link3,
+            "link2_upper_arm": eb_link2, "link3_forearm": eb_link3,
             "ratio_f_beam2_over_f_joint1_home": round(eb_link2["bending_freqs_hz"][0] / poses_modal["home"]["freqs_6dof_hz"][0], 2),
             "ratio_f_beam3_over_f_joint3_home": round(eb_link3["bending_freqs_hz"][0] / poses_modal["home"]["freqs_6dof_hz"][2], 2),
             "beam_compliance_share_link2_pct": round(beam_compliance_share_link2_pct, 2),
@@ -363,20 +354,9 @@ def run_modal_analysis() -> Dict:
             "conclusion": "Tần số uốn riêng thân nhôm Al 6061-T6 cao hơn 7–16 lần tần số khớp; >97% biến dạng đàn hồi tập trung tại hộp số & cụm khớp -> mô hình Spong khớp đàn hồi tập trung hoàn toàn hợp lý.",
         },
         "frequency_variation_statistics": {
-            "full_workspace_q2_q3": {
-                "mode1": stats_band(F1_ws),
-                "mode2": stats_band(F2_ws),
-                "mode3": stats_band(F3_ws),
-            },
-            "calligraphy_plane_320_480_x_m100_100": {
-                "mode1": stats_band(F1_wp),
-                "mode2": stats_band(F2_wp),
-                "mode3": stats_band(F3_wp),
-            },
-            "active_letters_ADX_zone": {
-                "mode1": stats_band(F1_ch),
-                "mode2": stats_band(F2_ch),
-            },
+            "full_workspace_q2_q3": {"mode1": stats_band(F1_ws), "mode2": stats_band(F2_ws), "mode3": stats_band(F3_ws)},
+            "calligraphy_plane_320_480_x_m100_100": {"mode1": stats_band(F1_wp), "mode2": stats_band(F2_wp), "mode3": stats_band(F3_wp)},
+            "active_letters_ADX_zone": {"mode1": stats_band(F1_ch), "mode2": stats_band(F2_ch)},
         },
         "stm32_modal_surrogate_basis": "[1, cos(q2), sin(q2), cos(q3), sin(q3), cos(q2+q3), sin(q2+q3), cos^2(q2), cos^2(q3), cos(q2)*cos(q3)]",
         "stm32_modal_surrogate_c_f1": [round(float(x), 6) for x in c_f1],
@@ -387,8 +367,7 @@ def run_modal_analysis() -> Dict:
     # Xuất JSON & CSV
     json_out = THIS_DIR / "ket_qua_modal_6dof.json"
     csv_out = THIS_DIR / "ban_do_tan_so_rieng.csv"
-    with open(json_out, "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=2)
+    write_json_atomic(json_out, result)
 
     all_rows = grid_ws_rows + wp_rows
     with open(csv_out, "w", newline="", encoding="utf-8-sig") as f:
@@ -397,12 +376,15 @@ def run_modal_analysis() -> Dict:
         writer.writerows(all_rows)
 
     # Vẽ Fig02 & Fig03
-    plot_fig02(result, THIS_DIR / "fig02_tan_so_rieng_6_mode_va_mode_shape.png")
-    plot_fig03(
-        result, q2_vals, q3_vals, F1_ws, F2_ws,
-        x_grid, y_grid, F1_wp, F2_wp,
-        THIS_DIR / "fig03_ban_do_tan_so_rieng_khong_gian_lam_viec.png",
-    )
+    if do_plot:
+        plot_fig02(result, THIS_DIR / "fig02_tan_so_rieng_6_mode_va_mode_shape.png")
+        plot_fig03(
+            result, q2_vals, q3_vals, F1_ws, F2_ws,
+            x_grid, y_grid, F1_wp, F2_wp,
+            THIS_DIR / "fig03_ban_do_tan_so_rieng_khong_gian_lam_viec.png",
+        )
+    else:
+        result["_plot_args"] = (q2_vals, q3_vals, F1_ws, F2_ws, x_grid, y_grid, F1_wp, F2_wp)
 
     print("[MỤC 02 OK] Đã xuất:")
     print(f"  - {json_out}")
@@ -416,7 +398,7 @@ def run_modal_analysis() -> Dict:
 
 def plot_fig02(res: Dict, save_path: Path) -> None:
     configure_matplotlib_style()
-    fig, axes = plt.subplots(1, 2, figsize=(14.2, 5.8), dpi=300, gridspec_kw={"width_ratios": [1.18, 1.0]})
+    fig, axes = plt.subplots(1, 2, figsize=(14.2, 6.9), dpi=300, gridspec_kw={"width_ratios": [1.18, 1.0]})
 
     # Panel (a): 6 tần số riêng tại 4 tư thế chuẩn + so sánh dầm Euler-Bernoulli
     ax = axes[0]
@@ -433,8 +415,8 @@ def plot_fig02(res: Dict, save_path: Path) -> None:
         fs = res["reference_poses_modal"][pkey]["freqs_6dof_hz"]
         bars = ax.bar(xm + (idx - 1.5) * w, fs, width=w, color=col, alpha=0.9, label=plbl)
         for m_i in range(3):
-            ax.text(xm[m_i] + (idx - 1.5) * w, fs[m_i] * 1.06, f"{fs[m_i]:.1f}",
-                    ha="center", va="bottom", fontsize=6.6, rotation=90, color=col, fontweight="bold")
+            ax.text(xm[m_i] + (idx - 1.5) * w, fs[m_i] * 1.07, f"{fs[m_i]:.1f}",
+                    ha="center", va="bottom", fontsize=7.3, rotation=90, color=col, fontweight="bold")
 
     f_b2 = res["euler_bernoulli_beams_al6061"]["link2_upper_arm"]["bending_freqs_hz"][0]
     f_b3 = res["euler_bernoulli_beams_al6061"]["link3_forearm"]["bending_freqs_hz"][0]
@@ -467,7 +449,7 @@ def plot_fig02(res: Dict, save_path: Path) -> None:
     ax2.set_xticks(range(6))
     ax2.set_xticklabels([f"J{i+1}" for i in range(6)], fontweight="bold")
     ax2.set_yticks(range(6))
-    ax2.set_yticklabels([f"Mode {i+1}\n({f_wr[i]:.2f} Hz)" for i in range(6)], fontweight="bold")
+    ax2.set_yticklabels([f"Mode {i+1}\n({f_wr[i]:.2f} Hz)".replace(".", ",") for i in range(6)], fontweight="bold")
     ax2.set_xlabel("Đóng góp động năng theo từng khớp (%)")
     ax2.set_title("(b) Phân bố động năng Mode Shape tại tư thế viết chuẩn", loc="left", color=PALETTE["navy"])
     cbar = fig.colorbar(im, ax=ax2, fraction=0.046, pad=0.04)
@@ -478,6 +460,7 @@ def plot_fig02(res: Dict, save_path: Path) -> None:
         fontsize=12.0, fontweight="bold", color=PALETTE["navy"], y=1.01
     )
     fig.tight_layout()
+    localize_figure_vn(fig)
     fig.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
@@ -505,7 +488,7 @@ def plot_fig03(
     ax.clabel(cs1, inline=True, fontsize=7.5, fmt="%.1f Hz")
     ax.scatter([90, 70, 30, 125], [0, -12, 60, -55], c=["#FACC15", "#EF4444", "#F97316", "#22D3EE"],
                s=65, edgecolors="black", linewidths=1.0, zorder=5)
-    for lbl, x0, y0, dx, dy in [("Home", 90, 0, 4, 6), ("Viết", 70, -12, -14, -14), ("Vươn xa", 30, 60, 4, -10), ("Thu gọn", 125, -55, -24, 8)]:
+    for lbl, x0, y0, dx, dy in [("Home", 90, 0, 4, 6), ("Viết", 70, -12, -14, -14), ("Vươn xa", 30, 60, 4, -10), ("Thu gọn", 125, -55, -20, 16)]:
         ax.annotate(lbl, (x0, y0), xytext=(x0 + dx, y0 + dy), fontsize=8.0, fontweight="bold",
                     color="white", bbox=dict(boxstyle="round,pad=0.2", fc="#0F172A", alpha=0.75, ec="none"))
     st1 = res["frequency_variation_statistics"]["full_workspace_q2_q3"]["mode1"]
@@ -572,6 +555,7 @@ def plot_fig03(
         fontsize=12.0, fontweight="bold", color=PALETTE["navy"], y=0.995
     )
     fig.tight_layout()
+    localize_figure_vn(fig)
     fig.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 

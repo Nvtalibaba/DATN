@@ -8,13 +8,15 @@
     ],
     "dt_s": 0.002,
     "speed_scale_factor": 1.0,
+    "plant_model": "6dof_2mass_spong_collocated_newton3_v509 (0 skyhook, -1.0*tau_el, G(q) synced Q_shaped, dt-scaled filters, K3 3-stage Notch)",
     "shaper_fn1_hz": 12.252,
     "notch_fn2_hz": 14.539,
+    "notch_j3_local_hz": 16.6,
     "notch_fn3_hz": 25.79,
     "modes_compared": [
       "baseline (400 PPR, không lọc)",
-      "open_shaped (4000 PPR, S-Curve+EI+Notch)",
-      "pa7_full (4000 PPR, S-Curve+EI+Notch+LQR Enc)"
+      "open_shaped (4000 PPR, S-Curve+EI+Notch K3 3 tầng)",
+      "pa7_full (4000 PPR, Full Hybrid v509 Collocated)"
     ]
   },
   "letters_results": {
@@ -24,138 +26,138 @@
       "t_raw_excel_s": 14.35,
       "t_write_sim_s": 14.35,
       "v_tcp_peak_mm_s": 104.1,
-      "ik_fk_max_err_mm": 3.934e-13,
+      "ik_fk_max_err_mm": 2.04e-13,
       "baseline": {
-        "tcp_vib_rms_mm": 1.514,
-        "tcp_vib_peak_mm": 12.8633,
-        "tcp_post_stop_vib_peak_mm": 0.3722,
-        "contour_xy_rms_mm": 0.9935,
-        "contour_xy_max_mm": 8.4438,
-        "contour_xy_p95_mm": 2.1549,
+        "tcp_vib_rms_mm": 2.1056,
+        "tcp_vib_peak_mm": 12.3369,
+        "tcp_post_stop_vib_peak_mm": 1.9594,
+        "contour_xy_rms_mm": 0.9682,
+        "contour_xy_max_mm": 7.7632,
+        "contour_xy_p95_mm": 1.6741,
         "fft_peaks_6joints": {
           "J1": {
-            "peak_freq_hz": 12.38,
-            "peak_amp_mrad": 2.20219,
-            "peak_db_ref_1mrad": 6.86
+            "peak_freq_hz": 12.04,
+            "peak_amp_mrad": 1.551,
+            "peak_db_ref_1mrad": 3.81
           },
           "J2": {
-            "peak_freq_hz": 12.04,
-            "peak_amp_mrad": 0.6053,
-            "peak_db_ref_1mrad": -4.36
+            "peak_freq_hz": 14.28,
+            "peak_amp_mrad": 0.32227,
+            "peak_db_ref_1mrad": -9.84
           },
           "J3": {
-            "peak_freq_hz": 23.6,
-            "peak_amp_mrad": 0.24637,
-            "peak_db_ref_1mrad": -12.17
+            "peak_freq_hz": 14.28,
+            "peak_amp_mrad": 0.20141,
+            "peak_db_ref_1mrad": -13.92
           },
           "J4": {
-            "peak_freq_hz": 12.31,
-            "peak_amp_mrad": 0.14869,
-            "peak_db_ref_1mrad": -16.55
+            "peak_freq_hz": 3.47,
+            "peak_amp_mrad": 0.12906,
+            "peak_db_ref_1mrad": -17.78
           },
           "J5": {
-            "peak_freq_hz": 23.74,
-            "peak_amp_mrad": 0.09393,
-            "peak_db_ref_1mrad": -20.54
+            "peak_freq_hz": 3.54,
+            "peak_amp_mrad": 0.10959,
+            "peak_db_ref_1mrad": -19.2
           },
           "J6": {
-            "peak_freq_hz": 12.31,
-            "peak_amp_mrad": 0.93231,
-            "peak_db_ref_1mrad": -0.61
+            "peak_freq_hz": 4.49,
+            "peak_amp_mrad": 0.87604,
+            "peak_db_ref_1mrad": -1.15
           }
         }
       },
       "open_shaped": {
-        "tcp_vib_rms_mm": 0.4127,
-        "tcp_vib_peak_mm": 1.9425,
-        "tcp_post_stop_vib_peak_mm": 0.3342,
-        "contour_xy_rms_mm": 0.2542,
-        "contour_xy_max_mm": 1.7417,
-        "contour_xy_p95_mm": 0.3919,
+        "tcp_vib_rms_mm": 1.7358,
+        "tcp_vib_peak_mm": 2.4961,
+        "tcp_post_stop_vib_peak_mm": 1.8905,
+        "contour_xy_rms_mm": 0.8253,
+        "contour_xy_max_mm": 2.7302,
+        "contour_xy_p95_mm": 1.5174,
         "fft_peaks_6joints": {
           "J1": {
             "peak_freq_hz": 4.29,
-            "peak_amp_mrad": 0.18066,
-            "peak_db_ref_1mrad": -14.86
+            "peak_amp_mrad": 0.1783,
+            "peak_db_ref_1mrad": -14.98
           },
           "J2": {
             "peak_freq_hz": 3.47,
-            "peak_amp_mrad": 0.41906,
-            "peak_db_ref_1mrad": -7.55
+            "peak_amp_mrad": 0.11106,
+            "peak_db_ref_1mrad": -19.09
           },
           "J3": {
             "peak_freq_hz": 3.54,
-            "peak_amp_mrad": 0.05425,
-            "peak_db_ref_1mrad": -25.31
+            "peak_amp_mrad": 0.09471,
+            "peak_db_ref_1mrad": -20.47
           },
           "J4": {
-            "peak_freq_hz": 3.26,
-            "peak_amp_mrad": 0.09659,
-            "peak_db_ref_1mrad": -20.3
+            "peak_freq_hz": 3.2,
+            "peak_amp_mrad": 0.1086,
+            "peak_db_ref_1mrad": -19.28
           },
           "J5": {
-            "peak_freq_hz": 3.47,
-            "peak_amp_mrad": 0.08463,
-            "peak_db_ref_1mrad": -21.45
+            "peak_freq_hz": 3.2,
+            "peak_amp_mrad": 0.1029,
+            "peak_db_ref_1mrad": -19.75
           },
           "J6": {
-            "peak_freq_hz": 3.88,
-            "peak_amp_mrad": 0.07802,
-            "peak_db_ref_1mrad": -22.16
+            "peak_freq_hz": 3.13,
+            "peak_amp_mrad": 0.12014,
+            "peak_db_ref_1mrad": -18.41
           }
         }
       },
       "pa7_full": {
-        "tcp_vib_rms_mm": 0.0453,
-        "tcp_vib_peak_mm": 0.1547,
-        "tcp_post_stop_vib_peak_mm": 0.0123,
-        "contour_xy_rms_mm": 0.2084,
-        "contour_xy_max_mm": 1.5101,
-        "contour_xy_p95_mm": 0.2336,
+        "tcp_vib_rms_mm": 0.1295,
+        "tcp_vib_peak_mm": 0.4764,
+        "tcp_post_stop_vib_peak_mm": 0.1235,
+        "contour_xy_rms_mm": 0.3045,
+        "contour_xy_max_mm": 1.7974,
+        "contour_xy_p95_mm": 0.7507,
         "fft_peaks_6joints": {
           "J1": {
-            "peak_freq_hz": 3.54,
-            "peak_amp_mrad": 0.03986,
-            "peak_db_ref_1mrad": -27.99
+            "peak_freq_hz": 3.95,
+            "peak_amp_mrad": 0.06124,
+            "peak_db_ref_1mrad": -24.26
           },
           "J2": {
-            "peak_freq_hz": 3.47,
-            "peak_amp_mrad": 0.04321,
-            "peak_db_ref_1mrad": -27.29
+            "peak_freq_hz": 3.54,
+            "peak_amp_mrad": 0.05377,
+            "peak_db_ref_1mrad": -25.39
           },
           "J3": {
             "peak_freq_hz": 3.54,
-            "peak_amp_mrad": 0.04071,
-            "peak_db_ref_1mrad": -27.81
+            "peak_amp_mrad": 0.05968,
+            "peak_db_ref_1mrad": -24.48
           },
           "J4": {
-            "peak_freq_hz": 3.54,
-            "peak_amp_mrad": 0.05816,
-            "peak_db_ref_1mrad": -24.71
+            "peak_freq_hz": 3.2,
+            "peak_amp_mrad": 0.08379,
+            "peak_db_ref_1mrad": -21.54
           },
           "J5": {
-            "peak_freq_hz": 3.54,
-            "peak_amp_mrad": 0.05075,
-            "peak_db_ref_1mrad": -25.89
+            "peak_freq_hz": 4.22,
+            "peak_amp_mrad": 0.05882,
+            "peak_db_ref_1mrad": -24.61
           },
           "J6": {
-            "peak_freq_hz": 3.54,
-            "peak_amp_mrad": 0.09008,
-            "peak_db_ref_1mrad": -20.91
+            "peak_freq_hz": 3.13,
+            "peak_amp_mrad": 0.0943,
+            "peak_db_ref_1mrad": -20.51
           }
         }
       },
       "improvement_pa7_vs_baseline": {
-        "tcp_vib_rms_reduction_pct": 97.01,
-        "tcp_vib_peak_reduction_pct": 98.8,
-        "contour_xy_rms_reduction_pct": 79.02,
+        "tcp_vib_rms_reduction_pct": 93.85,
+        "tcp_vib_peak_reduction_pct": 96.14,
+        "contour_xy_rms_reduction_pct": 68.55,
         "fft_peak_attenuation_db": {
-          "J1": 34.85,
-          "J2": 22.93,
-          "J3": 15.64,
-          "J4": 8.16,
-          "J5": 5.35,
-          "J6": 20.3
+          "J1": 28.07,
+          "J2": 15.55,
+          "J3": 10.56,
+          "J4": 3.76,
+          "J5": 5.41,
+          "J6": 19.36
         }
       }
     },
@@ -165,138 +167,138 @@
       "t_raw_excel_s": 31.817,
       "t_write_sim_s": 31.817,
       "v_tcp_peak_mm_s": 93.1,
-      "ik_fk_max_err_mm": 3.617e-13,
+      "ik_fk_max_err_mm": 2.317e-13,
       "baseline": {
-        "tcp_vib_rms_mm": 1.0565,
-        "tcp_vib_peak_mm": 11.0488,
-        "tcp_post_stop_vib_peak_mm": 0.4199,
-        "contour_xy_rms_mm": 0.6821,
-        "contour_xy_max_mm": 5.4793,
-        "contour_xy_p95_mm": 1.4827,
+        "tcp_vib_rms_mm": 1.8327,
+        "tcp_vib_peak_mm": 7.8879,
+        "tcp_post_stop_vib_peak_mm": 1.8265,
+        "contour_xy_rms_mm": 0.695,
+        "contour_xy_max_mm": 4.5656,
+        "contour_xy_p95_mm": 1.2903,
         "fft_peaks_6joints": {
           "J1": {
             "peak_freq_hz": 12.37,
-            "peak_amp_mrad": 0.47354,
-            "peak_db_ref_1mrad": -6.49
+            "peak_amp_mrad": 0.24494,
+            "peak_db_ref_1mrad": -12.22
           },
           "J2": {
             "peak_freq_hz": 13.21,
-            "peak_amp_mrad": 0.31401,
-            "peak_db_ref_1mrad": -10.06
+            "peak_amp_mrad": 0.27466,
+            "peak_db_ref_1mrad": -11.22
           },
           "J3": {
             "peak_freq_hz": 25.06,
-            "peak_amp_mrad": 0.53066,
-            "peak_db_ref_1mrad": -5.5
+            "peak_amp_mrad": 0.25382,
+            "peak_db_ref_1mrad": -11.91
           },
           "J4": {
-            "peak_freq_hz": 24.9,
-            "peak_amp_mrad": 0.12106,
-            "peak_db_ref_1mrad": -18.34
+            "peak_freq_hz": 25.06,
+            "peak_amp_mrad": 0.05119,
+            "peak_db_ref_1mrad": -25.82
           },
           "J5": {
-            "peak_freq_hz": 24.56,
-            "peak_amp_mrad": 0.12687,
-            "peak_db_ref_1mrad": -17.93
+            "peak_freq_hz": 3.14,
+            "peak_amp_mrad": 0.10015,
+            "peak_db_ref_1mrad": -19.99
           },
           "J6": {
-            "peak_freq_hz": 3.23,
-            "peak_amp_mrad": 0.4662,
-            "peak_db_ref_1mrad": -6.63
+            "peak_freq_hz": 3.08,
+            "peak_amp_mrad": 0.4564,
+            "peak_db_ref_1mrad": -6.81
           }
         }
       },
       "open_shaped": {
-        "tcp_vib_rms_mm": 0.4161,
-        "tcp_vib_peak_mm": 1.3193,
-        "tcp_post_stop_vib_peak_mm": 0.3746,
-        "contour_xy_rms_mm": 0.2422,
-        "contour_xy_max_mm": 1.2557,
-        "contour_xy_p95_mm": 0.5501,
+        "tcp_vib_rms_mm": 1.7428,
+        "tcp_vib_peak_mm": 3.137,
+        "tcp_post_stop_vib_peak_mm": 1.8772,
+        "contour_xy_rms_mm": 0.7935,
+        "contour_xy_max_mm": 4.7324,
+        "contour_xy_p95_mm": 1.4775,
         "fft_peaks_6joints": {
           "J1": {
             "peak_freq_hz": 5.53,
-            "peak_amp_mrad": 0.05765,
-            "peak_db_ref_1mrad": -24.78
+            "peak_amp_mrad": 0.05882,
+            "peak_db_ref_1mrad": -24.61
           },
           "J2": {
-            "peak_freq_hz": 3.64,
-            "peak_amp_mrad": 0.17715,
-            "peak_db_ref_1mrad": -15.03
+            "peak_freq_hz": 3.14,
+            "peak_amp_mrad": 0.11397,
+            "peak_db_ref_1mrad": -18.86
           },
           "J3": {
-            "peak_freq_hz": 3.67,
-            "peak_amp_mrad": 0.04645,
-            "peak_db_ref_1mrad": -26.66
+            "peak_freq_hz": 3.14,
+            "peak_amp_mrad": 0.08537,
+            "peak_db_ref_1mrad": -21.37
           },
           "J4": {
-            "peak_freq_hz": 4.01,
-            "peak_amp_mrad": 0.02013,
-            "peak_db_ref_1mrad": -33.92
+            "peak_freq_hz": 3.08,
+            "peak_amp_mrad": 0.01926,
+            "peak_db_ref_1mrad": -34.31
           },
           "J5": {
             "peak_freq_hz": 3.14,
-            "peak_amp_mrad": 0.05937,
-            "peak_db_ref_1mrad": -24.53
+            "peak_amp_mrad": 0.09527,
+            "peak_db_ref_1mrad": -20.42
           },
           "J6": {
-            "peak_freq_hz": 3.79,
-            "peak_amp_mrad": 0.07063,
-            "peak_db_ref_1mrad": -23.02
+            "peak_freq_hz": 3.39,
+            "peak_amp_mrad": 0.07709,
+            "peak_db_ref_1mrad": -22.26
           }
         }
       },
       "pa7_full": {
-        "tcp_vib_rms_mm": 0.038,
-        "tcp_vib_peak_mm": 0.1304,
-        "tcp_post_stop_vib_peak_mm": 0.0151,
-        "contour_xy_rms_mm": 0.163,
-        "contour_xy_max_mm": 0.9667,
-        "contour_xy_p95_mm": 0.396,
+        "tcp_vib_rms_mm": 0.154,
+        "tcp_vib_peak_mm": 0.4868,
+        "tcp_post_stop_vib_peak_mm": 0.1632,
+        "contour_xy_rms_mm": 0.4911,
+        "contour_xy_max_mm": 3.5815,
+        "contour_xy_p95_mm": 0.9321,
         "fft_peaks_6joints": {
           "J1": {
-            "peak_freq_hz": 5.53,
-            "peak_amp_mrad": 0.00957,
-            "peak_db_ref_1mrad": -40.38
+            "peak_freq_hz": 3.08,
+            "peak_amp_mrad": 0.01233,
+            "peak_db_ref_1mrad": -38.18
           },
           "J2": {
             "peak_freq_hz": 3.14,
-            "peak_amp_mrad": 0.04156,
-            "peak_db_ref_1mrad": -27.63
+            "peak_amp_mrad": 0.0629,
+            "peak_db_ref_1mrad": -24.03
           },
           "J3": {
-            "peak_freq_hz": 3.14,
-            "peak_amp_mrad": 0.0378,
-            "peak_db_ref_1mrad": -28.45
+            "peak_freq_hz": 3.67,
+            "peak_amp_mrad": 0.05316,
+            "peak_db_ref_1mrad": -25.49
           },
           "J4": {
-            "peak_freq_hz": 3.2,
-            "peak_amp_mrad": 0.00981,
-            "peak_db_ref_1mrad": -40.17
+            "peak_freq_hz": 3.08,
+            "peak_amp_mrad": 0.01672,
+            "peak_db_ref_1mrad": -35.53
           },
           "J5": {
-            "peak_freq_hz": 3.14,
-            "peak_amp_mrad": 0.05284,
-            "peak_db_ref_1mrad": -25.54
+            "peak_freq_hz": 3.33,
+            "peak_amp_mrad": 0.07087,
+            "peak_db_ref_1mrad": -22.99
           },
           "J6": {
-            "peak_freq_hz": 3.2,
-            "peak_amp_mrad": 0.02859,
-            "peak_db_ref_1mrad": -30.88
+            "peak_freq_hz": 3.39,
+            "peak_amp_mrad": 0.06382,
+            "peak_db_ref_1mrad": -23.9
           }
         }
       },
       "improvement_pa7_vs_baseline": {
-        "tcp_vib_rms_reduction_pct": 96.4,
-        "tcp_vib_peak_reduction_pct": 98.82,
-        "contour_xy_rms_reduction_pct": 76.1,
+        "tcp_vib_rms_reduction_pct": 91.6,
+        "tcp_vib_peak_reduction_pct": 93.83,
+        "contour_xy_rms_reduction_pct": 29.34,
         "fft_peak_attenuation_db": {
-          "J1": 33.89,
-          "J2": 17.57,
-          "J3": 22.95,
-          "J4": 21.83,
-          "J5": 7.61,
-          "J6": 24.25
+          "J1": 25.96,
+          "J2": 12.81,
+          "J3": 13.58,
+          "J4": 9.71,
+          "J5": 3.0,
+          "J6": 17.09
         }
       }
     },
@@ -306,146 +308,146 @@
       "t_raw_excel_s": 29.237,
       "t_write_sim_s": 29.237,
       "v_tcp_peak_mm_s": 112.9,
-      "ik_fk_max_err_mm": 3.599e-13,
+      "ik_fk_max_err_mm": 2.43e-13,
       "baseline": {
-        "tcp_vib_rms_mm": 0.7416,
-        "tcp_vib_peak_mm": 7.4617,
-        "tcp_post_stop_vib_peak_mm": 0.3937,
-        "contour_xy_rms_mm": 0.4441,
-        "contour_xy_max_mm": 4.4864,
-        "contour_xy_p95_mm": 0.7822,
+        "tcp_vib_rms_mm": 1.803,
+        "tcp_vib_peak_mm": 6.096,
+        "tcp_post_stop_vib_peak_mm": 1.7883,
+        "contour_xy_rms_mm": 0.8717,
+        "contour_xy_max_mm": 4.4529,
+        "contour_xy_p95_mm": 1.3139,
         "fft_peaks_6joints": {
           "J1": {
-            "peak_freq_hz": 13.11,
-            "peak_amp_mrad": 0.36833,
-            "peak_db_ref_1mrad": -8.68
+            "peak_freq_hz": 11.63,
+            "peak_amp_mrad": 0.29503,
+            "peak_db_ref_1mrad": -10.6
           },
           "J2": {
-            "peak_freq_hz": 6.05,
-            "peak_amp_mrad": 0.11471,
-            "peak_db_ref_1mrad": -18.81
+            "peak_freq_hz": 13.42,
+            "peak_amp_mrad": 0.05932,
+            "peak_db_ref_1mrad": -24.54
           },
           "J3": {
-            "peak_freq_hz": 22.64,
-            "peak_amp_mrad": 0.10256,
-            "peak_db_ref_1mrad": -19.78
+            "peak_freq_hz": 21.83,
+            "peak_amp_mrad": 0.06037,
+            "peak_db_ref_1mrad": -24.38
           },
           "J4": {
-            "peak_freq_hz": 3.79,
-            "peak_amp_mrad": 0.06986,
-            "peak_db_ref_1mrad": -23.12
+            "peak_freq_hz": 3.51,
+            "peak_amp_mrad": 0.06829,
+            "peak_db_ref_1mrad": -23.31
           },
           "J5": {
-            "peak_freq_hz": 44.78,
-            "peak_amp_mrad": 0.06251,
-            "peak_db_ref_1mrad": -24.08
+            "peak_freq_hz": 3.28,
+            "peak_amp_mrad": 0.04909,
+            "peak_db_ref_1mrad": -26.18
           },
           "J6": {
             "peak_freq_hz": 3.31,
-            "peak_amp_mrad": 0.81566,
-            "peak_db_ref_1mrad": -1.77
+            "peak_amp_mrad": 0.82326,
+            "peak_db_ref_1mrad": -1.69
           }
         }
       },
       "open_shaped": {
-        "tcp_vib_rms_mm": 0.4316,
-        "tcp_vib_peak_mm": 1.6191,
-        "tcp_post_stop_vib_peak_mm": 0.4207,
-        "contour_xy_rms_mm": 0.198,
-        "contour_xy_max_mm": 0.9654,
-        "contour_xy_p95_mm": 0.4097,
+        "tcp_vib_rms_mm": 1.7316,
+        "tcp_vib_peak_mm": 2.7956,
+        "tcp_post_stop_vib_peak_mm": 1.8241,
+        "contour_xy_rms_mm": 0.8288,
+        "contour_xy_max_mm": 3.5532,
+        "contour_xy_p95_mm": 1.3043,
         "fft_peaks_6joints": {
           "J1": {
             "peak_freq_hz": 3.01,
-            "peak_amp_mrad": 0.08508,
-            "peak_db_ref_1mrad": -21.4
+            "peak_amp_mrad": 0.09397,
+            "peak_db_ref_1mrad": -20.54
           },
           "J2": {
-            "peak_freq_hz": 5.07,
-            "peak_amp_mrad": 0.09718,
-            "peak_db_ref_1mrad": -20.25
+            "peak_freq_hz": 3.24,
+            "peak_amp_mrad": 0.03762,
+            "peak_db_ref_1mrad": -28.49
           },
           "J3": {
-            "peak_freq_hz": 3.75,
-            "peak_amp_mrad": 0.02305,
-            "peak_db_ref_1mrad": -32.75
-          },
-          "J4": {
-            "peak_freq_hz": 3.35,
-            "peak_amp_mrad": 0.04582,
-            "peak_db_ref_1mrad": -26.78
-          },
-          "J5": {
-            "peak_freq_hz": 3.92,
-            "peak_amp_mrad": 0.03165,
+            "peak_freq_hz": 4.49,
+            "peak_amp_mrad": 0.03168,
             "peak_db_ref_1mrad": -29.99
           },
+          "J4": {
+            "peak_freq_hz": 3.11,
+            "peak_amp_mrad": 0.0632,
+            "peak_db_ref_1mrad": -23.99
+          },
+          "J5": {
+            "peak_freq_hz": 3.28,
+            "peak_amp_mrad": 0.04028,
+            "peak_db_ref_1mrad": -27.9
+          },
           "J6": {
-            "peak_freq_hz": 13.15,
-            "peak_amp_mrad": 0.0694,
-            "peak_db_ref_1mrad": -23.17
+            "peak_freq_hz": 3.35,
+            "peak_amp_mrad": 0.07101,
+            "peak_db_ref_1mrad": -22.97
           }
         }
       },
       "pa7_full": {
-        "tcp_vib_rms_mm": 0.0388,
-        "tcp_vib_peak_mm": 0.1582,
-        "tcp_post_stop_vib_peak_mm": 0.0115,
-        "contour_xy_rms_mm": 0.13,
-        "contour_xy_max_mm": 0.7346,
-        "contour_xy_p95_mm": 0.2749,
+        "tcp_vib_rms_mm": 0.1452,
+        "tcp_vib_peak_mm": 0.5861,
+        "tcp_post_stop_vib_peak_mm": 0.2271,
+        "contour_xy_rms_mm": 0.2729,
+        "contour_xy_max_mm": 2.3223,
+        "contour_xy_p95_mm": 0.4255,
         "fft_peaks_6joints": {
           "J1": {
-            "peak_freq_hz": 3.01,
-            "peak_amp_mrad": 0.02196,
-            "peak_db_ref_1mrad": -33.17
+            "peak_freq_hz": 3.14,
+            "peak_amp_mrad": 0.0305,
+            "peak_db_ref_1mrad": -30.31
           },
           "J2": {
             "peak_freq_hz": 3.24,
-            "peak_amp_mrad": 0.01442,
-            "peak_db_ref_1mrad": -36.82
+            "peak_amp_mrad": 0.01896,
+            "peak_db_ref_1mrad": -34.44
           },
           "J3": {
             "peak_freq_hz": 3.01,
-            "peak_amp_mrad": 0.01479,
-            "peak_db_ref_1mrad": -36.6
+            "peak_amp_mrad": 0.02076,
+            "peak_db_ref_1mrad": -33.66
           },
           "J4": {
-            "peak_freq_hz": 3.01,
-            "peak_amp_mrad": 0.03556,
-            "peak_db_ref_1mrad": -28.98
+            "peak_freq_hz": 3.11,
+            "peak_amp_mrad": 0.04837,
+            "peak_db_ref_1mrad": -26.31
           },
           "J5": {
-            "peak_freq_hz": 3.24,
-            "peak_amp_mrad": 0.01814,
-            "peak_db_ref_1mrad": -34.83
+            "peak_freq_hz": 3.31,
+            "peak_amp_mrad": 0.03358,
+            "peak_db_ref_1mrad": -29.48
           },
           "J6": {
-            "peak_freq_hz": 3.01,
-            "peak_amp_mrad": 0.05432,
-            "peak_db_ref_1mrad": -25.3
+            "peak_freq_hz": 13.18,
+            "peak_amp_mrad": 0.05748,
+            "peak_db_ref_1mrad": -24.81
           }
         }
       },
       "improvement_pa7_vs_baseline": {
-        "tcp_vib_rms_reduction_pct": 94.77,
-        "tcp_vib_peak_reduction_pct": 97.88,
-        "contour_xy_rms_reduction_pct": 70.73,
+        "tcp_vib_rms_reduction_pct": 91.95,
+        "tcp_vib_peak_reduction_pct": 90.39,
+        "contour_xy_rms_reduction_pct": 68.69,
         "fft_peak_attenuation_db": {
-          "J1": 24.49,
-          "J2": 18.01,
-          "J3": 16.82,
-          "J4": 5.86,
-          "J5": 10.75,
-          "J6": 23.53
+          "J1": 19.71,
+          "J2": 9.9,
+          "J3": 9.28,
+          "J4": 3.0,
+          "J5": 3.3,
+          "J6": 23.12
         }
       }
     }
   },
   "summary_across_3_letters": {
-    "mean_tcp_vib_rms_reduction_pct": 96.06,
-    "mean_tcp_vib_peak_reduction_pct": 98.5,
-    "max_pa7_tcp_vib_rms_mm": 0.0453,
-    "max_pa7_tcp_vib_peak_mm": 0.1582
+    "mean_tcp_vib_rms_reduction_pct": 92.47,
+    "mean_tcp_vib_peak_reduction_pct": 93.45,
+    "max_pa7_tcp_vib_rms_mm": 0.154,
+    "max_pa7_tcp_vib_peak_mm": 0.5861
   }
 }

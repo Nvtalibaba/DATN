@@ -40,7 +40,7 @@
 #define LQR_INT_CLAMP_RAD_S         (0.75f)
 #define LQR_STRIBECK_VS_RAD_S       (0.035f)
 #define LQR_BRAKE_PRELOAD_MS        (35u)
-#define LQR_BRAKE_CAT1_ENA_HOLD_MS  (25u)
+#define LQR_BRAKE_CAT1_ENA_HOLD_MS  (70u)
 
 /* Chuan he goc DH thong_so_robot.py [Ban v20]: Q_HOME_DO = (0, +90, 0, 0, -90, 0) deg */
 static const float LQR_Q_HOME_DH_DEG[6]     = {0.0f, 90.0f, 0.0f, 0.0f, -90.0f, 0.0f};
@@ -60,7 +60,7 @@ static const float LQR_GEAR_RATIO[6]        = {18.000000f, 70.000000f, 100.00000
 static const float LQR_J_ROTOR_REFL_KGM2[6] = {0.017250f, 0.342420f, 0.593000f, 0.055428f, 0.022332f, 0.000028f};
 static const float LQR_M_KP_CAP_KGM2[6]     = {0.134550f, 1.301196f, 4.625400f, 0.432338f, 0.174190f, 0.000218f};
 static const float LQR_M_KD_CAP_KGM2[6]     = {0.134550f, 1.301196f, 4.625400f, 0.432338f, 0.174190f, 0.000218f};
-static const float LQR_TAU_LIMIT_NM[6]      = {22.500000f, 128.000000f, 110.000000f, 41.500000f, 26.500000f, 0.850000f};
+static const float LQR_TAU_LIMIT_NM[6]      = {22.500000f, 128.000000f, 54.000000f, 30.000000f, 26.500000f, 0.850000f};
 static const float LQR_DAMPING_NMS_RAD[6]   = {1.850000f, 4.200000f, 3.100000f, 0.680000f, 0.320000f, 0.015000f};
 static const float LQR_FRICTION_NM[6]       = {0.480000f, 1.850000f, 1.420000f, 0.360000f, 0.240000f, 0.012000f};
 static const float LQR_STRIBECK_PEAK_NM[6]  = {0.140000f, 0.450000f, 0.360000f, 0.095000f, 0.065000f, 0.004000f};

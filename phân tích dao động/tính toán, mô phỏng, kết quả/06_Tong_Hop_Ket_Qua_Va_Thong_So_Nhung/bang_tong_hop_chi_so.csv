@@ -1,17 +1,23 @@
 ﻿Phan_He,Chi_So,Truoc_Hoac_Danh_Dinh,Sau_PA7_Hoac_Khuyen_Nghi,Ket_Luan_Cai_Thien
-01. Vật lý CAD & DH,Tổng khối lượng robot (29 chi tiết),17.9933 kg (5.221 Al + 12.772 mua ngoài),"DH: a=(55,330,0..), d=(134,0,0,373,0,258) mm",Khớp CAD->DH 0.0068 mm
+01. Vật lý CAD & DH,Tổng khối lượng robot (29 chi tiết),17.9933 kg (5.221 Al + 12.772 mua ngoài),"DH: a=(55,330,0..), d=(134,0,0,373,0,258) mm",Khớp CAD->DH 0.0068 mm; J2 T_R=128 N·m
 01. Vật lý CAD & DH,Tỉ số lệch quán tính Khớp 1 (r_J1),62.25:1 (Viết),147.57:1 (Vươn xa),Vượt ngưỡng 10:1 -> nguyên nhân lắc K1
 02. Phân tích Modal,"6 Tần số riêng tại Home (0,90,0,0,-90,0)","[13.561, 14.489, 27.608, 76.053, 99.221, 223.669] Hz",Mode 1..3: 13.56 / 14.49 / 27.61 Hz,Khớp 12-DOF sai lệch < 1.0%
 02. Phân tích Modal,6 Tần số riêng tại vùng viết thư pháp,"[12.252, 14.539, 25.79, 74.76, 101.821, 223.669] Hz","Mode 1 (J1)=12.25 Hz, Mode 2 (J2+J3)=14.54 Hz",Mode 3 (J3)=25.79 Hz
 02. Phân tích Modal,Biến thiên tần số Mode 1 (Δf/fn),±21.27% (Mặt phẳng viết),±45.86% (Toàn không gian),Bắt buộc dùng EI 5% / ZVD + LQR
 02. Phân tích Modal,Tần số uốn dầm Al 6061-T6 (Euler-Bernoulli),Link 2 = 113.52 Hz,Link 3 = 110.08 Hz,Cao gấp 8-9x khớp -> đàn hồi tập trung khớp
 03. Cộng hưởng bước,Tần số cộng hưởng bước f0 (K1 / K2 / K3),28.12 / 109.97 / 149.32 Hz,Khớp tốc độ 2.7-2.8°/s (f0) & 1.3-1.4°/s (f0/2),Giải thích tiếng kêu 'ặc ặc' K2/K3
-03. Cộng hưởng bước,Tối ưu vi bước Driver HBS57,400 PPR (gợn bước 38.3% T_h),"4000 PPR (gợn bước 3.9% T_h, -20.1 dB)","Khớp 1:1 Encoder 4000 CPR, DDA 12.5 RPS"
-03. Cộng hưởng bước,"Chatter Stick-Slip K2 (v=2.6°/s, SD64 7')","400 PPR: σ_v=14.38%, Δτ=15.13 Nm","4000 PPR+LQR: σ_v=0.79%, Δτ=0.92 Nm",Triệt tiêu va đập răng gây 'ặc ặc'
-03. Cộng hưởng bước,Đỉnh cộng hưởng K3 (Step + KTE 2x/4x),400 PPR: 0.822 mm,4000 PPR+Notch+LQR: 0.063 mm,Giảm -92.33%
-04. So sánh 7 PA,Rung dư danh định (Δf=0%) PA1 vs PA7,PA1: 0.7217 mm (100%),PA7: 0.0249 mm (3.45%),Giảm -96.55%
-04. So sánh 7 PA,Rung dư xấu nhất (±20% lệch tần) PA1 vs PA7,PA1: 150.8% (ZV vỡ 44.67%),PA7: 3.52% (Ts=618.0 ms),"Bền vững toàn mặt phẳng viết, WCET 8.40 µs"
-05. Thư pháp thật,Chữ A.xlsx — Rung đàn hồi TCP (RMS / Peak),1.514 / 12.8633 mm,0.0453 / 0.1547 mm,Giảm RMS -97.01% / Peak -98.8%
-05. Thư pháp thật,Chữ Đ.xlsx — Rung đàn hồi TCP (RMS / Peak),1.0565 / 11.0488 mm,0.038 / 0.1304 mm,Giảm RMS -96.4% / Peak -98.82%
-05. Thư pháp thật,Chữ X.xlsx — Rung đàn hồi TCP (RMS / Peak),0.7416 / 7.4617 mm,0.0388 / 0.1582 mm,Giảm RMS -94.77% / Peak -97.88%
-05. Thư pháp thật,"Suy giảm phổ FFT đỉnh (Chữ X, J1/J2/J3)","Đỉnh tại f1=12.25, f2=14.54, f3=25.79 Hz","J1:-24.49 dB, J2:-18.01 dB, J3:-16.82 dB",Triệt sâu cả 3 mode cộng hưởng chính
+03. Cộng hưởng bước,Tối ưu vi bước Driver HBS57,400 PPR (gợn bước 38.3% T_h),"4000 PPR (gợn bước 3.9% T_h, -19.78 dB)","Khớp 1:1 Encoder 4000 CPR, DDA 12.5 RPS"
+03. Cộng hưởng bước,"Chatter Stick-Slip K2 (v=2.6°/s, SD64 7')","400 PPR: σ_v=14.41%, Δτ=11.32 N·m","4000 PPR+LQR: σ_v=2.46%, Δτ=1.45 N·m",2-mass collocated ĐL III Newton triệt chatter
+03. Cộng hưởng bước,Đỉnh cộng hưởng K3 (Step + KTE 2x/4x),400 PPR: 0.822 mm,4000 PPR+Notch+LQR: 0.194 mm,Giảm -76.44%
+04. So sánh 7 PA,Rung dư danh định (Δf=0%) PA1 vs PA7,PA1: 0.7684 mm (100%),PA7: 0.0229 mm (2.98%),Giảm -97.02%
+04. So sánh 7 PA,Rung dư xấu nhất (±20% lệch tần) PA1 vs PA7,PA1: 166.71% (ZV vỡ 34.47%),"PA7: 0.77% (Ts_AC=621.0 ms, e_ss=0.0791 mm)","Bền vững toàn bàn viết; PA7 lọc 8.40 µs; Full v518 HIL (COM8) 45,0 µs (4.5% ISR)"
+05. Thư pháp thật,Chữ A.xlsx — Rung đàn hồi TCP (RMS / Peak),2.1056 / 12.3369 mm,0.1295 / 0.4764 mm,Giảm RMS -93.85% / Peak -96.14%
+05. Thư pháp thật,Chữ Đ.xlsx — Rung đàn hồi TCP (RMS / Peak),1.8327 / 7.8879 mm,0.154 / 0.4868 mm,Giảm RMS -91.6% / Peak -93.83%
+05. Thư pháp thật,Chữ X.xlsx — Rung đàn hồi TCP (RMS / Peak),1.803 / 6.096 mm,0.1452 / 0.5861 mm,Giảm RMS -91.95% / Peak -90.39%
+05. Thư pháp thật,"Suy giảm phổ FFT đỉnh (Chữ X, J1/J2/J3)","Đỉnh tại f1=12.25, f2=14.54, f3=25.79 Hz (+K3 16.60 Hz)","J1:-19.71 dB, J2:-9.9 dB, J3:-9.28 dB",2-mass collocated ĐL III Newton triệt sâu 3 mode
+07. Ổn định Lyapunov,"Chứng minh liên tục & rời rạc 1 kHz (24-st Collocated, 0 Skyhook)",4/4 tư thế + 8/8 góc cực trị; res_c=1.71e-12 < 1e-11,λ_min(P)=1.063e-04>0; ρ(Ad)=0.994155<1; res_d=1.20e-13,Hurwitz 100% 0-skyhook; ISS 1x=2.3635 mm (12-st: 0.3634 mm)
+07. Monte Carlo 5000,"Chứng nhận 5.000 mẫu bất định đồng thời (Full BL2=7', 1.0x fc, 7-factor Sobol)","Unshaped: Mean=1.3016, P99=2.305, Max=2.4706 mm (<0.50: 0.24%)","PA7 Đỉnh: Mean=0.0969, P99=0.2033, Max=0.2227 mm (AC P99=0.2961 mm)","Đạt 100.0% <0.50 mm, 89.06% <0.15 mm; 99% CI [99.89%, 100.00%]"
+08. Vùng viết 225 tư thế,Quét 15×15=225 tư thế bàn viết (220..480 × ±220 mm),"f1=9.761–18.608 Hz (±31.15%), f2=12.432–21.771 Hz, r_J1=19.768–98.17",PA7 2-Mode EI 5% cố định: Max V=2.179% << 5% (ZV max 85.138%),"Đạt 225/225 (100.0%) < 5% cả Mode 1 & 2, 0 đổi tham số"
+08. FRF Bode 1–300 Hz,"Suy giảm MIMO TCP & Biên ổn định Collocated v518 (0 Skyhook, Td=1.2 ms)",OL peaks f1/f2/f3: +21.43/+24.54/+16.18 dB; OL PM=3.36°/4.88°/8.29°,PA7 MIMO: -51.19/-71.54/-18.45 dB; Collocated Td=1.2ms (1.0xKd FW) PM=78.5°/77.56°/89.24°,FW thực 1.0xKd: GM=5.23/10.01/9.11 dB (min 5.2 dB); v514 Mode 1U dwell J1×0.40 nâng GM_J1 lên 12.9 dB
+09. Bù võng đàn hồi 225 tư thế,"Độ võng tĩnh trục Z đầu bút δ_Z(x,y) trên 225 tư thế","Trước bù: -1.58405..-0.45458 mm (RMS=0.92801 mm, ΔZ=1.12947 mm)","Sau bù α=0.985 (kẹp ±0.35°): RMS=0.0145 mm, Max=0.02778 mm, ΔZ=0.02476 mm",Giảm -98.44% RMS δ_Z (>95%); 0/225 chạm kẹp; bền vững CSF-17 (-98.79%)
+09. Backlash + LuGre & ISO 9283,"Chỉ tiêu ISO 9283 (AT / CO / RMS_Z / ST) — ĐL III Newton (-1.0*tau_el, v509)","C1 Baseline: AT=2.0018, CO=1.02, RMS_Z=1.2655 mm, ST=550.0 ms","C4 Hybrid v518: AT=0.6171, CO=0.15, RMS_Z=0.057 mm, ST15=550.0 ms (ST10=550.0 ms)","Giảm vs C1: AT -69.17%, CO -85.29%, RMS_Z -95.5% (Full v518 HIL (COM8) 45,0 µs (4.5% ISR))"

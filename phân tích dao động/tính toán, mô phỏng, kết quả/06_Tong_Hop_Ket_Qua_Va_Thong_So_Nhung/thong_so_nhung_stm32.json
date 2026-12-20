@@ -1,8 +1,8 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.1.0",
   "target_firmware_branch": "E:\\DATN\\code\\STM32\\lqr_enocder",
   "mcu": "STM32H723ZGT6 @ 550 MHz (Cortex-M7 DP-FPU + CORDIC + TIM8 DMA1 + 6x TI12 Encoder)",
-  "selected_anti_vibration_method": "PA7: S-Curve 7 pha + EI 5% (hoặc ZVD thích nghi) + Biquad Notch + LQR Encoder 4000 CPR",
+  "selected_anti_vibration_method": "PA7: S-Curve 7 pha + EI 5% (hoặc ZVD thích nghi) + Biquad Notch (K3 3 tầng) + LQR Encoder 4000 CPR",
   "driver_and_microstep_config": {
     "driver": "Leadshine HBS57 @ 45..54 VDC",
     "recommended_step_ppr": 4000,
@@ -103,14 +103,14 @@
       "name": "EI_5pct(fn1)",
       "num_impulses": 3,
       "amplitudes": [
-        0.292101,
-        0.473494,
-        0.234405
+        0.293142,
+        0.471618,
+        0.235241
       ],
       "amplitudes_q31": [
-        627281403,
-        1016820437,
-        503381808
+        629516729,
+        1012791304,
+        505175615
       ],
       "q31_sum": 2147483648,
       "delays_ms": [
@@ -129,7 +129,7 @@
         41
       ],
       "total_duration_ms": 81.669,
-      "group_delay_ms": 38.479
+      "group_delay_ms": 38.47
     },
     "TwoMode_ZVD_mode1_mode2": {
       "name": "ZVD(fn1)*ZVD(fn2)",
@@ -192,10 +192,80 @@
       ],
       "total_duration_ms": 150.492,
       "group_delay_ms": 71.111
+    },
+    "TwoMode_EI5_table_wide_225poses": {
+      "name": "EI_5pct(fn1)*EI_5pct(18.5Hz)",
+      "num_impulses": 9,
+      "amplitudes": [
+        0.085932,
+        0.138251,
+        0.138251,
+        0.068959,
+        0.222423,
+        0.068959,
+        0.110944,
+        0.110944,
+        0.055338
+      ],
+      "amplitudes_q31": [
+        184537522,
+        296891233,
+        296891233,
+        148087973,
+        477650309,
+        148087973,
+        238249763,
+        238249763,
+        118837879
+      ],
+      "q31_sum": 2147483648,
+      "delays_ms": [
+        0.0,
+        27.044,
+        40.835,
+        54.087,
+        67.878,
+        81.669,
+        94.922,
+        108.713,
+        135.757
+      ],
+      "delays_ticks_1khz": [
+        0,
+        27,
+        41,
+        54,
+        68,
+        82,
+        95,
+        109,
+        136
+      ],
+      "delays_ticks_500hz": [
+        0,
+        14,
+        20,
+        27,
+        34,
+        41,
+        47,
+        54,
+        68
+      ],
+      "total_duration_ms": 135.757,
+      "group_delay_ms": 63.948
     }
   },
   "biquad_notch_k1_k2_k3": {
     "topology": "Direct Form II Transposed: y[n]=b0*x[n]+s1; s1=b1*x[n]-a1*y[n]+s2; s2=b2*x[n]-a2*y[n]",
+    "notch_stages_per_axis": [
+      1,
+      1,
+      3,
+      0,
+      0,
+      0
+    ],
     "fs_1000hz_isr": {
       "K1_notch_mode1": {
         "f0_hz": 12.252,
@@ -216,6 +286,16 @@
         "b2": 0.98996568,
         "a1": -1.9716758,
         "a2": 0.97993137
+      },
+      "K3_notch_j3_local_16p60hz": {
+        "f0_hz": 16.6,
+        "Q": 4.5,
+        "fs_hz": 1000.0,
+        "b0": 0.9885643,
+        "b1": -1.96638408,
+        "b2": 0.9885643,
+        "a1": -1.96638408,
+        "a2": 0.9771286
       },
       "K3_notch_mode2": {
         "f0_hz": 14.539,
@@ -259,6 +339,16 @@
         "a1": -1.92779515,
         "a2": 0.9604239
       },
+      "K3_notch_j3_local_16p60hz": {
+        "f0_hz": 16.6,
+        "Q": 4.5,
+        "fs_hz": 500.0,
+        "b0": 0.97750732,
+        "b1": -1.91263273,
+        "b2": 0.97750732,
+        "a1": -1.91263273,
+        "a2": 0.95501464
+      },
       "K3_notch_mode2": {
         "f0_hz": 14.539,
         "Q": 4.5,
@@ -284,6 +374,7 @@
   "lqr_encoder_6dof_gains": [
     {
       "joint": "J1",
+      "role": "academic_heuristic_ref",
       "gear_ratio": 18.0,
       "encoder_counts_per_deg": 200.0,
       "encoder_counts_per_rad": 11459.16,
@@ -291,14 +382,15 @@
       "Kd_nms_per_rad": 108.241,
       "Ki_nm_per_rad_s": 865.93,
       "tau_rated_datasheet_TN_nm": 22.5,
-      "tau_peak_datasheet_TR_nm": 45.0,
+      "tau_peak_datasheet_TR_nm": 22.5,
       "tau_lqr_clamp_recommended_nm": 22.5,
       "friction_feedforward_fc_nm": 0.48,
-      "friction_feedforward_fs_nm": 0.744,
-      "v_stribeck_rad_s": 0.015
+      "friction_feedforward_fs_nm": 0.62,
+      "v_stribeck_rad_s": 0.035
     },
     {
       "joint": "J2",
+      "role": "academic_heuristic_ref",
       "gear_ratio": 70.0,
       "encoder_counts_per_deg": 777.7778,
       "encoder_counts_per_rad": 44563.38,
@@ -306,14 +398,16 @@
       "Kd_nms_per_rad": 154.872,
       "Ki_nm_per_rad_s": 1238.98,
       "tau_rated_datasheet_TN_nm": 46.0,
-      "tau_peak_datasheet_TR_nm": 82.8,
-      "tau_lqr_clamp_recommended_nm": 82.8,
+      "tau_peak_datasheet_TR_nm": 128.0,
+      "tau_lqr_clamp_recommended_nm": 128.0,
       "friction_feedforward_fc_nm": 1.85,
-      "friction_feedforward_fs_nm": 2.96,
-      "v_stribeck_rad_s": 0.012
+      "friction_feedforward_fs_nm": 2.3,
+      "v_stribeck_rad_s": 0.03,
+      "tau_peak_conservative_ref_nm": 82.8
     },
     {
       "joint": "J3",
+      "role": "academic_heuristic_ref",
       "gear_ratio": 100.0,
       "encoder_counts_per_deg": 1111.1111,
       "encoder_counts_per_rad": 63661.98,
@@ -324,11 +418,12 @@
       "tau_peak_datasheet_TR_nm": 54.0,
       "tau_lqr_clamp_recommended_nm": 54.0,
       "friction_feedforward_fc_nm": 1.42,
-      "friction_feedforward_fs_nm": 2.2436,
-      "v_stribeck_rad_s": 0.014
+      "friction_feedforward_fs_nm": 1.78,
+      "v_stribeck_rad_s": 0.028
     },
     {
       "joint": "J4",
+      "role": "academic_heuristic_ref",
       "gear_ratio": 33.0,
       "encoder_counts_per_deg": 366.6667,
       "encoder_counts_per_rad": 21008.45,
@@ -339,11 +434,12 @@
       "tau_peak_datasheet_TR_nm": 30.0,
       "tau_lqr_clamp_recommended_nm": 30.0,
       "friction_feedforward_fc_nm": 0.36,
-      "friction_feedforward_fs_nm": 0.522,
-      "v_stribeck_rad_s": 0.02
+      "friction_feedforward_fs_nm": 0.455,
+      "v_stribeck_rad_s": 0.04
     },
     {
       "joint": "J5",
+      "role": "academic_heuristic_ref",
       "gear_ratio": 21.0,
       "encoder_counts_per_deg": 233.3333,
       "encoder_counts_per_rad": 13369.02,
@@ -354,11 +450,12 @@
       "tau_peak_datasheet_TR_nm": 30.0,
       "tau_lqr_clamp_recommended_nm": 26.5,
       "friction_feedforward_fc_nm": 0.24,
-      "friction_feedforward_fs_nm": 0.348,
-      "v_stribeck_rad_s": 0.022
+      "friction_feedforward_fs_nm": 0.305,
+      "v_stribeck_rad_s": 0.045
     },
     {
       "joint": "J6",
+      "role": "academic_heuristic_ref",
       "gear_ratio": 1.0,
       "encoder_counts_per_deg": 11.1111,
       "encoder_counts_per_rad": 636.62,
@@ -366,11 +463,115 @@
       "Kd_nms_per_rad": 0.053,
       "Ki_nm_per_rad_s": 0.42,
       "tau_rated_datasheet_TN_nm": 0.85,
-      "tau_peak_datasheet_TR_nm": 1.2,
+      "tau_peak_datasheet_TR_nm": 0.85,
       "tau_lqr_clamp_recommended_nm": 0.85,
       "friction_feedforward_fc_nm": 0.012,
-      "friction_feedforward_fs_nm": 0.0162,
-      "v_stribeck_rad_s": 0.03
+      "friction_feedforward_fs_nm": 0.016,
+      "v_stribeck_rad_s": 0.055
+    }
+  ],
+  "lqr_stm32_v509_runtime_gains": [
+    {
+      "joint": "J1",
+      "role": "stm32_v518_runtime_collocated",
+      "M_diag_writing_kgm2": 1.123642,
+      "M_ctrl_writing_kgm2": 1.141692,
+      "M_kp_cap_kgm2": 0.13455,
+      "M_kd_cap_kgm2": 0.13455,
+      "Kp_low_nm_per_rad": 87.182,
+      "Kd_low_nms_per_rad": 14.0843,
+      "Ki_low_nm_per_rad_s": 134.822,
+      "Kp_high_nm_per_rad": 169.533,
+      "Kd_high_nms_per_rad": 14.1278,
+      "Ki_high_nm_per_rad_s": 181.877,
+      "kd_lpf_alpha": 0.5892,
+      "tau_peak_datasheet_TR_nm": 22.5,
+      "effective_tau_cap_nm": 22.5
+    },
+    {
+      "joint": "J2",
+      "role": "stm32_v518_runtime_collocated",
+      "M_diag_writing_kgm2": 1.192648,
+      "M_ctrl_writing_kgm2": 1.539568,
+      "M_kp_cap_kgm2": 1.301196,
+      "M_kd_cap_kgm2": 1.301196,
+      "Kp_low_nm_per_rad": 2965.061,
+      "Kd_low_nms_per_rad": 98.927,
+      "Ki_low_nm_per_rad_s": 18330.883,
+      "Kp_high_nm_per_rad": 2149.608,
+      "Kd_high_nms_per_rad": 99.7688,
+      "Ki_high_nm_per_rad_s": 9054.358,
+      "kd_lpf_alpha": 0.6091,
+      "tau_peak_datasheet_TR_nm": 128.0,
+      "effective_tau_cap_nm": 128.0
+    },
+    {
+      "joint": "J3",
+      "role": "stm32_v518_runtime_collocated",
+      "M_diag_writing_kgm2": 0.539121,
+      "M_ctrl_writing_kgm2": 1.136121,
+      "M_kp_cap_kgm2": 4.6254,
+      "M_kd_cap_kgm2": 4.6254,
+      "Kp_low_nm_per_rad": 4989.283,
+      "Kd_low_nms_per_rad": 114.7682,
+      "Ki_low_nm_per_rad_s": 9467.959,
+      "Kp_high_nm_per_rad": 2909.236,
+      "Kd_high_nms_per_rad": 97.3514,
+      "Ki_high_nm_per_rad_s": 21643.97,
+      "kd_lpf_alpha": 0.5948,
+      "tau_peak_datasheet_TR_nm": 54.0,
+      "effective_tau_cap_nm": 54.0
+    },
+    {
+      "joint": "J4",
+      "role": "stm32_v518_runtime_collocated",
+      "M_diag_writing_kgm2": 0.020704,
+      "M_ctrl_writing_kgm2": 0.077332,
+      "M_kp_cap_kgm2": 0.432338,
+      "M_kd_cap_kgm2": 0.432338,
+      "Kp_low_nm_per_rad": 337.859,
+      "Kd_low_nms_per_rad": 7.1269,
+      "Ki_low_nm_per_rad_s": 494.312,
+      "Kp_high_nm_per_rad": 291.935,
+      "Kd_high_nms_per_rad": 8.1204,
+      "Ki_high_nm_per_rad_s": 886.641,
+      "kd_lpf_alpha": 0.5527,
+      "tau_peak_datasheet_TR_nm": 30.0,
+      "effective_tau_cap_nm": 30.0
+    },
+    {
+      "joint": "J5",
+      "role": "stm32_v518_runtime_collocated",
+      "M_diag_writing_kgm2": 0.010641,
+      "M_ctrl_writing_kgm2": 0.033573,
+      "M_kp_cap_kgm2": 0.17419,
+      "M_kd_cap_kgm2": 0.17419,
+      "Kp_low_nm_per_rad": 144.166,
+      "Kd_low_nms_per_rad": 3.3611,
+      "Ki_low_nm_per_rad_s": 579.977,
+      "Kp_high_nm_per_rad": 94.55,
+      "Kd_high_nms_per_rad": 3.7602,
+      "Ki_high_nm_per_rad_s": 501.879,
+      "kd_lpf_alpha": 0.573,
+      "tau_peak_datasheet_TR_nm": 30.0,
+      "effective_tau_cap_nm": 26.5
+    },
+    {
+      "joint": "J6",
+      "role": "stm32_v518_runtime_collocated",
+      "M_diag_writing_kgm2": 3e-05,
+      "M_ctrl_writing_kgm2": 3e-05,
+      "M_kp_cap_kgm2": 0.000218,
+      "M_kd_cap_kgm2": 0.000218,
+      "Kp_low_nm_per_rad": 0.099,
+      "Kd_low_nms_per_rad": 0.0021,
+      "Ki_low_nm_per_rad_s": 0.333,
+      "Kp_high_nm_per_rad": 0.08,
+      "Kd_high_nms_per_rad": 0.002,
+      "Ki_high_nm_per_rad_s": 0.25,
+      "kd_lpf_alpha": 0.5129,
+      "tau_peak_datasheet_TR_nm": 0.85,
+      "effective_tau_cap_nm": 0.85
     }
   ],
   "resonance_avoidance_speed_bands": {
@@ -507,22 +708,554 @@
           1.11,
           3.06
         ],
-        "note": "Dùng 4000 PPR + Notch tại 14.54/25.79 Hz; kẹp tốc độ tối đa DDA 50 kHz ở 12.5 RPS (45 deg/s)"
+        "note": "Dùng 4000 PPR + 3 tầng Notch K3 tại 16.60/25.79/14.54 Hz; kẹp tối đa DDA 50 kHz ở 12.5 RPS (45 deg/s)"
       }
     }
   },
   "wcet_and_safety_budget": {
     "isr_rate_hz": 1000,
     "isr_period_us": 1000.0,
+    "robot_app_version": 518,
+    "fw_hil_status": "FLASHED_ON_STM32H723",
+    "hil_tested_app_version": 518,
+    "hil_port": "COM8",
     "pa7_total_wcet_us": 8.4,
+    "pa7_filter_only_wcet_us": 8.4,
     "pa7_cpu_load_pct": 0.84,
+    "v509_full_hybrid_dwt_wcet_us": 45.0,
+    "v509_full_hybrid_cpu_load_pct": 4.5,
+    "v514_silicon_wcet_max_us": 62.0,
+    "v514_silicon_wcet_last_us": 59.0,
+    "dwt_stream_live_max_wcet_us": 57.0,
+    "dwt_bypass_wcet_us": 7.0,
+    "dwt_v509_historical_0x07_us": 73.0,
     "breakdown_us": {
       "scurve_7seg": 1.15,
       "ei_zvd_shaper_q31_6axis": 1.05,
       "biquad_notch_df2t_6axis": 1.35,
       "lqr_encoder_6axis": 4.85
     },
-    "pb14_brake_interlock_pre_release_ms": 70.0,
-    "pb14_brake_interlock_post_clamp_ms": 35.0
+    "pb14_brake_interlock_pre_release_ms": 35.0,
+    "pb14_brake_interlock_release_dwell_ms": 50.0,
+    "pb14_brake_interlock_post_clamp_ms": 70.0,
+    "pb14_brake_hold_ena_half_ms": 140
+  },
+  "compliance_lugre_ekf_v505": {
+    "role": "dare_design_reference_only",
+    "superseded_by": "firmware_v509_unified_ssot",
+    "role_note": "Thông số khảo sát DARE lý thuyết ban đầu (v505); bảng nhúng chạy thật trên STM32 v518 nằm tại firmware_v509_unified_ssot.",
+    "schema_tag": "v505_hybrid_compliance_lugre_ekf",
+    "alpha_comp_recommended": 0.985,
+    "k_j_inv_rad_per_nm": [
+      0.000149853,
+      7.7694e-05,
+      0.000119207,
+      0.000257663,
+      0.000280897,
+      0.016889039
+    ],
+    "grav_comp_limit_deg": [
+      0.35,
+      0.35,
+      0.35,
+      0.35,
+      0.35,
+      0.35
+    ],
+    "lugre_tau_c": [
+      0.48,
+      1.85,
+      1.42,
+      0.36,
+      0.24,
+      0.012
+    ],
+    "lugre_tau_s": [
+      0.62,
+      2.3,
+      1.78,
+      0.455,
+      0.305,
+      0.016
+    ],
+    "lugre_v_s": [
+      0.035,
+      0.03,
+      0.028,
+      0.04,
+      0.045,
+      0.055
+    ],
+    "lugre_b_v": [
+      1.85,
+      4.2,
+      3.1,
+      0.68,
+      0.32,
+      0.015
+    ],
+    "ekf_alpha_beta": [
+      [
+        0.35891,
+        0.07946
+      ],
+      [
+        0.54198,
+        0.20895
+      ],
+      [
+        0.64597,
+        0.32804
+      ],
+      [
+        0.53162,
+        0.19923
+      ],
+      [
+        0.45467,
+        0.1368
+      ],
+      [
+        0.1712,
+        0.01606
+      ]
+    ],
+    "lugre_ff_gain": 0.96,
+    "lugre_torque_clamp_ratio_tn": 0.3,
+    "backlash_half_rad_nominal": [
+      0.0001454,
+      0.0010181,
+      0.0001091,
+      0.0004363,
+      0.0004363,
+      0.0
+    ],
+    "backlash_ff_gain": 0.97,
+    "backlash_smooth_v_rad_s": [
+      0.008,
+      0.006,
+      0.006,
+      0.01,
+      0.01,
+      0.015
+    ],
+    "ekf_ts_s": 0.001,
+    "wcet_v505_delta_us": {
+      "gravity_compliance_6axis": 0.65,
+      "lugre_stribeck_soft_ff_6axis": 1.45,
+      "ekf_alpha_beta_6axis": 0.85,
+      "total_added_us": 2.95,
+      "pa7_plus_v505_total_us": 11.35,
+      "cpu_load_1khz_pct": 1.14
+    }
+  },
+  "firmware_v509_unified_ssot": {
+    "robot_app_version": 518,
+    "status": "FLASHED_ON_STM32H723",
+    "hil_tested_fw_version": 518,
+    "encoder_bin_bytes": 160416,
+    "encoder_bin_sha256": "1FF9BB5E7C1B20B51968A00853C3B797940D0DE6D294C26644F58EA3375CDA74",
+    "encoder_bin_sha256_short": "1FF9BB5E...375CDA74",
+    "encoder_bin_relpath": "Debug/ENCODER.bin",
+    "flash_scripts": [
+      "nap_code_lqr_v518.bat",
+      "nap_code_lqr.bat"
+    ],
+    "compiler_warnings_werror_c99_pedantic": 0,
+    "canonical_source": "lqr_enc_vib.c v518 Full Hybrid (0x77) — F12+F13+F14 unified 1:1 C <-> Python SSOT",
+    "memory_footprint_bytes": {
+      "source": "Debug/ENCODER.map",
+      "flash_used": 160416,
+      "flash_total": 1048576,
+      "flash_pct": 15.3,
+      "itcmram_used": 30240,
+      "itcmram_total": 64512,
+      "itcmram_pct": 46.88,
+      "dtcmram_used": 78064,
+      "dtcmram_heap_stack_used": 16896,
+      "dtcmram_total_with_stack": 94960,
+      "dtcmram_total": 131072,
+      "dtcmram_pct": 59.56,
+      "dtcmram_with_stack_pct": 72.45,
+      "ram_d1_used": 4820,
+      "ram_d1_total": 327680,
+      "ram_d1_pct": 1.47,
+      "sram1_d2_used": 5184,
+      "sram1_d2_total": 16384,
+      "sram1_d2_pct": 31.64,
+      "sram2_d2_used": 10304,
+      "sram2_d2_total": 16384,
+      "sram2_d2_pct": 62.89
+    },
+    "mlp_lut_and_simd": {
+      "architecture": "silu_neg_lut[513][2] (4,01 KB) + tanh_lut[257][2] (2,01 KB) = 6,02 KB & BLK4+blk3 (LQR_MLP_USE_BLK4_LDR=1)",
+      "silu_neg_lut_entries": [
+        513,
+        2
+      ],
+      "silu_neg_lut_bytes": 4104,
+      "silu_neg_lut_kb": 4.01,
+      "tanh_lut_entries": [
+        257,
+        2
+      ],
+      "tanh_lut_bytes": 2056,
+      "tanh_lut_kb": 2.01,
+      "lut_total_bytes": 6160,
+      "lut_total_kb": 6.02,
+      "mlp_microkernel": "BLK4+blk3 (LQR_MLP_USE_BLK4_LDR=1)",
+      "blk4_ldr_enabled": true,
+      "legacy_sig_lut_removed": true
+    },
+    "gearbox_tr_nm": [
+      22.5,
+      128.0,
+      54.0,
+      30.0,
+      30.0,
+      0.85
+    ],
+    "effective_tau_cap_nm": [
+      22.5,
+      128.0,
+      54.0,
+      30.0,
+      26.5,
+      0.85
+    ],
+    "six_locked_constants_v509": {
+      "LQR_V505_LUGRE_LPF_ALPHA": 0.52,
+      "LQR_V508_LUGRE_VEPS_SCALE": 1.2,
+      "LQR_V509_LUGRE_KEP": 20.0,
+      "LQR_V507_EKF_EV_BLEND": 0.16,
+      "LQR_V505_EKF_LAMBDA_D": 0.94,
+      "LQR_V509_EKF_GAMMA_SCALE": 0.6
+    },
+    "j1_d_tuning_constants_v514": {
+      "LQR_V512_J1_3FLOP_ENABLE": 1,
+      "LQR_V512_J1_KD_MODE": 1,
+      "LQR_V512_J1_KD_SCALE": 0.4,
+      "LQR_V512_J1_KD_VEL_K": 25.0,
+      "LQR_V512_J1_BL_GAIN": 0.8,
+      "LQR_V514_J1_LUGRE_VEPS_SCALE": 1.6
+    },
+    "compliance_alpha": 0.985,
+    "compliance_limit_deg": 0.35,
+    "compliance_blend_lpf_alpha": 0.125,
+    "ekf_architecture": "parallel_3state_alpha_beta_gamma_plus_ab_loop_v509",
+    "ekf_3state_alpha": [
+      0.196654,
+      0.242884,
+      0.259106,
+      0.248004,
+      0.230574,
+      0.142113
+    ],
+    "ekf_3state_beta": [
+      0.021481,
+      0.033316,
+      0.037933,
+      0.035191,
+      0.030137,
+      0.010886
+    ],
+    "ekf_3state_gamma_base": [
+      0.0011439,
+      0.0022385,
+      0.0027236,
+      0.0024472,
+      0.0019275,
+      0.0004027
+    ],
+    "ekf_gamma_scale": 0.6,
+    "ekf_lambda_d": 0.94,
+    "ekf_ev_blend": 0.16,
+    "bode_33p3hz_cos_phi": {
+      "J1": 0.921,
+      "J2": 0.5975,
+      "J3": 0.8192
+    },
+    "lugre_tau_c_nm": [
+      0.48,
+      1.85,
+      1.42,
+      0.36,
+      0.24,
+      0.012
+    ],
+    "lugre_tau_s_nm": [
+      0.62,
+      2.3,
+      1.78,
+      0.455,
+      0.305,
+      0.016
+    ],
+    "lugre_v_s_rad_s": [
+      0.035,
+      0.03,
+      0.028,
+      0.04,
+      0.045,
+      0.055
+    ],
+    "lugre_b_v_nms_rad": [
+      1.85,
+      4.2,
+      3.1,
+      0.68,
+      0.32,
+      0.015
+    ],
+    "lugre_v_eps_base_rad_s": [
+      0.018,
+      0.014,
+      0.012,
+      0.02,
+      0.022,
+      0.03
+    ],
+    "lugre_veps_scale": 1.2,
+    "lugre_cap_25pct_tau_cap_nm": [
+      5.625,
+      32.0,
+      13.5,
+      7.5,
+      6.625,
+      0.2125
+    ],
+    "lugre_comp_gain": 1.0,
+    "lugre_lpf_alpha": 0.52,
+    "lugre_k_ep": 20.0,
+    "lugre_sigma0_ssot_nm_rad": [
+      1600.0,
+      4200.0,
+      3600.0,
+      950.0,
+      720.0,
+      120.0
+    ],
+    "lugre_sigma1_ssot_nms_rad": [
+      14.0,
+      38.0,
+      29.0,
+      4.2,
+      2.5,
+      0.08
+    ],
+    "notch_stages_per_axis": [
+      1,
+      1,
+      3,
+      0,
+      0,
+      0
+    ],
+    "notch_k3_3stages_hz": [
+      16.6,
+      25.79,
+      14.539
+    ],
+    "notch_freqs_hz": {
+      "K1_fn1": 12.252,
+      "K2_fn2": 14.539,
+      "K3_s1_j3_local": 16.6,
+      "K3_s2_fn3": 25.79,
+      "K3_s3_fn2": 14.539,
+      "Q_default": 4.5,
+      "Q_m3": 5.0
+    },
+    "safety_interlock_pl_d": {
+      "estop_pc0_bypass_alarm_immune": true,
+      "pb14_brake_hold_ena_half_ms": 140,
+      "pb14_brake_hold_stator_ms": 70.0,
+      "pb14_brake_preload_ms": 35.0,
+      "pb14_brake_dwell_ms": 50.0,
+      "pb14_gpiob_idr_readback": true
+    },
+    "dwt_on_chip_com8_550mhz_us": {
+      "port": "COM8",
+      "cpu_mhz": 550,
+      "hil_tested_app_version": 518,
+      "bypass_us": 7.0,
+      "v509_full_hybrid_0x77_us": 45.0,
+      "v509_cpu_load_1khz_pct": 4.5,
+      "static_max_wcet_us": 45.0,
+      "stream_live_max_wcet_us": 57.0,
+      "v514_live_silicon_wcet_max_us": 62.0,
+      "v514_live_silicon_wcet_last_us": 59.0,
+      "v514_live_silicon_cpu_load_1khz_pct": 6.2,
+      "hil_duration_s": 91.09,
+      "hil_crc_errors": 0,
+      "hil_pvt_frames_total": 3259,
+      "qa_live_hil_6test_status": "8/8 PASS (COM8)",
+      "hil_source": "E:\\DATN\\code\\STM32\\lqr_enocder\\python\\tests\\hil_verification_results.json",
+      "historical_wcet_reference": {
+        "v514_live_silicon_wcet_max_us": 62.0,
+        "v514_live_silicon_wcet_last_us": 59.0,
+        "v514_live_silicon_cpu_load_1khz_pct": 6.2,
+        "v509_historical_0x07_us": 73.0,
+        "v504_com5_historical_wcet_us": "81-86 (EI 5%: 81/84 us, 2-Mode: 83/86 us)",
+        "note": "Mốc thực đo trên chip v514 = 62 µs max / 59 µs last (6.2% ISR 1 kHz); các mốc lịch sử v504/v509/v514 tách rạch ròi khỏi bảng đo HIL live hiện hành (v518 COM8, 8/8 PASS (COM8))."
+      }
+    },
+    "sil_and_qa_verification": {
+      "c99_sil_passed": 25,
+      "c99_sil_total": 25,
+      "parity_c_vs_python_nm": 0.00898,
+      "hmi_python_files": 18,
+      "hmi_loc_total": 24990,
+      "protocol_loc": 1333,
+      "pytest_test_functions_total": 144,
+      "pytest_offline_functions": 136,
+      "pytest_collected_total": 144,
+      "pytest_offline_collected": 136,
+      "pytest_def_functions_total": 141,
+      "pytest_collection_method": "pytest_collect_only",
+      "pytest_hil_passed": 8,
+      "pytest_hil_total": 8,
+      "pytest_skipped": 0,
+      "qa_live_hil_6test_status": "8/8 PASS (COM8)",
+      "pytest_total_passed": 144,
+      "pytest_offline_passed": 136,
+      "pytest_offline_xfailed": 0,
+      "realtime_gon_import_ms": 48.04,
+      "realtime_gon_import_ms_range": [
+        48.04,
+        48.04
+      ],
+      "protocol_import_ms": 2.76,
+      "protocol_import_ms_range": [
+        2.76,
+        2.76
+      ],
+      "trajectory_import_ms": 94.63,
+      "trajectory_import_ms_range": [
+        94.63,
+        94.63
+      ],
+      "importtime_source": "live_python_X_importtime",
+      "importtime_py_sig": "18:1797747934557134700",
+      "tk_fonts_under_9pt": 0,
+      "window_geometry": "1176x703",
+      "in_ram_stress_tests_passed": "4/4 (E+DAU_HOI / R=540-560 / X=230-250 / 90-150 deg)"
+    },
+    "benchmark_20_phrases_iso9283_v509": {
+      "warm_start_static_balance_ms": 250,
+      "fixes_applied": [
+        "F12_symmetric_lugre_lpf",
+        "F13_warm_start_preseed",
+        "F14_unified_ssot"
+      ],
+      "PD": {
+        "rmse_mean_mm": 30.4457,
+        "rmse_max_mm": 33.9285,
+        "at_mean_mm": 33.1444,
+        "at_max_mm": 36.0551,
+        "co_mean_mm": 32.7795,
+        "co_max_mm": 35.7667,
+        "dz_rms_mean_mm": 22.1879,
+        "dz_rms_max_mm": 26.1105,
+        "peakvib_mean_mm": 7.5359,
+        "peakvib_max_mm": 8.612,
+        "max_j3_nm": 19.76,
+        "max_j3_pct_tr": 36.59
+      },
+      "LQR_Linear": {
+        "rmse_mean_mm": 2.3213,
+        "rmse_max_mm": 2.8586,
+        "at_mean_mm": 3.5713,
+        "at_max_mm": 4.4725,
+        "co_mean_mm": 3.3084,
+        "co_max_mm": 4.3757,
+        "dz_rms_mean_mm": 1.0703,
+        "dz_rms_max_mm": 1.2321,
+        "peakvib_mean_mm": 0.877,
+        "peakvib_max_mm": 1.8743,
+        "max_j3_nm": 54.0,
+        "max_j3_pct_tr": 100.0
+      },
+      "DeepLQR_Enc": {
+        "rmse_mean_mm": 1.5328,
+        "rmse_max_mm": 1.6234,
+        "at_mean_mm": 1.7893,
+        "at_max_mm": 2.0787,
+        "co_mean_mm": 1.704,
+        "co_max_mm": 1.9586,
+        "dz_rms_mean_mm": 1.0667,
+        "dz_rms_max_mm": 1.1762,
+        "peakvib_mean_mm": 0.4596,
+        "peakvib_max_mm": 1.2189,
+        "max_j3_nm": 54.0,
+        "max_j3_pct_tr": 100.0
+      },
+      "v504_PA7_0x07": {
+        "rmse_mean_mm": 1.3666,
+        "rmse_max_mm": 1.4518,
+        "at_mean_mm": 1.6108,
+        "at_max_mm": 1.8232,
+        "co_mean_mm": 1.5592,
+        "co_max_mm": 1.8232,
+        "dz_rms_mean_mm": 0.8799,
+        "dz_rms_max_mm": 0.9865,
+        "dz_max_mean_mm": 1.0258,
+        "dz_max_max_mm": 1.1217,
+        "peakvib_mean_mm": 0.3374,
+        "peakvib_max_mm": 0.4223,
+        "max_j3_nm": 32.91,
+        "max_j3_pct_tr": 60.93,
+        "max_j1_pct_tr_le": 81.7
+      },
+      "v509_Comp_0x17": {
+        "rmse_mean_mm": 0.2185,
+        "rmse_max_mm": 0.2663,
+        "at_mean_mm": 0.6227,
+        "at_max_mm": 0.8021,
+        "co_mean_mm": 0.4834,
+        "co_max_mm": 0.8011,
+        "dz_rms_mean_mm": 0.0583,
+        "dz_rms_max_mm": 0.076,
+        "dz_max_mean_mm": 0.1296,
+        "dz_max_max_mm": 0.1996,
+        "peakvib_mean_mm": 0.3384,
+        "peakvib_max_mm": 0.4229,
+        "max_j3_nm": 33.23
+      },
+      "v509_Full_Hybrid_0x77": {
+        "rmse_mean_mm": 0.2177,
+        "rmse_max_mm": 0.2665,
+        "rmse_vs_v504_pct": -84.07,
+        "rmse_vs_v504_x": 6.28,
+        "rmse_vs_pd_x": 139.85,
+        "at_mean_mm": 0.6094,
+        "at_max_mm": 0.7972,
+        "at_vs_v504_pct": -62.17,
+        "co_mean_mm": 0.4811,
+        "co_max_mm": 0.7972,
+        "co_vs_v504_pct": -69.14,
+        "dz_rms_mean_mm": 0.058,
+        "dz_rms_max_mm": 0.0761,
+        "dz_rms_vs_v504_pct": -93.41,
+        "dz_max_mean_mm": 0.1247,
+        "dz_max_max_mm": 0.2047,
+        "dz_max_vs_v504_pct": -87.85,
+        "peakvib_mean_mm": 0.3351,
+        "peakvib_max_mm": 0.4116,
+        "peakvib_mean_vs_v504_pct": -0.68,
+        "peakvib_max_vs_v504_pct": -2.53,
+        "wins_vs_0x17": "6/6",
+        "max_j3_nm": 33.02,
+        "max_j3_pct_tr": 61.15,
+        "max_j1_pct_tr_le": 80.6,
+        "tr_safe_count": "20/20"
+      },
+      "noise_test_sigma_1p5cnt_5phrases_3seeds": {
+        "v509_0x77_rmse_mm": 0.2216,
+        "v509_0x77_peakvib_mm": 0.3242,
+        "v509_0x17_rmse_mm": 0.2292,
+        "v509_0x17_peakvib_mm": 0.3275,
+        "wins_0x77_vs_0x17": "6/6"
+      }
+    }
   }
 }

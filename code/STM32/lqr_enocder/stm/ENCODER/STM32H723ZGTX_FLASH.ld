@@ -191,6 +191,8 @@ SECTIONS
     . = ALIGN(8);
   } >DTCMRAM
 
+  ASSERT((_edtcm + _Min_Heap_Size + _Min_Stack_Size) <= 0x2001B000, "DTCM + heap/stack overflowed into MPU R6 Stack Guard!")
+
   /* Dedicated Non-Cacheable DMA SRAM in D2 domain */
   .d2_sram1 (NOLOAD) :
   {

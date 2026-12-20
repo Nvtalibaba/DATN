@@ -382,7 +382,7 @@
             1.11,
             3.06
           ],
-          "note": "Dùng 4000 PPR + Notch tại 14.54/25.79 Hz; kẹp tốc độ tối đa DDA 50 kHz ở 12.5 RPS (45 deg/s)"
+          "note": "Dùng 4000 PPR + 3 tầng Notch K3 tại 16.60/25.79/14.54 Hz; kẹp tốc độ tối đa DDA 50 kHz ở 12.5 RPS (45 deg/s)"
         }
       }
     }
@@ -437,7 +437,7 @@
       "max_j2_deg_s_dda": 60.17,
       "max_j3_deg_s_dda": 50.04,
       "ratio_to_4000cpr_encoder": "0.40:1",
-      "assessment": "Tốt cho vòng hở, giảm -12 dB gợn bước, nhưng lệch tỉ lệ 0.4:1 với Encoder"
+      "assessment": "Tốt cho vòng hở, giảm -11.83 dB gợn bước, nhưng lệch tỉ lệ 0.4:1 với Encoder"
     },
     {
       "ppr": 4000,
@@ -454,7 +454,7 @@
       "max_j2_deg_s_dda": 60.17,
       "max_j3_deg_s_dda": 45.0,
       "ratio_to_4000cpr_encoder": "1.00:1",
-      "assessment": "TỐI ƯU KHUYẾN NGHỊ: Giảm -20.1 dB gợn bước, khớp 1:1 Encoder 4000 CPR, DDA đạt 12.5 RPS (750 RPM)"
+      "assessment": "TỐI ƯU KHUYẾN NGHỊ: Giảm -19.78 dB gợn bước, khớp 1:1 Encoder 4000 CPR, DDA đạt 12.5 RPS (750 RPM)"
     },
     {
       "ppr": 6400,
@@ -498,16 +498,17 @@
     }
   },
   "j2_stick_slip_backlash_chatter": {
+    "model_note": "Mô hình minh họa 2-mass collocated 1-DOF J2 đồng bộ SSOT sigma0=4200/sigma1=38 & v509 (0 skyhook, đủ -tau_el)",
     "v_ref_deg_s": 2.6,
     "case_400ppr_open": {
-      "vel_ripple_std_pct": 14.38,
-      "torque_chatter_p2p_nm": 15.13,
-      "tracking_rms_mrad": 1.146
+      "vel_ripple_std_pct": 14.41,
+      "torque_chatter_p2p_nm": 11.32,
+      "tracking_rms_mrad": 1.171
     },
     "case_4000ppr_lqr": {
-      "vel_ripple_std_pct": 0.79,
-      "torque_chatter_p2p_nm": 0.92,
-      "tracking_rms_mrad": 0.762
+      "vel_ripple_std_pct": 2.46,
+      "torque_chatter_p2p_nm": 1.45,
+      "tracking_rms_mrad": 0.01
     }
   },
   "j3_harmonic_kte_speed_sweep": {
@@ -515,7 +516,9 @@
     "peak_400ppr_at_deg_s": 26.1,
     "peak_4000ppr_open_mm": 0.82,
     "peak_4000ppr_open_at_deg_s": 26.1,
-    "peak_4000ppr_opt_mm": 0.063,
-    "reduction_opt_vs_400_pct": 92.33
+    "peak_4000ppr_opt_mm": 0.194,
+    "notch_dc_gain_at_v0p8_2x": 0.99995,
+    "notch_dc_gain_at_v0p8_4x": 0.99981,
+    "reduction_opt_vs_400_pct": 76.44
   }
 }

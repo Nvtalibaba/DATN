@@ -771,26 +771,26 @@ def test_firmware_app_version_500_ssot():
     m = re.search(r"#\s*define\s+ROBOT_APP_VERSION\s+(\d+)[uUlL]*", hdr)
     assert m is not None, f"ROBOT_APP_VERSION macro not found in {APP_VERSION_H_PATH}"
     ver = int(m.group(1))
-    assert ver == 518, (
-        f"Expected ROBOT_APP_VERSION == 518 in robot_app_version.h, got {ver}"
+    assert ver == 522, (
+        f"Expected ROBOT_APP_VERSION == 522 in robot_app_version.h, got {ver}"
     )
     stm_enc_dir = PROJECT_DIR / "stm" / "ENCODER"
-    nap_v518 = stm_enc_dir / "nap_code_lqr_v518.bat"
+    nap_v522 = stm_enc_dir / "nap_code_lqr_v522.bat"
     nap_latest = stm_enc_dir / "nap_code_lqr.bat"
-    assert nap_v518.is_file(), f"Missing 1-click v518 flasher script: {nap_v518}"
+    assert nap_v522.is_file(), f"Missing 1-click v522 flasher script: {nap_v522}"
     assert nap_latest.is_file(), f"Missing default 1-click flasher script: {nap_latest}"
-    nap_v518_txt = _read_text(nap_v518)
+    nap_v522_txt = _read_text(nap_v522)
     nap_latest_txt = _read_text(nap_latest)
-    assert "mode=UR" in nap_v518_txt, "v518 flasher script missing mode=UR comment/flag"
-    assert "nap_code_lqr.bat" in nap_v518_txt, "v518 flasher wrapper must delegate to nap_code_lqr.bat"
+    assert "mode=UR" in nap_v522_txt, "v522 flasher script missing mode=UR comment/flag"
+    assert "nap_code_lqr.bat" in nap_v522_txt, "v522 flasher wrapper must delegate to nap_code_lqr.bat"
     assert "mode=UR" in nap_latest_txt, "nap_code_lqr.bat missing mode=UR under-reset flag"
     bin_fw = stm_enc_dir / "Debug" / "ENCODER.bin"
     assert bin_fw.is_file(), f"Missing ENCODER.bin: {bin_fw}"
     raw_bin = bin_fw.read_bytes()
-    assert len(raw_bin) == 160_416, f"Expected ENCODER.bin == 160,416 B for v518, got {len(raw_bin)} B"
+    assert len(raw_bin) == 169_600, f"Expected ENCODER.bin == 169,600 B for v522, got {len(raw_bin)} B"
     sha_hex = hashlib.sha256(raw_bin).hexdigest()
-    expected_sha256 = "1ff9bb5e7c1b20b51968a00853c3b797940d0de6d294c26644f58ea3375cda74"
-    assert sha_hex == expected_sha256, f"Unexpected v518 ENCODER.bin SHA256: {sha_hex}"
+    expected_sha256 = "c3a775718bfa5b7cb88cfd0adbd6b156d189d6d192236e6422d81140833ddd6f"
+    assert sha_hex == expected_sha256, f"Unexpected v522 ENCODER.bin SHA256: {sha_hex}"
 
 
 def test_lqr_protocol_0x30_0x31_0xB1_codec_and_decoder():

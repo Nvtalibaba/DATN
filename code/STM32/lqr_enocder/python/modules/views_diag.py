@@ -4,68 +4,41 @@ from contextlib import nullcontext, suppress
 import math
 import threading
 import time
-
-from .views import (
-    Figure, FigureCanvasTkAgg, _LazyNumpy, _LazyTk, _LazyTtk,
-    _attach_poll_close, _bind_guarded_hotkeys, _cancel_after_keys, _deactivate_toolbar_mode,
-    _embed_mpl_canvas_toolbar, _ensure_mpl_vn_fonts, _ensure_views_ui_theme, _is_shift_event,
-    _make_toplevel_shell, _pack_seg, _pack_w, _set_win_attrs, _tk_alive,
-    attach_unified_view_controls, decimate_minmax_envelope_batch,
-)
-
+from .views import (Figure, FigureCanvasTkAgg, _LazyNumpy, _LazyTk, _LazyTtk, _attach_poll_close, _bind_guarded_hotkeys, _cancel_after_keys, _deactivate_toolbar_mode, _embed_mpl_canvas_toolbar, _ensure_mpl_vn_fonts, _ensure_views_ui_theme, _is_shift_event, _make_toplevel_shell, _pack_seg, _pack_w, _set_win_attrs, _tk_alive, attach_unified_view_controls, decimate_minmax_envelope_batch,)
 tk, ttk, np = _LazyTk(globals()), _LazyTtk(globals()), _LazyNumpy(globals())
-
 _DIAG_AXIS_COLORS = ("#0284c7", "#dc2626", "#15803d", "#b45309", "#0f766e", "#334155")
 _LEG_KW = dict(frameon=True, facecolor="#ffffff", edgecolor="#cbd5e1", framealpha=0.92)
-_CFG_ORDER_5 = (
-    ("PD", "PD", "#dc2626"), ("LQR_Linear", "LQR", "#b45309"),
-    ("DeepLQR_Enc", "Deep V6", "#0369a1"), ("DeepLQR_Enc_PA7", "v504 PA7", "#0f766e"),
-    ("V505_Full_Hybrid", "v505 Full", "#15803d"),
-)
-_CFG_ORDER_4 = (
-    ("PD", "PD Cố định", "#dc2626"), ("LQR_Linear", "LQR Tuyến tính", "#b45309"),
-    ("DeepLQR_Enc", "Deep-LQR-Enc", "#0369a1"), ("DeepLQR_Enc_PA7", "Deep-LQR + PA7", "#15803d"),
-)
+_CFG_ORDER_5 = (("PD", "PD", "#dc2626"), ("LQR_Linear", "LQR", "#b45309"), ("DeepLQR_Enc", "Deep V6", "#0369a1"), ("DeepLQR_Enc_PA7", "v504 PA7", "#0f766e"), ("V505_Full_Hybrid", "v505 Full", "#15803d"),)
+_CFG_ORDER_4 = (("PD", "PD Cố định", "#dc2626"), ("LQR_Linear", "LQR Tuyến tính", "#b45309"), ("DeepLQR_Enc", "Deep-LQR-Enc", "#0369a1"), ("DeepLQR_Enc_PA7", "Deep-LQR + PA7", "#15803d"),)
 _VIB_FLAGS_V505_DEFAULT = 0x77
 _DRY_RUN_BASE_CACHE_LOCK = threading.Lock()
-
 class _DryRunCancelled(Exception):
     """Internal signal raised when an active Dry-Run worker is cancelled via STOP KHẨN or close."""
-
 def _sig_f(val, ndigits: int = 6):
     """M21B-08: Normalize NaN/Inf to None so tuple sig comparisons never storm-redraw."""
     v = _safe_num(val, float("nan"))
     return round(v, ndigits) if math.isfinite(v) else None
-
 def _style_matlab_light_ax(ax, title="", xlabel="", ylabel="", *, title_pad: int = 5):
     from .plot_data import _style_matlab_axes
     _style_matlab_axes(ax, title=title, xlabel=xlabel, ylabel=ylabel, title_pad=title_pad, all_spines=True, minor_ticks=False, tick_color="#334155", tick_len=3.2)
-
 class _DiagCursorAdapter:
     __slots__ = ("axes", "canvas", "lines", "_cb_cids", "_chrome_dirty", "fast_caches", "che_do", "display_space", "toolbar", "_cursor_api")
-
     def __init__(self, axes, canvas, cids):
         self.axes, self.canvas, self.lines, self._cb_cids = axes, canvas, {}, cids
         self._chrome_dirty, self.fast_caches, self.che_do, self.display_space, self.toolbar, self._cursor_api = False, (), "diag", "diag", None, None
-
 def _set_legs_vis(axes_list, vis: bool):
     for ax in axes_list:
         if ax is not None and (leg := ax.get_legend()) is not None: leg.set_visible(vis)
-
 def _bind_diag_leg_reset_hotkeys(win, axes_list, canvas, state_box, reset_fn):
     def _tl():
         state_box["leg_vis"] = vis = not bool(state_box.get("leg_vis", True))
         _set_legs_vis(axes_list, vis)
         if canvas is not None: canvas.draw_idle()
     _bind_guarded_hotkeys(win, (("<l>", _tl), ("<L>", _tl), ("<r>", reset_fn), ("<R>", reset_fn), ("<Home>", reset_fn)))
-
 def _make_corner_badge(ax, text="", *, y=0.96):
     return ax.text(0.98, y, text, transform=ax.transAxes, ha="right", va="top", fontsize=9, fontfamily="Segoe UI", color="#334155", bbox=dict(boxstyle="round,pad=0.22", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.92))
-
 def _annotate_bars(ax, bars, vals, fmt_fn, *, mult=None, add=0.0, color="#0f172a"):
-    for idx, (rect, v) in enumerate(zip(bars, vals)):
-        ax.text(rect.get_x() + rect.get_width() * 0.5, (max(v, 1e-4) * mult) if mult is not None else (v + add), fmt_fn(idx, v), ha="center", va="bottom", fontsize=9, fontweight="bold", color=color)
-
+    for idx, (rect, v) in enumerate(zip(bars, vals)): ax.text(rect.get_x() + rect.get_width() * 0.5, (max(v, 1e-4) * mult) if mult is not None else (v + add), fmt_fn(idx, v), ha="center", va="bottom", fontsize=9, fontweight="bold", color=color)
 def _clear_axes_keep_hover(ax, *, full: bool = False):
     keep = set(getattr(ax, "_hover_cursor_artists", ()) or ())
     for grp in ((ax.get_lines(), ax.patches, ax.collections, ax.texts) if full else (ax.get_lines(),)):
@@ -73,19 +46,16 @@ def _clear_axes_keep_hover(ax, *, full: bool = False):
             if art not in keep:
                 with suppress(Exception): art.remove()
     if (old_leg := ax.get_legend()) is not None: old_leg.remove()
-
 def _attach_diag_ux(win, fig, axes_list, canvas, nav_bar, status_var, cursor_en_var, meta_map, reset_cb, lock_cb=None):
     from .views_charts import _attach_matlab_data_cursor, _pan2d_delta, _pan2d_flush, _pan2d_make, _pan2d_step
     cids, pan_box, ax_set = [], {"ps": None, "active": False}, set(axes_list)
     cursor_api = _attach_matlab_data_cursor(win, _DiagCursorAdapter(axes_list, canvas, cids), is_cartesian=False, status_var=status_var, enabled_var=cursor_en_var, pan_state=pan_box, custom_axes_meta=meta_map)
     attach_unified_view_controls(win, fig, axes_list, canvas, is_3d=False, reset_cb=reset_cb, parent_frame=nav_bar, cids_out=cids, on_view_changed_cb=lock_cb)
-
     def _apply_pan(ps, ex_v, ey_v):
         ax, (x0, x1, y0, y1, dx_d, dy_d) = ps["ax"], _pan2d_delta(ps, ex_v, ey_v)
         ax.set(xlim=(x0 + dx_d, x1 + dx_d), ylim=(y0 + dy_d, y1 + dy_d))
         if callable(lock_cb): lock_cb()
         canvas.draw_idle()
-
     def _on_press(ev):
         ax, btn = getattr(ev, "inaxes", None), getattr(ev, "button", None)
         if ax is None or ax not in ax_set or not ax.get_visible(): return
@@ -96,25 +66,20 @@ def _attach_diag_ux(win, fig, axes_list, canvas, nav_bar, status_var, cursor_en_
             pan_box.update(ps=None, active=False)
             if (btn == 3 or cursor_en_var is None or bool(cursor_en_var.get())) and (snap := cursor_api["find_nearest"](ax, ev, max_px=28.0)) is not None: cursor_api["pin_point"](snap)
         elif btn == 1: pan_box.update(ps=_pan2d_make(ax, getattr(ev, "x", 0.0) or 0.0, getattr(ev, "y", 0.0) or 0.0), active=True)
-
     with suppress(Exception):
         cids.extend((canvas.mpl_connect("button_press_event", _on_press), canvas.mpl_connect("motion_notify_event", lambda ev: _pan2d_step(pan_box["ps"], getattr(ev, "x", None), getattr(ev, "y", None), _apply_pan)), canvas.mpl_connect("button_release_event", lambda _e: (_pan2d_flush(pan_box["ps"], _apply_pan), pan_box.update(ps=None, active=False)))))
     if cursor_api is not None: _bind_guarded_hotkeys(win, (("<c>", cursor_api["clear_pins"]), ("<C>", cursor_api["clear_pins"])))
     return cids, cursor_api
-
 def _bind_diag_lifecycle(win, fig, canvas, cids, poll_cb=None, interval_ms=250, on_close_cb=None, *, toolbar=None):
     state = {"closing": False, "poll_id": None}
-
     def _close_cb():
         if callable(on_close_cb):
             with suppress(Exception): on_close_cb()
         from .plot_data import _close_mpl_figure, _teardown_mpl_tk_widgets
         _teardown_mpl_tk_widgets(canvas, toolbar, cids)
         _close_mpl_figure(fig)
-
     _attach_poll_close(win, state, "poll_id", interval_ms, poll_cb if callable(poll_cb) else None, _close_cb, run_first=callable(poll_cb))
     if not callable(poll_cb) and canvas is not None: return canvas.draw_idle()
-
 def _pick_first_arr(d, keys, cols=None):
     if isinstance(d, dict):
         for k in keys:
@@ -122,7 +87,6 @@ def _pick_first_arr(d, keys, cols=None):
                 if cols is None: return arr.ravel()
                 if arr.ndim == 2 and arr.shape[1] >= cols: return arr[:, :cols]
     return None
-
 def _autoscale_y_safe(ax, y_vals, *, min_span=0.1, floor_zero=False):
     fin = y_vals[np.isfinite(y_vals)] if y_vals is not None and len(y_vals) > 0 else np.empty(0, dtype=np.float64)
     if len(fin) == 0: return ax.set_ylim(0.0 if floor_zero else -min_span, min_span)
@@ -130,7 +94,6 @@ def _autoscale_y_safe(ax, y_vals, *, min_span=0.1, floor_zero=False):
     pad = max(0.08 * (hi - lo), 0.5 * min_span if (hi - lo) < min_span else 0.0)
     y0 = 0.0 if floor_zero else (lo - pad)
     ax.set_ylim(y0, max(y0 + max(min_span, 0.1), hi + max(pad, 0.08 * max(abs(hi), min_span))))
-
 def _pack_kpi_strip(parent, kpi_items, *, font_lbl, font_val, sep_pad=6, lbl_pad=3, cols=3, framed=False, frame_pad=(8, 4), pack_pad=(10, (8, 4))):
     if framed: parent = _card_frame(parent, bg="#f8fafc", pad=frame_pad, fill="x", padx=pack_pad[0], pady=pack_pad[1])
     n_cols = max(1, min(int(cols), len(kpi_items)))
@@ -140,7 +103,6 @@ def _pack_kpi_strip(parent, kpi_items, *, font_lbl, font_val, sep_pad=6, lbl_pad
         cell.grid(row=idx_k // n_cols, column=idx_k % n_cols, sticky="w", padx=(0, sep_pad), pady=1)
         tk.Label(cell, text=lt, bg="#f8fafc", fg="#334155", font=font_lbl).pack(side="left", padx=(0, lbl_pad))
         tk.Label(cell, text=vt, bg="#f8fafc", fg=cv, font=font_val).pack(side="left")
-
 def _make_diag_cursor_and_bars(win, ctrl_parent):
     ui, _ = _ensure_views_ui_theme(win)
     cursor_en_var = tk.BooleanVar(master=win, value=True)
@@ -149,19 +111,16 @@ def _make_diag_cursor_and_bars(win, ctrl_parent):
     nav_bar, status_var = _pack_w(ttk.Frame(win, padding=(10, 2, 10, 2)), fill="x"), tk.StringVar(master=win, value="")
     tk.Label(win, textvariable=status_var, width=1, anchor="w", bg="#f1f5f9", fg="#0f172a", font=ui.FONT_UI, padx=10, pady=3).pack(side="bottom", fill="x")
     return cursor_en_var, nav_bar, status_var
-
 def _style_bench_bar_ax(ax, x, labels, ylabel, title, title_fs, lbl_bold, *, ncol=1, leg_loc="upper right", leg_kw=None):
     ax.set(xticks=x, ylabel=ylabel)
     ax.set_xticklabels(labels, fontsize=9, **({"fontweight": "bold"} if lbl_bold else {}))
     ax.set_title(title, fontsize=int(round(title_fs)), fontweight="bold", color="#0f172a")
     ax.grid(True, axis="y", linestyle=":", alpha=0.55)
     if ax.get_legend_handles_labels()[0]: ax.legend(loc=leg_loc, ncol=ncol, fontsize=9, **(leg_kw or {}))
-
 def _reset_saved_limits(orig_limits, canvas, toolbar=None):
     _deactivate_toolbar_mode(toolbar)
     for ar, (xl, yl) in orig_limits.items(): ar.set(xlim=xl, ylim=yl)
     canvas.draw_idle()
-
 def _safe_num(val, default, lo=None, hi=None, as_int=False):
     fb = int(default) if as_int else float(default)
     if isinstance(val, bool): return fb
@@ -172,16 +131,13 @@ def _safe_num(val, default, lo=None, hi=None, as_int=False):
     if lo is not None and v < lo: v = lo
     if hi is not None and v > hi: v = hi
     return int(v) if as_int else float(v)
-
 def _safe_f(val, default=0.0, *, lo=0.0): return _safe_num(val, default, lo=lo)
 def _safe_dict(val): return val if isinstance(val, dict) else {}
-
 def _sanitize_axis_kp(axis_kp_v) -> tuple[float, ...]:
     out = []
     if axis_kp_v is not None and not isinstance(axis_kp_v, (str, bytes)):
         with suppress(TypeError): out = [_safe_num(x, 1.0, 0.05, 4.0) for _, x in zip(range(6), axis_kp_v)]
     return tuple(out) + (1.0,) * (6 - len(out))
-
 def _sanitize_motor_ppr(ppr_v):
     """PY21-E02: Preserve scalar OR 6-axis sequence motor_ppr (e.g. k6_ppr=3200) in [200, 100000]."""
     if ppr_v is not None and not isinstance(ppr_v, (str, bytes, int, float, bool)):
@@ -189,16 +145,7 @@ def _sanitize_motor_ppr(ppr_v):
             vals = [_safe_num(x, 4000.0, 200.0, 100000.0) for _, x in zip(range(6), ppr_v)]
             return vals[0] if len(vals) == 1 else (tuple(vals) + (4000.0,) * (6 - len(vals)) if len(vals) > 1 else 4000.0)
     return _safe_num(ppr_v, 4000.0, 200.0, 100000.0)
-
-_DR_NUM_SPECS = (
-    ("lqr_mode", "mode", 4, 0, 4, True), ("lqr_flags", "flags", 0xFF, None, None, True),
-    ("gain_scale", None, 1.2, 0.05, 4.0, False), ("shaper_mode", None, 4, 0, 5, True),
-    ("vib_flags", None, _VIB_FLAGS_V505_DEFAULT, None, None, True),
-    ("fn1_hz", None, 12.252, 1.0, 200.0, False), ("zeta1", None, 0.035, 0.001, 0.99, False),
-    ("fn2_hz", None, 14.539, 1.0, 200.0, False), ("zeta2", None, 0.035, 0.001, 0.99, False),
-    ("notch_q", None, 4.5, 0.5, 50.0, False),
-)
-
+_DR_NUM_SPECS = (("lqr_mode", "mode", 4, 0, 4, True), ("lqr_flags", "flags", 0xFF, None, None, True), ("gain_scale", None, 1.2, 0.05, 4.0, False), ("shaper_mode", None, 4, 0, 5, True), ("vib_flags", None, _VIB_FLAGS_V505_DEFAULT, None, None, True), ("fn1_hz", None, 12.252, 1.0, 200.0, False), ("zeta1", None, 0.035, 0.001, 0.99, False), ("fn2_hz", None, 14.539, 1.0, 200.0, False), ("zeta2", None, 0.035, 0.001, 0.99, False), ("notch_q", None, 4.5, 0.5, 50.0, False),)
 def _sanitize_dry_run_cfg(cfg: dict, preset_label: str = "Dry-Run") -> dict:
     """B2-PY-09 / PY21-E02: Validate all Dry-Run params & preserve 6-axis motor_ppr."""
     c = _safe_dict(cfg)
@@ -206,19 +153,15 @@ def _sanitize_dry_run_cfg(cfg: dict, preset_label: str = "Dry-Run") -> dict:
     out["lqr_flags"], out["vib_flags"] = out["lqr_flags"] & 0xFF, out["vib_flags"] & 0xFF
     out.update(preset_label=str(preset_label or c.get("label") or "Dry-Run"), axis_kp_scale=_sanitize_axis_kp(c.get("axis_kp_scale", c.get("axis_kp"))), motor_ppr=_sanitize_motor_ppr(c.get("motor_ppr", 4000.0)))
     return out
-
 def _fmt_signed_pct(red_pct: float, digits: int = 1) -> str:
     delta = -_safe_num(red_pct, 0.0)
     return f"{(0.0 if abs(delta) < 0.5 * (10.0 ** (-digits)) else delta):+.{digits}f}%"
-
 def _card_frame(parent, *, bg="#ffffff", pad=(8, 5), **pack_kw):
     return _pack_w(tk.Frame(parent, bg=bg, highlightbackground="#cbd5e1", highlightthickness=1, padx=pad[0], pady=pad[1]), **pack_kw)
-
 def _clear_diag_cursor(cursor_api):
     if cursor_api is not None:
         cursor_api["clear_pins"]()
         cursor_api["hide_hover"](redraw=False)
-
 def _build_diag_fig_canvas(win, nr, nc, *, figsize=(11.6, 5.4), adj_kw=None, facecolor="#f8fafc", pack_canvas=True):
     fig = Figure(figsize=figsize, dpi=100, facecolor=facecolor)
     axes = [fig.add_subplot(nr, nc, i + 1) for i in range(nr * nc)]
@@ -227,7 +170,6 @@ def _build_diag_fig_canvas(win, nr, nc, *, figsize=(11.6, 5.4), adj_kw=None, fac
     canvas = FigureCanvasTkAgg(fig, master=win)
     canvas.get_tk_widget().pack(fill="both", expand=True)
     return fig, axes, canvas
-
 def _build_live_6ax_win(root, title, sum_init, title_fmt, xlabel_bot, ylabel, lbl_fmt, *, pre_ax_fn=None, badge_init="", badge_y=0.96, lims=None, zorder=None, top_extra_fn=None, extra_ax_fn=None):
     win, ui = _make_toplevel_shell(root, title, 1200, 680, 24, 16)
     top_bar = _pack_w(ttk.Frame(win, padding=(10, 5, 10, 2)), fill="x")
@@ -245,7 +187,6 @@ def _build_live_6ax_win(root, title, sum_init, title_fmt, xlabel_bot, ylabel, lb
         if lims is not None: ax.set(xlim=lims[0], ylim=lims[1])
         legends.append(ax.legend(fontsize=9, loc="upper left", **_LEG_KW))
     return win, ui, top_ret, sum_var, cursor_en_var, nav_bar, status_var, fig, axes_list, extra_ax, canvas, lines, badges, legends
-
 def _plot_decimated_series(ax, specs, *, target_points=1200):
     pool = []
     for t_e, y_e, kw in specs:
@@ -255,7 +196,6 @@ def _plot_decimated_series(ax, specs, *, target_points=1200):
             ax.plot(td, yd, **kw)
             pool.append(yd)
     return pool
-
 def _make_diag_poller(get_cb, unwrap_fn, sig_fn, apply_fn, st, snap_key=None):
     def _poll(*, force: bool = False):
         if get_cb is None: return False
@@ -270,7 +210,6 @@ def _make_diag_poller(get_cb, unwrap_fn, sig_fn, apply_fn, st, snap_key=None):
                 return True
         return False
     return _poll
-
 def _plot_bench_log_pair(ax, x, y1, y2, labels, colors, *, bw, lbl1, lbl2, ylabel, title, title_fs=10, lbl_bold=False, ylim_bot=None, ylim_top=None, alpha2=0.38, hatch2=None, annotate_b2=False):
     y1_c, y2_c = [_safe_f(v, 0.0) for v in y1], [_safe_f(v, 0.0) for v in y2]
     b1 = ax.bar(x - bw / 2, np.maximum(y1_c, 1e-4), width=bw, color=colors, alpha=0.92, label=lbl1)
@@ -280,7 +219,6 @@ def _plot_bench_log_pair(ax, x, y1, y2, labels, colors, *, bw, lbl1, lbl2, ylabe
     _style_bench_bar_ax(ax, x, labels, ylabel, title, title_fs, lbl_bold, ncol=2)
     _annotate_bars(ax, b1, y1_c, lambda _i, v: f"{v:.3f}" if v < 1 else f"{v:.2f}", mult=1.12, color="#0f172a")
     if annotate_b2: _annotate_bars(ax, b2, y2_c, lambda _i, v: f"{v:.2f}" if v < 10 else f"{v:.1f}", mult=1.16, color="#334155")
-
 def _plot_bench_tau_j3(ax, x, tau_max, tau_mean, labels, colors, tau_budget, *, bw=0.36, pct_tr=None, title="", title_fs=10, lbl_bold=False):
     tb = max(1e-3, _safe_f(tau_budget, 54.0, lo=1e-3))
     tm_c, tn_c = [_safe_f(v, 0.0) for v in tau_max], [_safe_f(v, 0.0) for v in tau_mean]
@@ -291,7 +229,6 @@ def _plot_bench_tau_j3(ax, x, tau_max, tau_mean, labels, colors, tau_budget, *, 
     ax.set_ylim(0.0, max(tb, max(tm_c or [10.0])) * (1.82 if pct_tr else 1.56))
     _style_bench_bar_ax(ax, x, labels, "Mô-men J3 (N·m)", title, title_fs, lbl_bold, ncol=(4 if pct_tr else 3), leg_loc="upper center", leg_kw={"columnspacing": 0.7, "handletextpad": 0.35, "handlelength": 1.2, "borderaxespad": 0.25})
     _annotate_bars(ax, b3, tm_c, lambda i, v: f"{v:.1f}\n({_safe_f(pct_tr[i], 0.0):.0f}%)" if pct_tr is not None else f"{v:.1f}", add=(1.0 if pct_tr else 0.8))
-
 def show_lqr_comparison_window(root, comp_result, title="So sánh PD vs LQR vs Deep-LQR V6 Encoder"):
     """Hiển thị đối chiếu 2×2 MATLAB Light giữa PD cố định, LQR tuyến tính và Deep-LQR V6 Encoder."""
     _ensure_mpl_vn_fonts()
@@ -313,7 +250,7 @@ def show_lqr_comparison_window(root, comp_result, title="So sánh PD vs LQR vs D
     tau_nm, d_hat_nm = _pick_first_arr(res, ("tau_deep_nm", "tau_nm", "tau_cmd_nm", "tau_lqr_nm"), cols=6), _pick_first_arr(res, ("d_hat_nm", "d_hat_deep_nm", "dob_nm"), cols=6)
     win, ui = _make_toplevel_shell(root, title, 1200, 680, 24, 16)
     fmt_mm, is_trunc = (lambda v: f"{v:.3f} mm" if math.isfinite(v) else "—"), bool(res.get("truncated", False))
-    _pack_kpi_strip(win, (("RMSE PD:", fmt_mm(rmse_pd), "#b91c1c"), ("RMSE LQR:", fmt_mm(rmse_lqr), "#b45309"), ("RMSE Deep-LQR-Enc:", fmt_mm(rmse_deep), "#15803d"), ("Cải thiện:", f"{improve_x:.2f}×" if math.isfinite(improve_x) else "—", "#1d4ed8"), ("Trôi xung:", "0 step (OK)" if drift_steps == 0 else ("Mẫu 10s (cắt đoạn)" if is_trunc else f"{drift_steps} step"), "#15803d" if drift_steps == 0 else ("#b45309" if is_trunc else "#b91c1c"))), font_lbl=ui.FONT_UI_BOLD, font_val=ui.FONT_UI_BOLD, framed=True)
+    _pack_kpi_strip(win, (("RMSE PD:", fmt_mm(rmse_pd), "#dc2626"), ("RMSE LQR:", fmt_mm(rmse_lqr), "#c2410c"), ("RMSE Deep-LQR-Enc:", fmt_mm(rmse_deep), "#15803d"), ("Cải thiện:", f"{improve_x:.2f}×" if math.isfinite(improve_x) else "—", "#334155"), ("Trôi xung:", "0 step (OK)" if drift_steps == 0 else ("Mẫu 10s (cắt đoạn)" if is_trunc else f"{drift_steps} step"), "#15803d" if drift_steps == 0 else ("#c2410c" if is_trunc else "#dc2626"))), font_lbl=ui.FONT_UI_BOLD, font_val=ui.FONT_UI_BOLD, framed=True)
     ctrl_bar = _pack_w(ttk.Frame(win, padding=(10, 2, 10, 2)), fill="x")
     ttk.Label(ctrl_bar, text="Trục τ / DOB:", font=ui.FONT_UI_BOLD).pack(side="left", padx=(0, 4))
     axis_var = tk.StringVar(master=win, value=(axis_choices := ("K1+K2+K3 (Chính)", "K1", "K2", "K3", "K4", "K5", "K6"))[0])
@@ -340,7 +277,6 @@ def show_lqr_comparison_window(root, comp_result, title="So sánh PD vs LQR vs D
     for ax_r in (ax_xy, ax_z, ax_err):
         if ax_r.get_legend_handles_labels()[0]: ax_r.legend(fontsize=9, loc="best", **_LEG_KW)
     orig_limits = {}
-
     def _draw_tau_dob(*_args):
         sel = axis_var.get()
         _clear_axes_keep_hover(ax_tau, full=False)
@@ -350,8 +286,7 @@ def show_lqr_comparison_window(root, comp_result, title="So sánh PD vs LQR vs D
             specs, ttl_tau, np_t = ((tau_nm, ai, dict(color="#0284c7", linestyle="-", linewidth=1.8, alpha=1.0, label=f"τ_LQR K{ai+1} (N·m)")), (d_hat_nm, ai, dict(color="#b45309", linestyle="--", linewidth=1.5, alpha=1.0, label=f"d̂_DOB K{ai+1} (N·m)"))), f"Mô-men τ_LQR & Nhiễu DOB d̂ — Trục K{ai+1} (N·m)", 1400
         else:
             specs, ttl_tau, np_t = tuple((src_a, ai, dict(color=ca, linestyle=ls_a, linewidth=lw_a, alpha=alp_a, label=f"{pfx_a} K{ai+1}")) for ai, ca in ((0, "#0284c7"), (1, "#dc2626"), (2, "#15803d")) for src_a, ls_a, lw_a, alp_a, pfx_a in ((tau_nm, "-", 1.6, 1.0, "τ"), (d_hat_nm, "--", 1.2, 0.80, "d̂"))), "Mô-men τ_LQR & Nhiễu ước lượng DOB d̂ — K1/K2/K3 (N·m)", 1200
-        if (plotted := _plot_decimated_series(ax_tau, [(t_s, s[:, ai], kw) for s, ai, kw in specs if s is not None and len(s) > 0], target_points=np_t)):
-            _autoscale_y_safe(ax_tau, np.concatenate(plotted), min_span=0.5)
+        if (plotted := _plot_decimated_series(ax_tau, [(t_s, s[:, ai], kw) for s, ai, kw in specs if s is not None and len(s) > 0], target_points=np_t)): _autoscale_y_safe(ax_tau, np.concatenate(plotted), min_span=0.5)
         ax_tau.set_title(ttl_tau, fontsize=10, fontweight="bold", color="#0f172a", pad=4)
         if len(t_s) >= 2: ax_tau.set_xlim(float(t_s[0]), max(float(t_s[-1]), float(t_s[0]) + 1e-3))
         if ax_tau.get_legend_handles_labels()[0]:
@@ -359,7 +294,6 @@ def show_lqr_comparison_window(root, comp_result, title="So sánh PD vs LQR vs D
             if hasattr(win, "legend_var"): lg.set_visible(bool(win.legend_var.get()))
         orig_limits[ax_tau] = (ax_tau.get_xlim(), ax_tau.get_ylim())
         canvas.draw_idle()
-
     _draw_tau_dob()
     orig_limits.update({ar: (ar.get_xlim(), ar.get_ylim()) for ar in axes_list})
     _reset_view = lambda: _reset_saved_limits(orig_limits, canvas)
@@ -367,39 +301,72 @@ def show_lqr_comparison_window(root, comp_result, title="So sánh PD vs LQR vs D
     cmb_axis.bind("<<ComboboxSelected>>", _draw_tau_dob)
     _bind_diag_lifecycle(win, fig, canvas, cids)
     return _set_win_attrs(win, fig=fig, axes=axes_list, canvas=canvas, axis_var=axis_var, reset_view=_reset_view, kpi_metrics={"rmse_pd_mm": rmse_pd, "rmse_lqr_mm": rmse_lqr, "rmse_deep_mm": rmse_deep, "improvement_x": improve_x, "drift_steps": drift_steps})
-
 def _unwrap_lqr_nocopy(r):
     if hasattr(r, "snapshot"):
         try: return r.snapshot(copy=False)
         except TypeError: return r.snapshot()
     return r
-
+def _hyst_y_limits(ax, vals, *, min_span=0.1, floor_zero=False, force=False):
+    fin = vals[np.isfinite(vals)] if vals is not None else np.empty(0, dtype=np.float64)
+    if len(fin) == 0: return False
+    lo_d, hi_d = float(np.min(fin)), float(np.max(fin))
+    cur_lo, cur_hi = ax.get_ylim()
+    cur_span, data_span = max(1e-9, cur_hi - cur_lo), max(min_span, hi_d - lo_d)
+    if (not force) and (lo_d >= cur_lo) and (hi_d <= cur_hi) and (data_span >= 0.35 * cur_span): return False
+    pad = max(min_span * 0.15, (hi_d - lo_d) * 0.15)
+    new_lo = 0.0 if floor_zero else (lo_d - pad)
+    new_hi = max(new_lo + min_span, hi_d + pad)
+    ax.set_ylim(new_lo, new_hi)
+    return True
+def _blit_6ax_frame(fig, canvas, axes_list, lines, badges, st, *, need_full=False):
+    if need_full or st.get("bg") is None:
+        st["in_bg_cap"] = True
+        try:
+            for i in range(len(axes_list)):
+                lines[i].set_visible(False)
+                badges[i].set_visible(False)
+            canvas.draw()
+            st["bg"] = canvas.copy_from_bbox(fig.bbox)
+        except Exception: st["bg"] = None
+        finally:
+            for i in range(len(axes_list)):
+                lines[i].set_visible(True)
+                badges[i].set_visible(True)
+            st["in_bg_cap"] = False
+    if st.get("bg") is not None:
+        try:
+            canvas.restore_region(st["bg"])
+            for i, ax in enumerate(axes_list):
+                ax.draw_artist(lines[i])
+                ax.draw_artist(badges[i])
+            canvas.blit(fig.bbox)
+            return
+        except Exception: st["bg"] = None
+    canvas.draw_idle()
 def show_lqr_live_window(root, get_lqr_data_cb=None, title="Giám sát LQR Torque / DOB / Trim & Sai số Encoder"):
-    """Cửa sổ giám sát trực tiếp 2×3 MATLAB Light (4 Hz) cho τ, DOB d̂, sai số Encoder và w_trim (6 Legend cố định)."""
+    """Cửa sổ giám sát trực tiếp 2×3 MATLAB Light (4 Hz, FastBlit <20ms) cho τ, DOB d̂, sai số Encoder và w_trim."""
     modes = {"tau": ("Mô-men τ (N·m)", "tau_nm", "N·m", "τ (N·m)", 0.5), "dob": ("Nhiễu DOB d̂ (N·m)", "d_hat_nm", "N·m", "d̂ (N·m)", 0.2), "enc_err": ("Sai số Encoder (°)", "enc_err_deg", "°", "e_enc (°)", 0.05), "w_trim": ("Bù tốc w_trim (°/s)", "w_trim_deg_s", "°/s", "w_trim (°/s)", 0.5)}
-
     def _top_lqr(w, _ui, tb):
         mv = tk.StringVar(master=w, value="tau")
         _pack_seg(_pack_w(ttk.LabelFrame(tb, text="Kênh giám sát LQR", padding=(4, 1)), side="left", padx=(0, 8)), tuple((mk, ml) for mk, (ml, *_r) in modes.items()), mv, command=lambda *_a: _on_mode_change(), compact=True)
         return mv
-
-    win, _ui, mode_var, kpi_var, cursor_en_var, nav_bar, status_var, fig, axes_list, _, canvas, lines, badges, legends = _build_live_6ax_win(
-        root, title, "Mẫu: 0  |  WCET: 0.0 µs  |  Peak: 0.000", "Khớp K{}", "t (s)", "τ (N·m)", "K{} τ (N·m)",
-        pre_ax_fn=lambda _i, ax: ax.axhline(0.0, color="#cbd5e1", linestyle="--", linewidth=0.8, label="_zero"), top_extra_fn=_top_lqr,
-    )
-    st = {"locked": False, "last_sig": None, "last_ylab": "τ (N·m)"}
-
+    win, _ui, mode_var, kpi_var, cursor_en_var, nav_bar, status_var, fig, axes_list, _, canvas, lines, badges, legends = _build_live_6ax_win(root, title, "Mẫu: 0  |  WCET: 0.0 µs  |  Peak: 0.000", "Khớp K{}", "t (s)", "τ (N·m)", "K{} τ (N·m)", pre_ax_fn=lambda _i, ax: ax.axhline(0.0, color="#cbd5e1", linestyle="--", linewidth=0.8, label="_zero"), top_extra_fn=_top_lqr,)
+    st = {"locked": False, "last_sig": None, "last_ylab": "τ (N·m)", "last_leg": True, "bg": None, "in_bg_cap": False}
     def _render_snap(snap, *, force_rescale=False):
         if not isinstance(snap, dict): return
         m_lbl, field_k, unit, ylab, min_span = modes[mode_var.get()]
-        leg_vis, ylab_ch = (bool(win.legend_var.get()) if hasattr(win, "legend_var") else True), (ylab != st["last_ylab"])
+        leg_vis = bool(win.legend_var.get()) if hasattr(win, "legend_var") else True
+        ylab_ch, leg_ch = (ylab != st["last_ylab"]), (leg_vis != st["last_leg"])
+        need_full = bool(force_rescale or ylab_ch or leg_ch or st["bg"] is None)
         if ylab_ch: st["last_ylab"] = ylab
-        for i, ax in enumerate(axes_list):
-            if ylab_ch:
-                lines[i].set_label(lbl_i := f"K{i + 1} {ylab}")
-                ax.set_ylabel(ylab, fontsize=9, color="#334155")
-                if legends[i] is not None and legends[i].get_texts(): legends[i].get_texts()[0].set_text(lbl_i)
-            if legends[i] is not None: legends[i].set_visible(leg_vis)
+        if leg_ch: st["last_leg"] = leg_vis
+        if ylab_ch or leg_ch:
+            for i, ax in enumerate(axes_list):
+                if ylab_ch:
+                    lines[i].set_label(lbl_i := f"K{i + 1} {ylab}")
+                    ax.set_ylabel(ylab, fontsize=9, color="#334155")
+                    if legends[i] is not None and legends[i].get_texts(): legends[i].get_texts()[0].set_text(lbl_i)
+                if legends[i] is not None: legends[i].set_visible(leg_vis)
         t_arr, y_raw, wcet = np.asarray(snap.get("t_s", ()), dtype=np.float64).ravel(), snap.get(field_k), np.asarray(snap.get("wcet_us", ()), dtype=np.float64).ravel()
         y_arr = np.asarray(y_raw, dtype=np.float64) if y_raw is not None else np.empty((0, 6), dtype=np.float64)
         if (n := min(len(t_arr), len(y_arr)) if (y_arr.ndim == 2 and y_arr.shape[1] >= 6) else 0) == 0:
@@ -407,7 +374,7 @@ def show_lqr_live_window(root, get_lqr_data_cb=None, title="Giám sát LQR Torqu
                 lines[i].set_data([], [])
                 badges[i].set_text("Chưa có dữ liệu")
             kpi_var.set(f"Mẫu: 0  |  Chế độ: {m_lbl}")
-            return canvas.draw_idle()
+            return _blit_6ax_frame(fig, canvas, axes_list, lines, badges, st, need_full=True)
         t_use, y_use = decimate_minmax_envelope_batch(t_arr[:n], y_arr[:n, :6], target_points=1200)
         x0, x1, peak_all = float(t_use[0]), max(float(t_use[-1]), float(t_use[0]) + 0.05), 0.0
         for i, ax in enumerate(axes_list):
@@ -419,23 +386,23 @@ def show_lqr_live_window(root, get_lqr_data_cb=None, title="Giám sát LQR Torqu
                 badges[i].set_text(f"Pk {pk_i:.3f} | RMS {rms_i:.3f} {unit}")
             else: badges[i].set_text("—")
             if force_rescale or not st["locked"]:
-                ax.set_xlim(x0, x1)
-                _autoscale_y_safe(ax, yi, min_span=min_span)
+                cx0, cx1 = ax.get_xlim()
+                if force_rescale or x1 > cx1 or x0 < cx0 or (cx1 - cx0) < 1e-6:
+                    ax.set_xlim(x0, x1 + max(5.0, (x1 - x0) * 0.20))
+                    need_full = True
+                if _hyst_y_limits(ax, yi, min_span=min_span, force=force_rescale): need_full = True
         kpi_var.set(f"Mẫu: {n}  |  WCET: {(float(wcet[-1]) if len(wcet) > 0 and math.isfinite(float(wcet[-1])) else 0.0):.1f} µs  |  Peak: {peak_all:.3f} {unit}")
-        canvas.draw_idle()
-
+        _blit_6ax_frame(fig, canvas, axes_list, lines, badges, st, need_full=need_full)
     _poll_once = _make_diag_poller(get_lqr_data_cb, _unwrap_lqr_nocopy, lambda s: (mk := mode_var.get(), n_t := len(t_a) if (t_a := s.get("t_s")) is not None else 0, _sig_f(t_a[-1], 6) if n_t > 0 else 0.0, _sig_f(np.sum(fld[-1]), 5) if ((fld := s.get(modes[mk][1])) is not None and len(fld) > 0) else 0.0), _render_snap, st, snap_key=None)
-    _reset_view = lambda: (st.__setitem__("locked", False), None if _poll_once(force=True) else canvas.draw_idle())
-    cids, cursor_api = _attach_diag_ux(win, fig, axes_list, canvas, nav_bar, status_var, cursor_en_var, lambda _k: {"x_name": "t", "x_unit": "s", "y_unit": modes[mode_var.get()][2]}, _reset_view, lambda: st.__setitem__("locked", True))
-
+    _reset_view = lambda: (st.__setitem__("locked", False), st.__setitem__("bg", None), None if _poll_once(force=True) else canvas.draw_idle())
+    cids, cursor_api = _attach_diag_ux(win, fig, axes_list, canvas, nav_bar, status_var, cursor_en_var, lambda _k: {"x_name": "t", "x_unit": "s", "y_unit": modes[mode_var.get()][2]}, _reset_view, lambda: (st.__setitem__("locked", True), st.__setitem__("bg", None)))
+    cids.append(canvas.mpl_connect("resize_event", lambda _e: st.__setitem__("bg", None)))
     def _on_mode_change():
-        st["locked"], st["last_sig"] = False, None
+        st["locked"], st["last_sig"], st["bg"] = False, None, None
         _clear_diag_cursor(cursor_api)
         if not _poll_once(force=True): canvas.draw_idle()
-
     _bind_diag_lifecycle(win, fig, canvas, cids, poll_cb=_poll_once if get_lqr_data_cb is not None else None, interval_ms=250)
     return _set_win_attrs(win, fig=fig, axes=axes_list, lines=lines, legends=legends, canvas=canvas, mode_var=mode_var, reset_view=_reset_view, refresh_now=_poll_once)
-
 def show_vibration_fft_window(root, get_fft_cb=None, initial_fft=None, shaper_cfg=None, title="Phổ Dao động FFT & Độ nhạy Input Shaper"):
     """Cửa sổ MATLAB Light hiển thị phổ FFT 6 trục K1..K6 (4 Hz) và Đường cong độ nhạy Input Shaper V(f)."""
     cfg = _safe_dict(shaper_cfg)
@@ -444,35 +411,26 @@ def show_vibration_fft_window(root, get_fft_cb=None, initial_fft=None, shaper_cf
     init_m = str(cfg.get("mode", cfg.get("shaper_mode", "ZVD")) or "ZVD").strip()
     shaper_choices = ("ZV", "ZVD", "EI", "2-Mode ZVD", "2H-EI")
     init_m = init_m if (init_m.upper() not in ("OFF", "0", "NONE", "") and init_m in shaper_choices) else "ZVD"
-
     def _draw_bands(ax_t, *, show_labels=False):
         for (fv, fl), y_st in zip(((fn1, "f1"), (fn2, "f2"), (fn3, "J3"), (fn4, "f3")), (0.78, 0.66, 0.54, 0.78)):
             if fv > 0.0:
                 ax_t.axvspan(fv * 0.94, fv * 1.06, color="#fef3c7", alpha=0.62, zorder=1)
                 ax_t.axvline(fv, color="#b45309", linestyle="--", linewidth=1.0, alpha=0.85, zorder=2, label="_res")
                 if show_labels: ax_t.text(fv, y_st, f"{fl}={fv:.1f}", transform=ax_t.get_xaxis_transform(), ha="center", va="top", fontsize=9, color="#92400e", fontweight="bold", bbox=dict(boxstyle="round,pad=0.12", facecolor="#fffbeb", edgecolor="#f59e0b", alpha=0.88))
-
     def _top_fft(w, u, tb):
         sv, mv = tk.BooleanVar(master=w, value=False), tk.StringVar(master=w, value=init_m)
         bs = _pack_w(u.make_toggle_btn(tb, "Đường cong độ nhạy Shaper V(f)", sv, command=lambda: _toggle_sensitivity(bool(sv.get())), compact=True), side="left", padx=(0, 8))
         ttk.Label(tb, text="Shaper:", font=u.FONT_UI_BOLD).pack(side="left", padx=(2, 3))
         cb = _pack_w(ttk.Combobox(tb, textvariable=mv, values=shaper_choices, state="readonly", width=12), side="left", padx=(0, 8))
         return sv, mv, bs, cb
-
-    win, _ui, (show_sens_var, shaper_mode_var, btn_sens, cmb_shaper), summary_var, cursor_en_var, nav_bar, status_var, fig, fft_axes, sens_ax, canvas, fft_lines, fft_badges, _ = _build_live_6ax_win(
-        root, title, f"fn1={fn1:.2f} | fn2={fn2:.2f} | J3={fn3:.2f} | m3={fn4:.2f} Hz", "Phổ FFT Khớp K{}", "Tần số f (Hz)", "Biên độ (°)", "K{} FFT (°)",
-        pre_ax_fn=lambda i, ax: _draw_bands(ax, show_labels=(i == 0)), badge_init="Chưa có dữ liệu", badge_y=0.95, lims=((0.0, 28.0), (0.0, 0.1)), zorder=4,
-        top_extra_fn=_top_fft, extra_ax_fn=lambda f: (sa := f.add_axes([0.07, 0.11, 0.90, 0.80]), sa.set_visible(False), sa)[2],
-    )
+    win, _ui, (show_sens_var, shaper_mode_var, btn_sens, cmb_shaper), summary_var, cursor_en_var, nav_bar, status_var, fig, fft_axes, sens_ax, canvas, fft_lines, fft_badges, _ = _build_live_6ax_win(root, title, f"fn1={fn1:.2f} | fn2={fn2:.2f} | J3={fn3:.2f} | m3={fn4:.2f} Hz", "Phổ FFT Khớp K{}", "Tần số f (Hz)", "Biên độ (°)", "K{} FFT (°)", pre_ax_fn=lambda i, ax: _draw_bands(ax, show_labels=(i == 0)), badge_init="Chưa có dữ liệu", badge_y=0.95, lims=((0.0, 28.0), (0.0, 0.1)), zorder=4, top_extra_fn=_top_fft, extra_ax_fn=lambda f: (sa := f.add_axes([0.07, 0.11, 0.90, 0.80]), sa.set_visible(False), sa)[2],)
     all_axes = fft_axes + [sens_ax]
     _style_matlab_light_ax(sens_ax, "Đường cong độ nhạy Input Shaper V(f) (%)", "Tần số f (Hz)", "Dao động dư V(f) (%)")
-    st, mode_map = {"locked": False, "last_sig": None, "last_fft": None}, {"ZV": "ZV", "ZVD": "ZVD", "EI": "EI", "2-Mode ZVD": "2MODE", "2H-EI": "two_hump_ei"}
-
+    st, mode_map = {"locked": False, "last_sig": None, "last_fft": None, "bg": None, "in_bg_cap": False}, {"ZV": "ZV", "ZVD": "ZVD", "EI": "EI", "2-Mode ZVD": "2MODE", "2H-EI": "two_hump_ei"}
     def _compute_shaper_curve(m_lbl):
         from . import vibration_shaper as _vs
         des = _vs.design_shaper(mode_map.get(m_lbl, m_lbl), fn1_hz=fn1, zeta1=zeta1, fn2_hz=fn2, zeta2=zeta2, v_tol=v_tol)
         return des, _vs.compute_sensitivity_curve(des["amplitudes"], des["times_s"], f_min=1.0, f_max=28.0, zeta=zeta1, n_pts=271)
-
     def _render_sens(*_args):
         _clear_axes_keep_hover(sens_ax, full=True)
         _draw_bands(sens_ax, show_labels=True)
@@ -488,7 +446,6 @@ def show_vibration_fft_window(root, get_fft_cb=None, initial_fft=None, shaper_cf
         lg = sens_ax.legend(fontsize=9, loc="upper right", **_LEG_KW)
         if hasattr(win, "legend_var"): lg.set_visible(bool(win.legend_var.get()))
         canvas.draw_idle()
-
     def _apply_fft(data, *, force_rescale=False):
         if not isinstance(data, dict) or not data: return
         freqs, spec_raw = np.asarray(data.get("freqs_hz", data.get("freq_hz", ())), dtype=np.float64).ravel(), next((data[k] for k in ("amp_deg", "spectrum_deg", "fft_amp_deg", "mag_deg") if data.get(k) is not None), None)
@@ -498,34 +455,35 @@ def show_vibration_fft_window(root, get_fft_cb=None, initial_fft=None, shaper_cf
         if spec.ndim != 2 or spec.shape[0] < 6: return
         nf = min(len(freqs), spec.shape[1])
         f_use, pk_f, pk_a, rms_v, x_hi = freqs[:nf], data.get("peak_freq_hz"), data.get("peak_amp_deg"), data.get("vib_rms_deg", data.get("rms_deg")), max(28.0, min(float(freqs[nf - 1]) if nf > 0 else 28.0, 50.0))
+        need_full = bool(force_rescale or st.get("bg") is None)
         for i, ax in enumerate(fft_axes):
             fft_lines[i].set_data(f_use, ai := spec[i, :nf])
             fp = float(pk_f[i]) if (pk_f is not None and len(pk_f) > i) else (float(f_use[int(np.argmax(ai[1:])) + 1]) if nf > 1 else 0.0)
             ap = float(pk_a[i]) if (pk_a is not None and len(pk_a) > i) else (float(np.max(ai[1:])) if nf > 1 else 0.0)
             fft_badges[i].set_text(f"f_pk={fp:.2f} Hz ({ap:.3f}°)\nRMS={(float(rms_v[i]) if (rms_v is not None and len(rms_v) > i) else 0.0):.3f}°")
             if force_rescale or not st["locked"]:
-                ax.set_xlim(0.0, x_hi)
-                _autoscale_y_safe(ax, ai, min_span=0.02, floor_zero=True)
+                if abs(ax.get_xlim()[1] - x_hi) > 1e-3 or abs(ax.get_xlim()[0]) > 1e-3:
+                    ax.set_xlim(0.0, x_hi)
+                    need_full = True
+                if _hyst_y_limits(ax, ai, min_span=0.02, floor_zero=True, force=force_rescale): need_full = True
         summary_var.set(f"Trục chính: {data.get('dominant_axis_name', 'K1')}  |  f_pk={float(data.get('dominant_freq_hz', 0.0)):.2f} Hz  |  RMS={float(data.get('dominant_rms_deg', 0.0)):.3f}°  |  fs={float(data.get('fs_hz', 0.0)):.1f} Hz")
-        if not show_sens_var.get(): canvas.draw_idle()
-
+        if not show_sens_var.get(): _blit_6ax_frame(fig, canvas, fft_axes, fft_lines, fft_badges, st, need_full=need_full)
     def _reset_view():
-        st["locked"] = False
+        st["locked"], st["bg"] = False, None
         if show_sens_var.get(): sens_ax.set(xlim=(1.0, 28.0), ylim=(0.0, 105.0))
         elif st["last_fft"] is not None: return _apply_fft(st["last_fft"], force_rescale=True)
         else:
             for ax in fft_axes: ax.set(xlim=(0.0, 28.0), ylim=(0.0, 0.1))
         canvas.draw_idle()
-
-    cids, cursor_api = _attach_diag_ux(win, fig, all_axes, canvas, nav_bar, status_var, cursor_en_var, {**{i: {"x_name": "f", "x_unit": "Hz", "y_unit": "°"} for i in range(6)}, 6: {"x_name": "f", "x_unit": "Hz", "y_unit": "%"}}, _reset_view, lambda: st.__setitem__("locked", True))
-
+    cids, cursor_api = _attach_diag_ux(win, fig, all_axes, canvas, nav_bar, status_var, cursor_en_var, {**{i: {"x_name": "f", "x_unit": "Hz", "y_unit": "°"} for i in range(6)}, 6: {"x_name": "f", "x_unit": "Hz", "y_unit": "%"}}, _reset_view, lambda: (st.__setitem__("locked", True), st.__setitem__("bg", None)))
+    cids.append(canvas.mpl_connect("resize_event", lambda _e: st.__setitem__("bg", None)))
     def _toggle_sensitivity(force=None):
         show_sens_var.set(want := (not show_sens_var.get()) if force is None else bool(force))
+        st["bg"] = None
         for ax in fft_axes: ax.set_visible(not want)
         sens_ax.set_visible(want)
         _clear_diag_cursor(cursor_api)
         _render_sens() if want else canvas.draw_idle()
-
     cmb_shaper.bind("<<ComboboxSelected>>", lambda _e: _render_sens() if show_sens_var.get() else None)
     if initial_fft is not None:
         st["last_fft"] = initial_fft
@@ -533,7 +491,6 @@ def show_vibration_fft_window(root, get_fft_cb=None, initial_fft=None, shaper_cf
     _poll_fft_once = _make_diag_poller(get_fft_cb, lambda r: r.compute_live_fft(fn1, fn2, fn3) if hasattr(r, "compute_live_fft") else r, lambda d: (_safe_num(d.get("n_samples"), len(d["freqs_hz"]) if d.get("freqs_hz") is not None else 0, lo=0, as_int=True), _sig_f(d.get("dominant_freq_hz", 0.0), 4), _sig_f(d.get("dominant_rms_deg", 0.0), 6)), _apply_fft, st, "last_fft")
     _bind_diag_lifecycle(win, fig, canvas, cids, poll_cb=_poll_fft_once if get_fft_cb is not None else None, interval_ms=250)
     return _set_win_attrs(win, fig=fig, fft_axes=fft_axes, sens_ax=sens_ax, axes=all_axes, canvas=canvas, btn_sensitivity_toggle=btn_sens, show_sensitivity_var=show_sens_var, shaper_mode_var=shaper_mode_var, toggle_sensitivity_curve=_toggle_sensitivity, reset_view=_reset_view, refresh_now=_poll_fft_once)
-
 def show_benchmark_comparison_window(root, bench_data: dict, *, source_name: str = "", title: str | None = None):
     """Cửa sổ 2×2 MATLAB Light đối chiếu Benchmark (5 cấu hình v505 + ISO 9283, tương thích ngược 4 cấu hình)."""
     _ensure_mpl_vn_fonts()
@@ -565,7 +522,7 @@ def show_benchmark_comparison_window(root, bench_data: dict, *, source_name: str
             imp_pd = _safe_f(imp5.get("improve_v505_vs_pd_x"), 0.0) or ((rmse_mean[0] / max(rmse_mean[4], 1e-6)) if (rmse_mean[0] > 0 and rmse_mean[4] > 0) else 0.0)
             at_red, dz_red = _safe_num(imp5.get("at_reduction_pct"), (1.0 - at_m[4] / max(at_m[3], 1e-6)) * 100.0 if at_m[3] > 0 else 0.0), _safe_num(imp5.get("delta_z_sag_rms_reduction_pct"), (1.0 - dz_m[4] / max(dz_m[3], 1e-6)) * 100.0 if dz_m[3] > 0 else 0.0)
             src_s = ((source_name or "JSON")[:13] + "...") if len(source_name or "JSON") > 16 else (source_name or "JSON")
-            kpi_items, kpi_cols = (("Nguồn:", f"{src_s} ({n_phr} câu · 5 CH)", "#0f172a"), ("RMSE v504→v505:", f"{rmse_mean[3]:.3f}→{rmse_mean[4]:.3f} mm ({imp_pd:.1f}× PD)", "#15803d"), ("AT ISO:", f"{at_m[4]:.3f} mm ({_fmt_signed_pct(at_red, 1)})", "#1d4ed8"), ("Võng δ_Z:", f"{dz_m[4]:.3f} mm ({_fmt_signed_pct(dz_red, 1)})", "#15803d"), ("J3 Max:", f"{tau_max[4]:.1f} N·m ({j3_pct[4]:.1f}% T_R)", "#15803d" if j3_pct[4] <= 80.0 else ("#b45309" if j3_pct[4] <= 100.0 else "#b91c1c"))), 3
+            kpi_items, kpi_cols = (("Nguồn:", f"{src_s} ({n_phr} câu · 5 CH)", "#0f172a"), ("RMSE v504→v505:", f"{rmse_mean[3]:.3f}→{rmse_mean[4]:.3f} mm ({imp_pd:.1f}× PD)", "#15803d"), ("AT ISO:", f"{at_m[4]:.3f} mm ({_fmt_signed_pct(at_red, 1)})", "#334155"), ("Võng δ_Z:", f"{dz_m[4]:.3f} mm ({_fmt_signed_pct(dz_red, 1)})", "#15803d"), ("J3 Max:", f"{tau_max[4]:.1f} N·m ({j3_pct[4]:.1f}% T_R)", "#15803d" if j3_pct[4] <= 80.0 else ("#c2410c" if j3_pct[4] <= 100.0 else "#dc2626"))), 3
             p1, p2 = [v for v in (rmse_mean + at_m) if v > 1e-4], [v for v in (dz_m + co_m) if v > 1e-4]
             pair_specs = ((ax_rmse, rmse_mean, at_m, "RMSE TB", "AT ISO 9283", "RMSE / AT (mm, log)", "1. Sai số bám TCP: RMSE TB & AT ISO 9283 (5 cấu hình)", 0.42, None, True, max(min(p1) * 0.45, 0.02) if p1 else 0.05, max(max(p1) * 5.2, 4.0) if p1 else 40.0), (ax_vib, dz_m, co_m, "Võng δ_Z RMS", "CO (Vượt góc cua)", "δ_Z / CO (mm, log)", "2. Võng δ_Z RMS & CO Vượt góc cua ISO 9283 (5 cấu hình)", 0.38, "///", True, max(min(p2) * 0.45, 0.015) if p2 else 0.02, max(max(p2) * 5.2, 4.0) if p2 else 40.0))
             tau_kw = dict(pct_tr=j3_pct, title=f"3. Mô-men τ_J3 Max & % T_R vs {tau_budget:.0f} N·m (100% T_R)", lbl_bold=True)
@@ -581,13 +538,11 @@ def show_benchmark_comparison_window(root, bench_data: dict, *, source_name: str
             phr_curves = tuple((gphr("compare_4_configs", ck), f, c, lw, ms, lb) for ck, f, c, lw, ms, lb in (("LQR_Linear", "-o", "#b45309", 1.4, 4, "LQR Tuyến tính"), ("DeepLQR_Enc", "-s", "#0369a1", 1.5, 4, "Deep-LQR-Enc"), ("DeepLQR_Enc_PA7", "-^", "#15803d", 1.8, 4.5, "Deep-LQR + PA7")))
             phr_meta = ("RMSE TCP (mm)", f"4. Đối chiếu RMSE từng câu ({len(phr_list)} câu mẫu)", 1, "Chưa có dữ liệu từng câu trong JSON")
         _pack_kpi_strip(win, kpi_items, font_lbl=ui.FONT_UI_BOLD, font_val=ui.FONT_UI_BOLD, sep_pad=(4 if has_v505 else 5), cols=kpi_cols, framed=True, frame_pad=(6, 4), pack_pad=(8, (6, 4)))
-        for ax_p, y1, y2, l1, l2, yl, tt, a2, h2, ab2, yb, yt in pair_specs:
-            _plot_bench_log_pair(ax_p, x_pos, y1, y2, labels, colors, bw=bw, lbl1=l1, lbl2=l2, ylabel=yl, title=tt, title_fs=10, lbl_bold=has_v505, alpha2=a2, hatch2=h2, annotate_b2=ab2, ylim_bot=yb, ylim_top=yt)
+        for ax_p, y1, y2, l1, l2, yl, tt, a2, h2, ab2, yb, yt in pair_specs: _plot_bench_log_pair(ax_p, x_pos, y1, y2, labels, colors, bw=bw, lbl1=l1, lbl2=l2, ylabel=yl, title=tt, title_fs=10, lbl_bold=has_v505, alpha2=a2, hatch2=h2, annotate_b2=ab2, ylim_bot=yb, ylim_top=yt)
         _plot_bench_tau_j3(ax_tau, x_pos, tau_max, tau_mean, labels, colors, tau_budget, bw=bw, title_fs=10, **tau_kw)
         if phr_list:
             xp = np.arange(len(phr_list), dtype=float)
-            for ys, fmt_s, col_s, lw_s, ms_s, lb_s in phr_curves:
-                ax_phr.plot(xp, ys, fmt_s, color=col_s, linewidth=lw_s, markersize=ms_s, label=lb_s)
+            for ys, fmt_s, col_s, lw_s, ms_s, lb_s in phr_curves: ax_phr.plot(xp, ys, fmt_s, color=col_s, linewidth=lw_s, markersize=ms_s, label=lb_s)
             y_top = max(0.5, (max([v for c in phr_curves for v in c[0]], default=0.0) * 1.48) if has_v505 else (max(phr_curves[0][0], default=0.0) * 1.42))
             ax_phr.set(ylim=(0.0, y_top), xticks=xp, ylabel=phr_meta[0])
             ax_phr.set_xticklabels([f"{i + 1}·{str(p.get('text') or p.get('file') or '').strip()[:6]}" for i, p in enumerate(phr_list)], rotation=90, ha="center", va="top", fontsize=9)
@@ -607,7 +562,6 @@ def show_benchmark_comparison_window(root, bench_data: dict, *, source_name: str
     except Exception:
         with suppress(Exception): win.destroy()
         raise
-
 # ======================================================================
 # Chạy Thử Ảo Toàn Chuỗi (Dry-Run LQR + PA7 · 1 kHz) Engine & ISA-101 UI
 # ======================================================================
@@ -631,9 +585,7 @@ def _dry_run_select_active_window(points, max_duration_s):
     t_win = np.concatenate([np.array([t_start]), *([t_raw[inner]] if has_in else ()), np.array([t_end])])
     q_win = np.vstack([interp_row(t_start), *([q_raw[inner]] if has_in else ()), interp_row(t_end)])
     return np.column_stack((t_win - t_win[0], q_win)), t_start, t_total
-
 _DRY_RUN_BASE_CACHE = {}
-
 def _dry_run_apply_physical_grav_sag(q_link_deg, _lqr):
     """Áp dụng độ võng tĩnh trọng trường vật lý (K_j^-1 * τ_g - Δs_gb) đồng nhất với simulate_v505_closed_loop."""
     q_rad = np.radians(np.asarray(q_link_deg, dtype=np.float64))
@@ -643,20 +595,12 @@ def _dry_run_apply_physical_grav_sag(q_link_deg, _lqr):
         _, g_ql = _lqr._eval_M6_G6_batch_f64(q_rad, w, np)
         return q_rad - (w["V505_KJ_INV_F64"] * g_ql - (_lqr._gb_grav_deflection_batch(g_ql, np) - _lqr._gb_grav_deflection_batch(np.asarray(_lqr.G_HOME_NM, dtype=np.float64)[None, :], np)))
     return q_rad
-
-def run_dry_run_lqr_pa7(
-    points, *, source_label: str = "Quỹ đạo thử ảo", preset_label: str = "v505 Full Hybrid (PA7+Võng+LuGre+EKF)",
-    lqr_mode: int = 4, lqr_flags: int = 0xFF, gain_scale: float = 1.2, axis_kp_scale=(1.0,) * 6,
-    shaper_mode: int = 4, vib_flags: int = _VIB_FLAGS_V505_DEFAULT, fn1_hz: float = 12.252, zeta1: float = 0.035,
-    fn2_hz: float = 14.539, zeta2: float = 0.035, notch_q: float = 4.5, motor_ppr=4000.0, max_duration_s: float = 4.5, cancel_cb=None,
-) -> dict:
+def run_dry_run_lqr_pa7(points, *, source_label: str = "Quỹ đạo thử ảo", preset_label: str = "v505 Full Hybrid (PA7+Võng+LuGre+EKF)", lqr_mode: int = 4, lqr_flags: int = 0xFF, gain_scale: float = 1.2, axis_kp_scale=(1.0,) * 6, shaper_mode: int = 4, vib_flags: int = _VIB_FLAGS_V505_DEFAULT, fn1_hz: float = 12.252, zeta1: float = 0.035, fn2_hz: float = 14.539, zeta2: float = 0.035, notch_q: float = 4.5, motor_ppr=4000.0, max_duration_s: float = 4.5, cancel_cb=None,) -> dict:
     """Chạy thử ảo toàn chuỗi 1 kHz so sánh 5 cấu hình (PD / LQR / Deep V6 / v504 PA7 / v505 Full Hybrid) + ISO 9283."""
     t_wall0 = time.perf_counter()
     from . import dh_thuan as _dh, lqr_encoder_ctrl as _lqr, thong_so_robot as _tsr, vibration_shaper as _vs
-
     def _chk_cancel():
         if callable(cancel_cb) and cancel_cb(): raise _DryRunCancelled("Đã hủy chạy thử ảo (STOP KHẨN).")
-
     _chk_cancel()
     sc = _sanitize_dry_run_cfg({"lqr_mode": lqr_mode, "lqr_flags": lqr_flags, "gain_scale": gain_scale, "axis_kp_scale": axis_kp_scale, "shaper_mode": shaper_mode, "vib_flags": vib_flags, "fn1_hz": fn1_hz, "zeta1": zeta1, "fn2_hz": fn2_hz, "zeta2": zeta2, "notch_q": notch_q, "motor_ppr": motor_ppr}, preset_label)
     lm, lf, sm, vf, gs, kp6, ppr_v = (sc[k] for k in ("lqr_mode", "lqr_flags", "shaper_mode", "vib_flags", "gain_scale", "axis_kp_scale", "motor_ppr"))
@@ -724,9 +668,7 @@ def run_dry_run_lqr_pa7(
         "lqr_mode": lm, "lqr_flags": lf, "gain_scale": gs, "shaper_mode": sm, "eff_shaper_mode": eff_sm, "ref_notch_enable": False, "vib_flags": vf, "v505_vib_flags": v505_cfg[3],
         "fn1_hz": sc["fn1_hz"], "fn2_hz": sc["fn2_hz"], "notch_q": sc["notch_q"], "motor_ppr": ppr_v, "window_start_s": float(win_start_s), "window_duration_s": float(t_s[-1]) if len(t_s) else 0.0, "total_traj_duration_s": float(total_traj_dur_s),
     }
-
 _CSV_CFG_COLS = (("rmse_tcp_mm", 5), ("max_err_tcp_mm", 5), ("peak_vib_mm", 5), ("at_path_accuracy_mm", 5), ("co_corner_overshoot_mm", 5), ("delta_z_sag_rms_mm", 5), ("delta_z_sag_max_mm", 5), ("max_tau_j3_nm", 4))
-
 def export_dry_run_report(fig, result: dict, out_dir: str, prefix: str = "dry_run_v505") -> tuple[str, str]:
     """PY21-E07 / Q21-07: Xuất atomic PNG (200 DPI) + CSV (UTF-8-SIG), dọn sạch tệp tạm/PNG mồ côi khi lỗi."""
     import csv, datetime as _dt, os
@@ -779,23 +721,18 @@ def export_dry_run_report(fig, result: dict, out_dir: str, prefix: str = "dry_ru
                 if os.path.exists(p_clean): os.unlink(p_clean)
         raise
     return png_path, csv_path
-
 def _ensure_dry_run_ttk_styles(win):
     with suppress(Exception): _ensure_views_ui_theme(win)
-
-_DR_KPI_SPECS = (("rmse", "RMSE TCP (v505 vs v504)", "#15803d"), ("at", "ISO 9283 · AT (Độ chính xác)", "#1d4ed8"), ("co", "ISO 9283 · CO (Vượt góc cua)", "#15803d"), ("dz", "Võng δ_Z (v504 → v505)", "#15803d"), ("imp", "Giảm sai số (vs PD / v504)", "#15803d"), ("tr", "Tải cực đại T_R (6 trục)", "#334155"))
+_DR_KPI_SPECS = (("rmse", "RMSE TCP (v505 vs v504)", "#15803d"), ("at", "ISO 9283 · AT (Độ chính xác)", "#334155"), ("co", "ISO 9283 · CO (Vượt góc cua)", "#15803d"), ("dz", "Võng δ_Z (v504 → v505)", "#15803d"), ("imp", "Giảm sai số (vs PD / v504)", "#15803d"), ("tr", "Tải cực đại T_R (6 trục)", "#334155"))
 _DR_SUBPLOT_TITLES = ("1. So sánh 5 cấu hình: RMSE TCP · Võng δ_Z · AT ISO 9283 (mm)", "2. Sai số bám TCP theo thời gian ‖e_TCP(t)‖ (5 cấu hình)", "3. Phổ Dao động Dư FFT K1/K2/K3 (Hz)", "4. Tải Mô-men cực đại 6 khớp (% T_R Datasheet · v505)")
 _DR_DEFAULT_PRESET = {"label": "v505 Full Hybrid", "lqr_mode": 4, "lqr_flags": 0xFF, "gain_scale": 1.20, "axis_kp": (1.0,) * 6, "shaper_mode": 4, "vib_flags": _VIB_FLAGS_V505_DEFAULT, "fn1_hz": 12.252, "zeta1": 0.035, "fn2_hz": 14.539, "zeta2": 0.035, "notch_q": 4.5}
-
 def _bar_color_for_pct(pct: float) -> str:
-    return "#b91c1c" if pct > 90.0 else ("#b45309" if pct >= 70.0 else "#15803d")
-
+    return "#dc2626" if pct > 90.0 else ("#c2410c" if pct >= 70.0 else "#15803d")
 def _unpack_summary_5(res: dict):
     s5, active_cfg = (res.get("summary_5") or res["summary_4"]), str(res.get("active_config_key") or "V505_Full_Hybrid")
     r504, r505 = s5["DeepLQR_Enc_PA7"], (s5.get("V505_Full_Hybrid") or s5["DeepLQR_Enc_PA7"])
     r_act, is_v505, is_v504, vf_hex = (s5.get(active_cfg) or r505), active_cfg == "V505_Full_Hybrid", active_cfg == "DeepLQR_Enc_PA7", f"0x{int(res.get('vib_flags', 0)):02X}"
     return s5, active_cfg, r504, r505, r_act, is_v505, is_v504, (f"v505 ({vf_hex})" if is_v505 else (f"v504 ({vf_hex})" if is_v504 else "PD Bypass"))
-
 def _build_diag_kpi_and_bars(win, ui, rated_tr_default, state, win_alive_fn):
     kpi_card = _card_frame(win, pad=(6, 4), fill="x", padx=8, pady=(0, 4))
     kpi_strip = _pack_w(tk.Frame(kpi_card, bg="#ffffff"), fill="x", pady=(0, 3))
@@ -807,7 +744,7 @@ def _build_diag_kpi_and_bars(win, ui, rated_tr_default, state, win_alive_fn):
         tile = tk.Frame(kpi_strip, bg="#f8fafc", highlightbackground="#e2e8f0", highlightthickness=1, padx=5, pady=2)
         tile.grid(row=idx_k // 3, column=idx_k % 3, sticky="ew", padx=(0 if idx_k % 3 == 0 else 4, 0), pady=(0 if idx_k < 3 else 2, 0))
         kpi_vars[k_key], kpi_title_vars[k_key] = tk.StringVar(master=win, value="—"), tk.StringVar(master=win, value=k_title)
-        tk.Label(tile, textvariable=kpi_title_vars[k_key], bg="#f8fafc", fg="#475569", font=ui.FONT_UI_BOLD, anchor="w").pack(side="left", padx=(0, 6))
+        tk.Label(tile, textvariable=kpi_title_vars[k_key], bg="#f8fafc", fg="#4b5563", font=ui.FONT_UI_BOLD, anchor="w").pack(side="left", padx=(0, 6))
         kpi_val_labels[k_key] = _pack_w(tk.Label(tile, textvariable=kpi_vars[k_key], bg="#f8fafc", fg=k_col, font=ui.FONT_UI_BOLD, anchor="e"), side="right")
     for j, tr_j in enumerate(rated_tr_default):
         tr_grid.columnconfigure(j, weight=1, uniform="tr6")
@@ -816,23 +753,20 @@ def _build_diag_kpi_and_bars(win, ui, rated_tr_default, state, win_alive_fn):
         tr_txt = f"{tr_j:.2f}" if tr_j < 5.0 else (f"{tr_j:.0f}" if abs(tr_j - round(tr_j)) < 1e-6 else f"{tr_j:.1f}")
         tk.Label(cell, text=f"K{j + 1} (T_R {tr_txt} N·m)", bg="#f8fafc", fg="#334155", font=ui.FONT_UI_BOLD, anchor="w").pack(fill="x")
         axis_bars.append(_pack_w(tk.Canvas(cell, width=1, height=10, bg="#e2e8f0", highlightthickness=0, bd=0), fill="x", pady=(2, 2)))
-        axis_val_labels.append(_pack_w(tk.Label(cell, text="0.0 N·m (0.0%)", bg="#f8fafc", fg="#475569", font=ui.FONT_UI_BOLD, anchor="e"), fill="x"))
-
+        axis_val_labels.append(_pack_w(tk.Label(cell, text="0.0 N·m (0.0%)", bg="#f8fafc", fg="#4b5563", font=ui.FONT_UI_BOLD, anchor="e"), fill="x"))
     def _redraw_bar(j: int, pct: float):
         cv = axis_bars[j]
         with suppress(Exception):
             w_cv, h_cv = max(int(cv.winfo_width()), 60), max(int(cv.winfo_height()), 10)
             cv.delete("all")
             if (fill_w := int(round((max(0.0, min(100.0, float(pct))) / 100.0) * w_cv))) > 0: cv.create_rectangle(0, 0, fill_w, h_cv, fill=_bar_color_for_pct(float(pct)), outline="")
-            cv.create_line(int(round(0.80 * w_cv)), 0, int(round(0.80 * w_cv)), h_cv, fill="#94a3b8", width=1)
-
+            cv.create_line(int(round(0.80 * w_cv)), 0, int(round(0.80 * w_cv)), h_cv, fill="#cbd5e1", width=1)
     def _flush_bars():
         state["bar_cfg_after_id"] = None
         if win_alive_fn():
             dirty = list(state["bar_cfg_dirty"])
             state["bar_cfg_dirty"].clear()
             for jj in dirty: _redraw_bar(jj, state["last_pcts"][jj])
-
     def _on_cfg(ev, jj: int):
         w_new = int(getattr(ev, "width", 0) or 0)
         if state["closing"] or (state["bar_cfg_widths"][jj] > 0 and abs(w_new - state["bar_cfg_widths"][jj]) < 4): return
@@ -840,17 +774,13 @@ def _build_diag_kpi_and_bars(win, ui, rated_tr_default, state, win_alive_fn):
         state["bar_cfg_dirty"].add(jj)
         _cancel_after_keys(win, state, "bar_cfg_after_id")
         state["bar_cfg_after_id"] = win.after(60, _flush_bars) if win_alive_fn() else None
-
     for j_idx, cv_i in enumerate(axis_bars): cv_i.bind("<Configure>", lambda _e, jj=j_idx: _on_cfg(_e, jj))
     return kpi_vars, kpi_title_vars, kpi_val_labels, axis_val_labels, _redraw_bar
-
 class _DiagAsyncWorkerRunner:
     """Bộ điều phối chạy nền có khóa _BG_COMPUTE_LOCK, hủy an toàn và poll Tk sau 40 ms."""
     __slots__ = ("win", "state", "alive_fn", "cancel_fn", "on_ok", "on_err", "on_done", "on_cancel_ui", "name")
-
     def __init__(self, win, state, alive_fn, cancel_fn, on_ok, on_err, on_done, on_cancel_ui, name="DiagWorker"):
         self.win, self.state, self.alive_fn, self.cancel_fn, self.on_ok, self.on_err, self.on_done, self.on_cancel_ui, self.name = win, state, alive_fn, cancel_fn, on_ok, on_err, on_done, on_cancel_ui, name
-
     def run(self, compute_fn, *, async_mode=False, reraise=False):
         if not async_mode:
             try:
@@ -864,7 +794,6 @@ class _DiagAsyncWorkerRunner:
             finally: self.on_done()
         import queue
         res_q = queue.Queue(maxsize=1)
-
         def _worker():
             bg_lock, acquired = None, False
             with suppress(Exception):
@@ -880,7 +809,6 @@ class _DiagAsyncWorkerRunner:
             finally:
                 if acquired and bg_lock is not None:
                     with suppress(Exception): bg_lock.release()
-
         def _poll_done():
             self.state["poll_after_id"] = None
             if not self.alive_fn(): return self.state.__setitem__("running", False)
@@ -891,13 +819,11 @@ class _DiagAsyncWorkerRunner:
             try:
                 if self.alive_fn(): (self.on_cancel_ui() if self.cancel_fn() else (self.on_ok(payload) if ok else self.on_err(payload)))
             finally: self.on_done()
-
         self.state["worker_thread"] = self.win._dry_run_thread = worker = threading.Thread(target=_worker, name=self.name, daemon=True)
         worker.start()
         self.state["poll_after_id"] = self.win.after(40, _poll_done) if self.alive_fn() else None
         self.state["running"] = bool(self.state["poll_after_id"])
         return None
-
 def _render_dry_run_axes(axes_4, res: dict, leg_vis: bool):
     ax_bar, ax_err, ax_fft, ax_tr = axes_4
     s5, active_cfg, _r504, r505, r_act, is_v505, is_v504, cfg_tag = _unpack_summary_5(res)
@@ -908,11 +834,7 @@ def _render_dry_run_axes(axes_4, res: dict, leg_vis: bool):
     x5, bw, bar_cols = np.arange(len(_CFG_ORDER_5), dtype=np.float64), 0.26, [c[2] for c in _CFG_ORDER_5]
     gv = lambda fld: [max(float((s5.get(k) or {}).get(fld, 0.0)), 1.0e-4) for k, _, _ in _CFG_ORDER_5]
     rmse_v, at_v, dz_v = gv("rmse_tcp_mm"), gv("at_path_accuracy_mm"), gv("delta_z_sag_rms_mm")
-    for bg_i, vg_i, my_i, ct_i, fl_i in (
-        (ax_bar.bar(x5 - bw, rmse_v, width=bw, color=bar_cols, alpha=0.95, label="RMSE TCP"), rmse_v, 1.10, "#0f172a", False),
-        (ax_bar.bar(x5, at_v, width=bw, color=bar_cols, alpha=0.58, edgecolor=bar_cols, linewidth=0.8, label="AT (ISO 9283)"), at_v, 1.45, "#334155", False),
-        (ax_bar.bar(x5 + bw, dz_v, width=bw, color=bar_cols, alpha=0.25, edgecolor=bar_cols, linewidth=1.0, hatch="///", label="Võng δ_Z RMS"), dz_v, 1.10, "#475569", True),
-    ):
+    for bg_i, vg_i, my_i, ct_i, fl_i in ((ax_bar.bar(x5 - bw, rmse_v, width=bw, color=bar_cols, alpha=0.95, label="RMSE TCP"), rmse_v, 1.10, "#0f172a", False), (ax_bar.bar(x5, at_v, width=bw, color=bar_cols, alpha=0.58, edgecolor=bar_cols, linewidth=0.8, label="AT (ISO 9283)"), at_v, 1.45, "#334155", False), (ax_bar.bar(x5 + bw, dz_v, width=bw, color=bar_cols, alpha=0.25, edgecolor=bar_cols, linewidth=1.0, hatch="///", label="Võng δ_Z RMS"), dz_v, 1.10, "#475569", True),):
         _annotate_bars(ax_bar, bg_i, vg_i, lambda _i, v, fl=fl_i: f"{v:.3f}" if (fl and v < 0.2) else (f"{v:.2f}" if v < 10.0 else f"{v:.1f}"), mult=my_i, color=ct_i)
     all_pos = [v for v in (rmse_v + at_v + dz_v) if v > 1.0e-4]
     ax_bar.set(yscale="log", ylim=(max(min(all_pos) * 0.35, 0.015) if all_pos else 0.03, max(max(all_pos) * 6.2, 2.0) if all_pos else 30.0), xticks=x5)
@@ -935,8 +857,7 @@ def _render_dry_run_axes(axes_4, res: dict, leg_vis: bool):
             if amp_m.shape[0] > ax_i:
                 ax_fft.plot(f_sub, a_sub := (amp_m[ax_i, f_mask] if use_m else amp_m[ax_i]), color=col_f, linewidth=lw_f, label=lbl_f)
                 fft_vals.append(a_sub)
-        for xv, col_v, ls_v, lw_v, lbl_v in ((fn1_v, "#b45309", "--", 1.1, f"fn1 {fn1_v:.2f} Hz"), (fn2_v, "#dc2626", ":", 1.1, f"fn2 {fn2_v:.2f} Hz"), (16.60, "#0f766e", "-.", 1.0, "J3 16.60 Hz")):
-            ax_fft.axvline(xv, color=col_v, linestyle=ls_v, linewidth=lw_v, alpha=0.85, label=lbl_v)
+        for xv, col_v, ls_v, lw_v, lbl_v in ((fn1_v, "#b45309", "--", 1.1, f"fn1 {fn1_v:.2f} Hz"), (fn2_v, "#dc2626", ":", 1.1, f"fn2 {fn2_v:.2f} Hz"), (16.60, "#0f766e", "-.", 1.0, "J3 16.60 Hz")): ax_fft.axvline(xv, color=col_v, linestyle=ls_v, linewidth=lw_v, alpha=0.85, label=lbl_v)
         ax_fft.set_xlim(0.0, 45.0)
         if fft_vals: _autoscale_y_safe(ax_fft, np.concatenate(fft_vals), min_span=0.01, floor_zero=True)
         ax_fft.legend(loc="upper right", ncol=2, fontsize=9, **_LEG_KW)
@@ -951,12 +872,7 @@ def _render_dry_run_axes(axes_4, res: dict, leg_vis: bool):
     _annotate_bars(ax_tr, b6, pcts, lambda i, p: f"{p:.1f}%\n({(f'{tau_axes[i]:.2f}' if rated_tr[i] < 5.0 else f'{tau_axes[i]:.1f}')})", add=2.0)
     if ax_tr.get_legend_handles_labels()[0]: ax_tr.legend(loc="upper right", fontsize=9, **_LEG_KW)
     if not leg_vis: _set_legs_vis(axes_4, False)
-
-def show_dry_run_window(
-    root, *, list_samples_cb=None, load_sample_points_cb=None, compose_text_points_cb=None, get_current_cfg_cb=None,
-    presets=(), initial_sample: str = "", initial_text: str = "VIỆT NAM", default_export_dir: str = "",
-    title: str = "Chạy Thử Ảo Toàn Chuỗi v505 (5 Cấu hình · ISO 9283 · 1 kHz)",
-):
+def show_dry_run_window(root, *, list_samples_cb=None, load_sample_points_cb=None, compose_text_points_cb=None, get_current_cfg_cb=None, presets=(), initial_sample: str = "", initial_text: str = "VIỆT NAM", default_export_dir: str = "", title: str = "Chạy Thử Ảo Toàn Chuỗi v505 (5 Cấu hình · ISO 9283 · 1 kHz)",):
     """Cửa sổ ISA-101 Light chạy thử ảo 1 kHz (PD / LQR / Deep V6 / v504 PA7 / v505 Full Hybrid + ISO 9283) & xuất PNG/CSV."""
     import os
     from tkinter import filedialog
@@ -971,11 +887,9 @@ def show_dry_run_window(
     source_mode_var, sample_var, custom_text_var, preset_var = tk.StringVar(master=win, value="sample"), tk.StringVar(master=win, value=""), tk.StringVar(master=win, value=str(initial_text or "VIỆT NAM")), tk.StringVar(master=win, value=preset_labels[0])
     status_var = tk.StringVar(master=win, value="Sẵn sàng — chọn câu mẫu hoặc gõ chữ rồi nhấn Chạy Thử Ảo 1 kHz.")
     state = {"display_to_file": {}, "file_to_display": {}, "last_pcts": [0.0] * 6, "running": False, "closing": False, "cancelled": False, "poll_after_id": None, "bar_cfg_after_id": None, "bar_cfg_widths": [0] * 6, "bar_cfg_dirty": set(), "worker_thread": None, "leg_vis": True}
-
     def _cancel_dry_run_timers():
         state["closing"] = state["cancelled"] = True
         _cancel_after_keys(win, state, "poll_after_id", "bar_cfg_after_id")
-
     ctrl_card = _card_frame(win, fill="x", padx=8, pady=(6, 4))
     r0, r1 = _pack_w(tk.Frame(ctrl_card, bg="#ffffff"), fill="x", pady=(0, 3)), _pack_w(tk.Frame(ctrl_card, bg="#ffffff"), fill="x")
     _pack_seg(r0, (("sample", "Câu mẫu (du_lieu_test)"), ("text", "Gõ chữ tiếng Việt")), source_mode_var, compact=True, pack_kw={"side": "left", "padx": (0, 6)})
@@ -996,7 +910,6 @@ def show_dry_run_window(
         _style_matlab_light_ax(ax_i, t_i)
         ax_i.text(0.5, 0.5, "Nhấn 'Chạy Thử Ảo 1 kHz' để chạy mô phỏng đóng vòng 5 cấu hình", ha="center", va="center", transform=ax_i.transAxes, fontsize=9, color="#475569")
     canvas, dr_toolbar = _embed_mpl_canvas_toolbar(win, fig, tb_side="bottom", tb_px=8, tb_py=(0, 4), cv_px=8, cv_py=(2, 2), draw_now=False)
-
     def _refresh_samples():
         raw_items = []
         if callable(list_samples_cb):
@@ -1014,24 +927,19 @@ def show_dry_run_window(
         state["display_to_file"], state["file_to_display"], cmb_sample["values"], cur = d2f, f2d, disp_list, sample_var.get()
         if initial_sample and not cur: sample_var.set(f2d.get(initial_sample) or f2d.get(os.path.basename(initial_sample)) or (disp_list[0] if disp_list else ""))
         elif cur not in d2f and disp_list: sample_var.set(disp_list[0])
-
     _unwrap_points = lambda r, fb: (r.get("points"), str(r.get("label") or r.get("source_label") or fb)) if isinstance(r, dict) else ((r[0], r[1]) if (isinstance(r, tuple) and len(r) == 2 and isinstance(r[1], str)) else (r, fb))
-
     def _resolve_active_cfg():
         sel_preset, cfg, cur_cfg = preset_var.get(), dict(default_presets[0]), None
         if callable(get_current_cfg_cb):
-            with suppress(Exception):
-                cur_cfg = raw_c if isinstance(raw_c := (get_current_cfg_cb() or {}), dict) else None
+            with suppress(Exception): cur_cfg = raw_c if isinstance(raw_c := (get_current_cfg_cb() or {}), dict) else None
         if sel_preset == tab_cfg_label and cur_cfg is not None: cfg.update(cur_cfg)
         else:
             if sel_preset in preset_map: cfg.update(preset_map[sel_preset])
             if cur_cfg is not None and "motor_ppr" in cur_cfg: cfg["motor_ppr"] = cur_cfg["motor_ppr"]
         return _sanitize_dry_run_cfg(cfg, sel_preset or str(cfg.get("label", "Dry-Run")))
-
     def _plan_standalone(path_or_raw):
         from . import trajectory as _traj
         return _traj.plan_trajectory_for_ui(path_or_raw, spacing_mm=2.0, v_max_rps=_tsr.SAFE_MOTOR_RPS_45V, a_max_rps2=_tsr.SAFE_MOTOR_ACCEL_RPS2_45V, motor_ppr=_tsr.MOTOR_PULSES_PER_REV, use_pvt=True, dt_s=0.010)["points"]
-
     def _load_trajectory_points(mode_src: str, custom_txt: str, sel_disp: str, fn: str):
         if mode_src == "text":
             if not custom_txt: raise ValueError("Hãy nhập chữ tiếng Việt cần ghép (ví dụ: ĐÀ NẴNG, BÁCH KHOA).")
@@ -1052,7 +960,6 @@ def show_dry_run_window(
         if fn and os.path.isfile(cand := (fn if os.path.isfile(fn) else os.path.join(fallback_sample_dir, fn))): return _plan_standalone(cand), (sel_disp or os.path.basename(cand))
         from . import lqr_encoder_ctrl as _lqr
         return _lqr.generate_benchmark_calligraphy_stroke(2.5), "Nét thư pháp chuẩn 2.5s"
-
     def _render_result(res: dict):
         _s5, _ac, r504, r505, r_act, is_v505, is_v504, cfg_tag = _unpack_summary_5(res)
         r4_rm, r5_rm, ra_rm = float(r504["rmse_tcp_mm"]), float(r505["rmse_tcp_mm"]), float(r_act["rmse_tcp_mm"])
@@ -1062,13 +969,13 @@ def show_dry_run_window(
         imp_a, imp_5pd, imp_54 = float(res.get("improve_vs_pd", 1.0)), float(res.get("improve_v505_vs_pd", float(res.get("improve_vs_pd", 1.0)))), float(res.get("improve_v505_vs_v504", 1.0))
         tau_axes, rated_tr, pcts = res["max_tau_axes_nm"], res["rated_tr_nm"], res["tau_pct_tr"]
         max_pct, max_ax = (max(pcts) if pcts else 0.0), (int(np.argmax(pcts)) + 1 if pcts else 1)
-        _col3 = lambda v, t1, t2, c1: c1 if v < t1 else ("#b45309" if v < t2 else "#b91c1c")
+        _col3 = lambda v, t1, t2, c1: c1 if v < t1 else ("#c2410c" if v < t2 else "#dc2626")
         for k, ttl, val, fg_col in (
             ("rmse", "RMSE TCP (v505 vs v504)" if is_v505 else f"RMSE TCP ({cfg_tag})", f"{r5_rm:.3f} mm (v504: {r4_rm:.2f})" if is_v505 else f"{ra_rm:.3f} mm (v505: {r5_rm:.3f})", _col3(ra_rm, 0.6, 2.0, "#15803d")),
-            ("at", f"ISO 9283 · AT ({'v505' if is_v505 else cfg_tag})", f"{at5:.3f} mm ({_fmt_signed_pct(at_red, 0)})" if is_v505 else f"{ata:.3f} mm (v505: {at5:.3f})", _col3(ata, 1.5, 3.0, "#1d4ed8")),
+            ("at", f"ISO 9283 · AT ({'v505' if is_v505 else cfg_tag})", f"{at5:.3f} mm ({_fmt_signed_pct(at_red, 0)})" if is_v505 else f"{ata:.3f} mm (v505: {at5:.3f})", _col3(ata, 1.5, 3.0, "#334155")),
             ("co", f"ISO 9283 · CO ({'v505' if is_v505 else cfg_tag})", f"{co5:.3f} mm ({_fmt_signed_pct(co_red, 0)})" if is_v505 else f"{coa:.3f} mm (v505: {co5:.3f})", _col3(coa, 1.5, 3.0, "#15803d")),
-            ("dz", "Võng δ_Z (v504 → v505)" if is_v505 else f"Võng δ_Z ({cfg_tag})", f"{dz4:.2f}→{dz5:.3f} mm ({_fmt_signed_pct(dz_red, 0)})" if is_v505 else f"{dza:.3f} mm (v505: {dz5:.3f})", ("#15803d" if dz_red >= 50.0 else "#b45309") if is_v505 else _col3(dza, 0.5, 1.5, "#15803d")),
-            ("imp", "Giảm sai số (vs PD / v504)" if is_v505 else ("Giảm sai số (v504 vs PD)" if is_v504 else "Giảm sai số (PD Bypass)"), f"{imp_5pd:.1f}× PD · {imp_54:.1f}× v504" if is_v505 else (f"{imp_a:.1f}× PD (v505: {imp_5pd:.1f}×)" if is_v504 else f"1.0× PD (v505: {imp_5pd:.1f}×)"), ("#15803d" if imp_5pd >= 10.0 else ("#b45309" if imp_5pd >= 2.0 else "#b91c1c")) if is_v505 else (("#15803d" if imp_a >= 5.0 else ("#b45309" if imp_a >= 2.0 else "#b91c1c")) if is_v504 else "#475569")),
+            ("dz", "Võng δ_Z (v504 → v505)" if is_v505 else f"Võng δ_Z ({cfg_tag})", f"{dz4:.2f}→{dz5:.3f} mm ({_fmt_signed_pct(dz_red, 0)})" if is_v505 else f"{dza:.3f} mm (v505: {dz5:.3f})", ("#15803d" if dz_red >= 50.0 else "#c2410c") if is_v505 else _col3(dza, 0.5, 1.5, "#15803d")),
+            ("imp", "Giảm sai số (vs PD / v504)" if is_v505 else ("Giảm sai số (v504 vs PD)" if is_v504 else "Giảm sai số (PD Bypass)"), f"{imp_5pd:.1f}× PD · {imp_54:.1f}× v504" if is_v505 else (f"{imp_a:.1f}× PD (v505: {imp_5pd:.1f}×)" if is_v504 else f"1.0× PD (v505: {imp_5pd:.1f}×)"), ("#15803d" if imp_5pd >= 10.0 else ("#c2410c" if imp_5pd >= 2.0 else "#dc2626")) if is_v505 else (("#15803d" if imp_a >= 5.0 else ("#c2410c" if imp_a >= 2.0 else "#dc2626")) if is_v504 else "#4b5563")),
             ("tr", f"Tải cực đại T_R ({'v505' if is_v505 else ('v504' if is_v504 else 'PD')} · 6 trục)", f"{max_pct:.1f}% (K{max_ax}) · {'ĐẠT' if res['all_axes_within_tr'] else 'VƯỢT T_R'}", _bar_color_for_pct(max_pct)),
         ):
             kpi_title_vars[k].set(ttl)
@@ -1081,10 +988,8 @@ def show_dry_run_window(
             _redraw_axis_bar(j, pj)
         _render_dry_run_axes(axes_4, res, bool(state.get("leg_vis", True)))
         canvas.draw_idle()
-
     _is_cancelled = lambda: bool(state.get("cancelled") or state.get("closing"))
     _set_dr_status = lambda msg, bg="#f8fafc", fg="#334155": (status_var.set(msg), lbl_status.configure(bg=bg, fg=fg))
-
     def _execute_dry_run_compute(mode_src: str, custom_txt: str, sel_disp: str, fn: str, cfg: dict):
         if _is_cancelled(): raise _DryRunCancelled("Đã hủy chạy thử ảo (STOP KHẨN).")
         pts, src_lbl = _load_trajectory_points(mode_src, custom_txt, sel_disp, fn)
@@ -1092,19 +997,16 @@ def show_dry_run_window(
         try: res = run_dry_run_lqr_pa7(pts, source_label=src_lbl, cancel_cb=_is_cancelled, **cfg)
         except TypeError: res = run_dry_run_lqr_pa7(pts, source_label=src_lbl, **cfg)
         return res, src_lbl
-
     def _apply_dry_run_success(res: dict, src_lbl: str):
         win.last_result = res
         _render_result(res)
         _, _, _, _, r_act, is_v505, _, cfg_tag = _unpack_summary_5(res)
         tail = f"v505 RMSE={r_act['rmse_tcp_mm']:.3f} mm · AT={r_act['at_path_accuracy_mm']:.3f} mm · δ_Z {_fmt_signed_pct(res.get('dz_sag_reduction_pct', 0.0), 0)}" if is_v505 else f"{cfg_tag} RMSE={r_act['rmse_tcp_mm']:.3f} mm · AT={r_act['at_path_accuracy_mm']:.3f} mm · CO={r_act['co_corner_overshoot_mm']:.3f} mm · δ_Z={r_act['delta_z_sag_rms_mm']:.3f} mm"
-        _set_dr_status(f"Xong ({res['elapsed_s']:.2f}s · {res['n_steps']} bước) | {src_lbl} | {tail}", "#f0fdf4", "#15803d")
-
-    _cancel_dry_run = lambda: (state.__setitem__("cancelled", True), _set_dr_status("Đã hủy chạy thử ảo (STOP KHẨN).", "#fffbeb", "#b45309") if (_win_alive() and state.get("running")) else None)
-    _apply_dry_run_error = lambda exc: _set_dr_status(str(exc) if isinstance(exc, _DryRunCancelled) else f"Lỗi chạy thử ảo: {exc}", "#fffbeb" if isinstance(exc, _DryRunCancelled) else "#fef2f2", "#b45309" if isinstance(exc, _DryRunCancelled) else "#b91c1c") if _win_alive() else None
+        _set_dr_status(f"Xong ({res['elapsed_s']:.2f}s · {res['n_steps']} bước) | {src_lbl} | {tail}", "#f1f5f9", "#15803d")
+    _cancel_dry_run = lambda: (state.__setitem__("cancelled", True), _set_dr_status("Đã hủy chạy thử ảo (STOP KHẨN).", "#fef3c7", "#c2410c") if (_win_alive() and state.get("running")) else None)
+    _apply_dry_run_error = lambda exc: _set_dr_status(str(exc) if isinstance(exc, _DryRunCancelled) else f"Lỗi chạy thử ảo: {exc}", "#fef3c7", "#c2410c" if isinstance(exc, _DryRunCancelled) else "#dc2626") if _win_alive() else None
     _finish_running_ui = lambda: (state.__setitem__("running", False), btn_run.configure(state="normal") if _win_alive() else None)
-    _runner = _DiagAsyncWorkerRunner(win, state, _win_alive, _is_cancelled, lambda p: _apply_dry_run_success(*p), _apply_dry_run_error, _finish_running_ui, lambda: _set_dr_status("Đã hủy chạy thử ảo (STOP KHẨN).", "#fffbeb", "#b45309"), name="DryRunLqrWorker")
-
+    _runner = _DiagAsyncWorkerRunner(win, state, _win_alive, _is_cancelled, lambda p: _apply_dry_run_success(*p), _apply_dry_run_error, _finish_running_ui, lambda: _set_dr_status("Đã hủy chạy thử ảo (STOP KHẨN).", "#fef3c7", "#c2410c"), name="DryRunLqrWorker")
     def run_dry_run_now(*, reraise: bool = False, async_mode: bool = False):
         if state["running"] or state["closing"]: return win.last_result
         state["running"], state["cancelled"] = True, False
@@ -1121,21 +1023,18 @@ def show_dry_run_window(
             return None
         out = _runner.run(lambda: _execute_dry_run_compute(*snap_in), async_mode=async_mode, reraise=reraise)
         return out[0] if (not async_mode and isinstance(out, tuple)) else out
-
     def export_report(out_dir=None):
         if win.last_result is None: return _set_dr_status("Chưa có dữ liệu chạy thử ảo — hãy nhấn 'Chạy Thử Ảo 1 kHz' trước.") and None
         if not (target_dir := out_dir or filedialog.askdirectory(parent=win, initialdir=default_export_dir if (default_export_dir and os.path.isdir(default_export_dir)) else os.getcwd(), title="Chọn thư mục xuất báo cáo Dry-Run PNG/CSV")): return None
         try: png_p, csv_p = export_dry_run_report(fig, win.last_result, target_dir)
-        except (OSError, PermissionError, ValueError) as exc: return _set_dr_status(f"Lỗi xuất báo cáo PNG/CSV: {exc}", "#fef2f2", "#b91c1c") and None
-        _set_dr_status(f"Đã xuất PNG & CSV: {os.path.basename(png_p)} | {os.path.basename(csv_p)}", "#f0fdf4", "#15803d")
+        except (OSError, PermissionError, ValueError) as exc: return _set_dr_status(f"Lỗi xuất báo cáo PNG/CSV: {exc}", "#fef3c7", "#dc2626") and None
+        _set_dr_status(f"Đã xuất PNG & CSV: {os.path.basename(png_p)} | {os.path.basename(csv_p)}", "#f1f5f9", "#15803d")
         return png_p, csv_p
-
     def _reset_dry_run_view():
         _deactivate_toolbar_mode(dr_toolbar)
         if win.last_result is not None: return _render_result(win.last_result)
         with suppress(Exception): dr_toolbar.home()
         canvas.draw_idle()
-
     _run_async = lambda: run_dry_run_now(reraise=False, async_mode=True)
     btn_refresh.configure(command=_refresh_samples)
     btn_run.configure(command=_run_async)

@@ -4,251 +4,177 @@ import _thread
 import math
 import os
 import time
-
 from modules import hmi_lqr_vib_panels as _hmi
-
 suppress, _LazyMod = _hmi.suppress, _hmi._LazyMod
 re, struct, tk, ttk, threading = _LazyMod("re"), _LazyMod("struct"), _LazyMod("tkinter"), _LazyMod("tkinter.ttk"), _LazyMod("threading")
 _BG_COMPUTE_LOCK = _thread.allocate_lock()
 _LAST_COM_PORT_RAM = ""
-_BG_LOCKED_CONTROLS = (
-    "btn_import", "btn_check", "btn_compute", "btn_simulate", "btn_quick_compose", "btn_load_sample",
-    "btn_refresh_samples", "btn_res_analyze", "btn_run_qd", "cmb_test_samples", "cmb_dh_d6",
-    "btn_edit_d6", "ent_base_pad_mm", "cmb_ppr", "cmb_motor_ppr", "cmb_k6_ppr", "btn_k6_3200",
-)
+_BG_LOCKED_CONTROLS = ("btn_import", "btn_check", "btn_compute", "btn_simulate", "btn_quick_compose", "btn_load_sample", "btn_refresh_samples", "btn_res_analyze", "btn_run_qd", "cmb_test_samples", "cmb_dh_d6", "btn_edit_d6", "ent_base_pad_mm", "cmb_ppr", "cmb_motor_ppr", "cmb_k6_ppr", "btn_k6_3200",)
 _BG_READONLY_COMBOS = frozenset(("cmb_test_samples", "cmb_ppr", "cmb_motor_ppr", "cmb_k6_ppr"))
 _BG_DH_PPR_CONTROLS = frozenset(("cmb_dh_d6", "btn_edit_d6", "ent_base_pad_mm", "cmb_ppr", "cmb_motor_ppr", "cmb_k6_ppr", "btn_k6_3200"))
-
 def _try_cfg(w, **kw):
     if w is not None:
-        with suppress(Exception):
-            w.configure(**kw)
-
+        with suppress(Exception): w.configure(**kw)
 def _pack_vis(w, show, **kw):
-    if w is None:
-        return
+    if w is None: return
     with suppress(Exception):
         mapped = bool(w.winfo_manager())
-        if show and not mapped:
-            w.pack(**kw)
-        elif not show and mapped:
-            w.pack_forget()
-
+        if show and not mapped: w.pack(**kw)
+        elif not show and mapped: w.pack_forget()
 def _call_done(on_done, val):
-    if callable(on_done):
-        on_done(val)
+    if callable(on_done): on_done(val)
     return val
-
 _fail = _hmi._log_ret
 _log_ok = lambda app, msg, tag, ret = True: _hmi._log_ret(app, msg, tag, ret)
 _gw = _hmi._gw
-
 def _sync_ret(app, msg, tag, ret = False):
     app._sync_control_buttons_ui()
     return _hmi._log_ret(app, msg, tag, ret)
-
 def _clear_estop_guard(app, *, clear_guard = True):
-    if clear_guard:
-        app._estop_guard_until = 0.0
+    if clear_guard: app._estop_guard_until = 0.0
     app._estop_pending_seq = None
-    if callable(c_fn := getattr(app, "_cancel_estop_retry", None)):
-        c_fn()
-
+    if callable(c_fn := getattr(app, "_cancel_estop_retry", None)): c_fn()
 def _restore_bg_controls(app, attrs):
     d6_open = bool(getattr(app, "_d6_edit_unlocked", False))
     for attr in attrs:
-        if attr != "btn_run_qd":
-            _try_cfg(getattr(app, attr, None), state=("normal" if d6_open else "readonly") if attr == "cmb_dh_d6" else ("readonly" if attr in _BG_READONLY_COMBOS else "normal"))
-
+        if attr != "btn_run_qd": _try_cfg(getattr(app, attr, None), state=("normal" if d6_open else "readonly") if attr == "cmb_dh_d6" else ("readonly" if attr in _BG_READONLY_COMBOS else "normal"))
 def _schedule_dh_unlock_poll(app):
-    if getattr(app, "_closed", False):
-        return
-    if callable(cancel_fn := getattr(app, "_cancel_after", None)):
-        cancel_fn("_bg_dh_unlock_after_id")
+    if getattr(app, "_closed", False): return
+    if callable(cancel_fn := getattr(app, "_cancel_after", None)): cancel_fn("_bg_dh_unlock_after_id")
     def _tick():
         app._bg_dh_unlock_after_id = None
-        if getattr(app, "_closed", False) or getattr(app, "_bg_job_active", False):
-            return
-        if not _BG_COMPUTE_LOCK.locked():
-            return _restore_bg_controls(app, _BG_DH_PPR_CONTROLS)
-        with suppress(Exception):
-            app._bg_dh_unlock_after_id = app.root.after(40, _tick)
-    with suppress(Exception):
-        app._bg_dh_unlock_after_id = app.root.after(40, _tick)
-
+        if getattr(app, "_closed", False) or getattr(app, "_bg_job_active", False): return
+        if not _BG_COMPUTE_LOCK.locked(): return _restore_bg_controls(app, _BG_DH_PPR_CONTROLS)
+        with suppress(Exception): app._bg_dh_unlock_after_id = app.root.after(40, _tick)
+    with suppress(Exception): app._bg_dh_unlock_after_id = app.root.after(40, _tick)
 def _should_run_bg_sync(app, sync = None):
     return bool(sync) if sync is not None else bool(getattr(app, "_force_sync_bg_jobs", False) or os.environ.get("PYTEST_CURRENT_TEST"))
-
 def _sync_dh_on_main_thread(base_pad_mm, d6_mm):
     from modules import thong_so_robot as _tsr
-    if abs(float(d6_mm) - float(_tsr.D_MM[5])) <= 1e-9 and abs(float(base_pad_mm) - float(getattr(_tsr, "_ACTIVE_BASE_PAD_MM", 0.0))) <= 1e-9:
-        return
-    with (getattr(_tsr, "DH_GEOMETRY_LOCK", None) or suppress()):
-        _tsr.set_base_pad_and_d6_mm(base_pad_mm=float(base_pad_mm), d6_mm=float(d6_mm))
-
+    if abs(float(d6_mm) - float(_tsr.D_MM[5])) <= 1e-9 and abs(float(base_pad_mm) - float(getattr(_tsr, "_ACTIVE_BASE_PAD_MM", 0.0))) <= 1e-9: return
+    with (getattr(_tsr, "DH_GEOMETRY_LOCK", None) or suppress()): _tsr.set_base_pad_and_d6_mm(base_pad_mm=float(base_pad_mm), d6_mm=float(d6_mm))
 def _clear_bg_state(app):
     app._bg_job_active, app._bg_job_label, app._bg_job_thread = False, "", None
     app_set_bg_job_ui(app, False)
-
 def app_set_bg_job_ui(app, busy, label = ""):
     """Bật/tắt Progressbar nền + con trỏ watch; TUYỆT ĐỐI không khóa STOP KHẨN / DỪNG LỆNH / XÓA."""
     pbar, lbl, sv = getattr(app, "pbar_bg_job", None), getattr(app, "lbl_bg_job", None), getattr(app, "_bg_job_status_var", None)
     _try_cfg(getattr(app, "root", None), cursor="watch" if busy else "")
     with suppress(Exception):
-        if sv is not None:
-            sv.set((f"⏳ {label}..." if label else "⏳ Đang xử lý...") if busy else "")
-        if pbar is not None:
-            pbar.start(12) if busy else pbar.stop()
+        if sv is not None: sv.set((f"⏳ {label}..." if label else "⏳ Đang xử lý...") if busy else "")
+        if pbar is not None: pbar.start(12) if busy else pbar.stop()
     _pack_vis(pbar, busy, side="right", padx=(4, 6), pady=0)
     _pack_vis(lbl, busy, side="right", padx=(6, 0), pady=0)
     if busy:
-        for attr in ("btn_estop_hdr", "btn_soft_stop_hdr"):
-            _try_cfg(getattr(app, attr, None), cursor="hand2")
-        for attr in _BG_LOCKED_CONTROLS:
-            _try_cfg(getattr(app, attr, None), state="disabled")
+        for attr in ("btn_estop_hdr", "btn_soft_stop_hdr"): _try_cfg(getattr(app, attr, None), cursor="hand2")
+        for attr in _BG_LOCKED_CONTROLS: _try_cfg(getattr(app, attr, None), state="disabled")
     elif not getattr(app, "_closed", False):
         dh_busy = bool(_BG_COMPUTE_LOCK.locked())
         _restore_bg_controls(app, tuple(a for a in _BG_LOCKED_CONTROLS if not (dh_busy and a in _BG_DH_PPR_CONTROLS)))
-        if dh_busy:
-            _schedule_dh_unlock_poll(app)
+        if dh_busy: _schedule_dh_unlock_poll(app)
     if not getattr(app, "_closed", False):
-        with suppress(Exception):
-            app._sync_control_buttons_ui()
-
+        with suppress(Exception): app._sync_control_buttons_ui()
 def _drain_q(q):
     out = []
     if q is not None:
         with suppress(Exception):
-            while True:
-                out.append(q.get_nowait())
+            while True: out.append(q.get_nowait())
     return out
-
 def app_invalidate_bg_jobs(app, reason = ""):
     app._bg_job_gen = int(getattr(app, "_bg_job_gen", 0)) + 1
-    if isinstance(cbs := getattr(app, "_bg_job_callbacks", None), dict):
-        cbs.clear()
+    if isinstance(cbs := getattr(app, "_bg_job_callbacks", None), dict): cbs.clear()
     app._cancel_after("_bg_job_after_id")
     _drain_q(getattr(app, "_bg_job_queue", None))
-    if getattr(app, "_bg_job_active", False):
-        _clear_bg_state(app)
+    if getattr(app, "_bg_job_active", False): _clear_bg_state(app)
     return int(app._bg_job_gen)
-
 def app_poll_bg_jobs(app):
     app._bg_job_after_id = None
     cbs, handled = getattr(app, "_bg_job_callbacks", None), False
     for gen, ok_flag, payload in _drain_q(getattr(app, "_bg_job_queue", None)):
         cb_pair = cbs.pop(gen, None) if isinstance(cbs, dict) else None
-        if getattr(app, "_closed", False) or gen != getattr(app, "_bg_job_gen", -1):
-            continue
+        if getattr(app, "_closed", False) or gen != getattr(app, "_bg_job_gen", -1): continue
         _clear_bg_state(app)
         if cb_pair is not None and callable(cb := (cb_pair[0] if ok_flag else cb_pair[1])):
             try:
                 cb(payload)
             except Exception as exc_cb:
-                with suppress(Exception):
-                    app._log(f"LỖI xử lý kết quả tác vụ nền: {_fmt_err_vi(app, exc_cb, 'xử lý tác vụ nền')}", "HỆ THỐNG")
+                with suppress(Exception): app._log(f"LỖI xử lý kết quả tác vụ nền: {_fmt_err_vi(app, exc_cb, 'xử lý tác vụ nền')}", "HỆ THỐNG")
         handled = True
     if getattr(app, "_bg_job_active", False) and not getattr(app, "_closed", False) and getattr(app, "_bg_job_after_id", None) is None:
-        with suppress(Exception):
-            app._bg_job_after_id = app.root.after(25, app._poll_bg_jobs)
+        with suppress(Exception): app._bg_job_after_id = app.root.after(25, app._poll_bg_jobs)
     return handled
-
 def app_run_bg_job(app, *, label, work_fn, on_success, on_error=None, sync = None):
     if _should_run_bg_sync(app, sync):
         try:
             return on_success(work_fn())
-        except Exception as exc:
-            return on_error(exc) if callable(on_error) else False
-    if getattr(app, "_closed", False):
-        return False
-    if getattr(app, "_bg_job_active", False):
-        return _fail(app, f"Đang thực hiện '{getattr(app, '_bg_job_label', '')}', vui lòng đợi hoàn tất...", "QUỸ ĐẠO")
+        except Exception as exc: return on_error(exc) if callable(on_error) else False
+    if getattr(app, "_closed", False): return False
+    if getattr(app, "_bg_job_active", False): return _fail(app, f"Đang thực hiện '{getattr(app, '_bg_job_label', '')}', vui lòng đợi hoàn tất...", "QUỸ ĐẠO")
     gen = int(getattr(app, "_bg_job_gen", 0)) + 1
     app._bg_job_gen, app._bg_job_active, app._bg_job_label = gen, True, str(label)
     cbs = app._bg_job_callbacks if isinstance(getattr(app, "_bg_job_callbacks", None), dict) else {}
     cbs[gen], app._bg_job_callbacks = (on_success, on_error), cbs
-    if getattr(app, "_bg_job_queue", None) is None:
-        app._bg_job_queue = __import__("queue").Queue()
+    if getattr(app, "_bg_job_queue", None) is None: app._bg_job_queue = __import__("queue").Queue()
     app_set_bg_job_ui(app, True, label=label)
     app._cancel_after("_bg_job_after_id")
-    with suppress(Exception):
-        app._bg_job_after_id = app.root.after(25, app._poll_bg_jobs)
+    with suppress(Exception): app._bg_job_after_id = app.root.after(25, app._poll_bg_jobs)
     def _worker():
         with _BG_COMPUTE_LOCK:
-            if getattr(app, "_closed", False) or gen != getattr(app, "_bg_job_gen", -1):
-                return
+            if getattr(app, "_closed", False) or gen != getattr(app, "_bg_job_gen", -1): return
             try:
                 ok_f, pay = True, work_fn()
-            except Exception as exc:
-                ok_f, pay = False, exc
+            except Exception as exc: ok_f, pay = False, exc
         if not getattr(app, "_closed", False) and gen == getattr(app, "_bg_job_gen", -1):
-            with suppress(Exception):
-                app._bg_job_queue.put((gen, ok_f, pay))
+            with suppress(Exception): app._bg_job_queue.put((gen, ok_f, pay))
     app._bg_job_thread = threading.Thread(target=_worker, name=f"HmiBgWorker-{gen}", daemon=True)
     app._bg_job_thread.start()
     return True
-
 def _last_com_temp_path():
     with suppress(Exception):
         import tempfile
         p = os.path.abspath(os.path.join(tempfile.gettempdir(), "stm32_robot6dof_last_com.txt"))
         return None if p.lower().startswith("e:\\datn") else p
     return None
-
 def _load_last_connected_port(app):
     global _LAST_COM_PORT_RAM
     for cand in (getattr(app, "_dropped_com_port", ""), getattr(app, "_last_connected_port", ""), _LAST_COM_PORT_RAM):
-        if s := str(cand or "").strip():
-            return s
+        if s := str(cand or "").strip(): return s
     if (p := _last_com_temp_path()) and os.path.isfile(p):
         with suppress(OSError), open(p, "r", encoding="utf-8") as fh:
             if re.fullmatch(r"[A-Za-z0-9_./:-]{2,32}", raw := fh.read(64).strip()):
                 _LAST_COM_PORT_RAM = raw
                 return raw
     return ""
-
 def _remember_connected_port(app, port):
     global _LAST_COM_PORT_RAM
-    if not (p_s := str(port or "").strip()):
-        return
+    if not (p_s := str(port or "").strip()): return
     app._last_connected_port = _LAST_COM_PORT_RAM = p_s
     if getattr(app, "_auto_scan", True) and (dst := _last_com_temp_path()):
         with suppress(OSError), open(dst, "w", encoding="utf-8") as fh:
             fh.write(p_s)
             app._wrote_temp_last_com = True
-
 def _active_display_points(app):
     act = getattr(app, "_active_motion_points", None)
     return act if (act is not None and len(act) > 0 and getattr(app, "_active_motion_mode", None) in ("manual", "home") and bool(getattr(app, "running", False))) else (app.points if (app.points is not None and len(app.points) > 0) else app.checked_points)
-
 def _live_hist_snapshot(hist):
-    if not hist:
-        return None
-    if callable(snap_fn := getattr(hist, "snapshot_arrays", None)):
-        return snap_fn()
+    if not hist: return None
+    if callable(snap_fn := getattr(hist, "snapshot_arrays", None)): return snap_fn()
     return {"t": [float(r[0]) for r in rows], "q_step": [r[1] for r in rows], "q_enc": [r[2] for r in rows], "xyz_step": [r[3] for r in rows], "rpy_step": [r[4] for r in rows], "xyz_enc": [r[5] for r in rows], "rpy_enc": [r[6] for r in rows], "is_list": True} if (rows := list(hist)) else None
 def _fmt_err_vi(app, exc, context = ""):
     fmt_fn = getattr(app, "_format_operator_error_vi", None)
     return str(fmt_fn(exc, context)) if callable(fmt_fn) else str(exc)
 def _clear_traj_results(app, *, clear_info = False):
     app.checked_points = app.points = app.segments = app.pvt_segments = None
-    if clear_info:
-        app.durations = app.trajectory_info = app._planned_fk_cache = None
+    if clear_info: app.durations = app.trajectory_info = app._planned_fk_cache = None
 def _blocking_faults(app):
     return app.faults if not app.bypass_warnings else (app.faults & ~0x3F)
-
 def _pop_link_map(link, method_name, dict_attr, lock_attr, seq):
-    if link is None:
-        return None
-    if callable(fn := getattr(link, method_name, None)):
-        return fn(int(seq))
-    with (getattr(link, lock_attr, None) or suppress()):
-        return mp.pop(int(seq), None) if isinstance(mp := getattr(link, dict_attr, None), dict) else None
-
+    if link is None: return None
+    if callable(fn := getattr(link, method_name, None)): return fn(int(seq))
+    with (getattr(link, lock_attr, None) or suppress()): return mp.pop(int(seq), None) if isinstance(mp := getattr(link, dict_attr, None), dict) else None
 def _check_guards(app, tag, checks):
     for bad, msg in checks:
-        if bad:
-            return _fail(app, msg, tag)
+        if bad: return _fail(app, msg, tag)
     return True
 def _check_motion_interlocks(app, tag, verb, *, busy_bad, busy_msg, off_msg, home_hint):
     return _check_guards(app, tag, ((not app._is_link_open(), off_msg), (bool(getattr(app, "_bg_job_active", False)), f"CHẶN {verb}: Đang có tác vụ tính toán nền — vui lòng đợi hoàn tất"), (busy_bad, busy_msg), (not app.brake_released, f"CHẶN {verb}: Phanh (PB14) đang KHÓA — hãy mở PHANH trước"), (not app.on, f"CHẶN {verb}: Hệ thống chưa bật ON"), (not app.homed, f"CHẶN {verb}: Chưa xác lập gốc tọa độ — hãy bấm {home_hint} trước"), (bool(_blocking_faults(app)), f"CHẶN {verb}: Đang có cảnh báo ALM/E-STOP chưa bỏ qua")))
@@ -256,50 +182,39 @@ def _reset_live_chart_clock(app):
     app._live_chart_history.clear()
     app._live_chart_t0 = app._live_chart_pause_started_s = None
     app._live_chart_paused_total_s = 0.0
-
 def _restore_mcu_vib_shaper_if_suppressed(app, rg=None):
-    if not getattr(app, "_mcu_shaper_suppressed_for_pc_traj", False) or not app._is_link_open() or (int(getattr(app, "faults", 0) or 0) & 0x80):
-        return False
+    if not getattr(app, "_mcu_shaper_suppressed_for_pc_traj", False) or not app._is_link_open() or (int(getattr(app, "faults", 0) or 0) & 0xC0): return False
     vp = app.get_vib_config_params()
     vib_flag_shaper, cmd_vib_cfg = int(getattr(rg, "VIB_FLAG_SHAPER", _hmi.VIB_FLAG_SHAPER)), int(getattr(rg, "CMD_VIB_CONFIG", 0x32))
     app._mcu_shaper_suppressed_for_pc_traj = False
-    if not (int(vp["flags"]) & vib_flag_shaper) or (int(vp["shaper_mode"]) == 4 and float(vp["fn2_hz"]) <= float(vp["fn1_hz"])) or app._estimate_shaper_max_delay_ms(vp) > 511.0:
-        return False
+    if not (int(vp["flags"]) & vib_flag_shaper) or (int(vp["shaper_mode"]) == 4 and float(vp["fn2_hz"]) <= float(vp["fn1_hz"])) or app._estimate_shaper_max_delay_ms(vp) > 511.0: return False
     try:
         payload = app._pack_vib_config_safe(vp["shaper_mode"], vp["flags"], int(round(float(vp["notch_q"]) * 100.0)), vp["fn1_hz"], vp["zeta1"], vp["fn2_hz"], vp["zeta2"])
-    except ValueError as exc:
-        return _fail(app, f"CẢNH BÁO: Không khôi phục được Input Shaper MCU ({exc})", "CHỐNG RUNG")
+    except ValueError as exc: return _fail(app, f"CẢNH BÁO: Không khôi phục được Input Shaper MCU ({exc})", "CHỐNG RUNG")
     if (seq_v := app._send_packet(cmd_vib_cfg, payload)) is None:
         app._mcu_shaper_suppressed_for_pc_traj = True
         return False
     app._vib_cfg_pending_seq = int(seq_v)
     return _log_ok(app, f"Đã khôi phục Input Shaper MCU (0x32 seq {seq_v}, flags=0x{int(vp['flags']):02X}) sau khi kết thúc quỹ đạo PC", "CHỐNG RUNG")
-
 def _abort_motion_ui(app, rg=None, msg = None, tag = "AN TOÀN", *, send_unlock = False):
     app._clear_motion_and_pause_state(send_unlock=send_unlock)
     _restore_mcu_vib_shaper_if_suppressed(app, rg)
     return _sync_ret(app, msg, tag, None) if msg else app._sync_control_buttons_ui()
-
 def _finish_motion_if_idle(app, *, defer_ui = False):
     if not app.firmware_moving and app.queue_estimate == 0 and app.link._stream_segments is None and app.arm_seq is None and app._motion_defer_after_id is None:
         app.running, app._active_motion_mode, app._active_motion_points = False, "idle", None
         _restore_mcu_vib_shaper_if_suppressed(app)
-        if not defer_ui:
-            app._sync_control_buttons_ui()
+        if not defer_ui: app._sync_control_buttons_ui()
         app._log("Đã hoàn tất phát xung hành trình", "STM32")
         return True
     return False
-
 def _update_ts_flag(app, attr, prev, now):
-    if not now:
-        setattr(app, attr, None)
-    elif not prev or getattr(app, attr, None) is None:
-        setattr(app, attr, time.monotonic())
+    if not now: setattr(app, attr, None)
+    elif not prev or getattr(app, attr, None) is None: setattr(app, attr, time.monotonic())
 def _assert_no_self_collision(ws, err_prefix):
     import numpy as np
     no_sc = ws.get("no_self_collision")
-    if not (bool(np.all(no_sc)) if no_sc is not None else bool(ws.get("all_no_self_collision", True))):
-        raise ValueError(f"{err_prefix} (khoảng hở tối thiểu {float(np.min(ws.get('min_clearance_mm', 0.0))):.1f} mm < 60.0 mm)")
+    if not (bool(np.all(no_sc)) if no_sc is not None else bool(ws.get("all_no_self_collision", True))): raise ValueError(f"{err_prefix} (khoảng hở tối thiểu {float(np.min(ws.get('min_clearance_mm', 0.0))):.1f} mm < 60.0 mm)")
     return ws
 def _check_self_collision_qrad(q_rad, err_prefix):
     from modules import dh_thuan as _dh
@@ -314,26 +229,19 @@ def _lift_existing_popup(app, slot_key):
                 return win
         slots.pop(slot_key, None)
     return None
-
 def _register_singleton_popup(app, slot_key, win):
-    if win is None:
-        return None
+    if win is None: return None
     slots = app._singleton_popups = app._singleton_popups if isinstance(getattr(app, "_singleton_popups", None), dict) else {}
     slots[slot_key] = win
     app._register_child_chart_window(win)
-    with suppress(Exception):
-        win.bind("<Destroy>", lambda ev, k=slot_key, wr=win: (slots.pop(k, None) if (getattr(ev, "widget", None) is wr and slots.get(k) is wr) else None), add="+")
+    with suppress(Exception): win.bind("<Destroy>", lambda ev, k=slot_key, wr=win: (slots.pop(k, None) if (getattr(ev, "widget", None) is wr and slots.get(k) is wr) else None), add="+")
     return win
-
 def _open_child_view(app, tag, err_lbl, fn, *, singleton_key = None):
-    if singleton_key and (old_w := _lift_existing_popup(app, singleton_key)) is not None:
-        return old_w
+    if singleton_key and (old_w := _lift_existing_popup(app, singleton_key)) is not None: return old_w
     try:
         win = fn()
         return _register_singleton_popup(app, singleton_key, win) if singleton_key else (app._register_child_chart_window(win) or win)
-    except Exception as exc:
-        return _fail(app, f"LỖI mở {err_lbl}: {exc}", tag, None)
-
+    except Exception as exc: return _fail(app, f"LỖI mở {err_lbl}: {exc}", tag, None)
 def _open_views_fn(app, tag, err_lbl, fn_name, *args, singleton_key = None, **kw):
     return _open_child_view(app, tag, err_lbl, lambda: getattr(__import__("modules.views", fromlist=[fn_name]), fn_name)(app.root, *args, **kw), singleton_key=singleton_key)
 def _pack_bitmask(var_map, bit_specs):
@@ -342,10 +250,8 @@ def _set_vib_params_ui(app, shaper_mode, flags, fn1, z1, fn2, z2, nq):
     choices, fl_i = _hmi.VIB_MODE_CHOICES, int(flags)
     app.vib_mode_label_var.set(choices[max(0, min(len(choices) - 1, int(shaper_mode)))])
     for fk, bit in _hmi._VIB_FLAG_BITS:
-        if fk in app.vib_flag_vars:
-            app.vib_flag_vars[fk].set(bool(fl_i & bit))
-    for var, val, fmt in ((app.vib_fn1_var, fn1, ".3f"), (app.vib_zeta1_var, z1, ".3f"), (app.vib_fn2_var, fn2, ".3f"), (app.vib_zeta2_var, z2, ".3f"), (app.vib_notch_q_var, nq, ".1f")):
-        var.set(format(float(val), fmt))
+        if fk in app.vib_flag_vars: app.vib_flag_vars[fk].set(bool(fl_i & bit))
+    for var, val, fmt in ((app.vib_fn1_var, fn1, ".3f"), (app.vib_zeta1_var, z1, ".3f"), (app.vib_fn2_var, fn2, ".3f"), (app.vib_zeta2_var, z2, ".3f"), (app.vib_notch_q_var, nq, ".1f")): var.set(format(float(val), fmt))
 def _set_theta_entries(app, angles, fmt = "g", *, dirty = False):
     for idx, ent in enumerate(app.ent_theta):
         ent.delete(0, tk.END)
@@ -354,7 +260,6 @@ def _set_theta_entries(app, angles, fmt = "g", *, dirty = False):
 def _clamp_target_steps_in_limits(angles_deg, scales):
     from modules import thong_so_robot as _tsr
     return tuple(max(math.ceil(float(_tsr.Q_MIN_DO[i]) * float(scales[i]) - 1e-9), min(math.floor(float(_tsr.Q_MAX_DO[i]) * float(scales[i]) + 1e-9), int(round(float(angles_deg[i]) * float(scales[i]))))) for i in range(6))
-
 def _plan_manual_safe(app, cur_q, target_q):
     from modules.manual import plan_manual
     from modules import thong_so_robot as _tsr
@@ -365,27 +270,19 @@ def _plan_manual_safe(app, cur_q, target_q):
     for i in range(6):
         lo, hi, sc = float(_tsr.Q_MIN_DO[i]), float(_tsr.Q_MAX_DO[i]), float(app.scales[i])
         tol, ci, ti = min(0.05, 0.55 / max(1.0, sc)), float(cur_q[i]), float(target_q[i])
-        if lo - tol <= ci <= hi + tol:
-            ci = max(lo, min(hi, ci))
-        elif lo <= ti <= hi:
-            has_oob = True
-        else:
-            raise ValueError(f"Vị trí chạy tay vượt giới hạn khớp K{i + 1} ({ci:.2f}° → {ti:.2f}°, biên [{lo:g}, {hi:g}]°)")
+        if lo - tol <= ci <= hi + tol: ci = max(lo, min(hi, ci))
+        elif lo <= ti <= hi: has_oob = True
+        else: raise ValueError(f"Vị trí chạy tay vượt giới hạn khớp K{i + 1} ({ci:.2f}° → {ti:.2f}°, biên [{lo:g}, {hi:g}]°)")
         cur_plan.append(ci)
         tgt_plan.append(max(lo, min(hi, float(tgt_steps[i]) / sc if int(round(ti * sc)) != tgt_steps[i] else ti)))
     return plan_manual(cur_plan, tgt_plan, app.scales, vmax_deg, amax_deg, motor_rate_steps=safe_r, motor_accel_steps=safe_a, allow_above_hardware=False, **({"allow_recovery_from_oob": True} if has_oob else {}))
-
 def _cfg_grid(parent, cols=(), rows=()):
-    for spec in cols:
-        parent.columnconfigure(spec[0], weight=spec[1], **({k: v for k, v in (("minsize", spec[2] if len(spec) > 2 else 0), ("uniform", spec[3] if len(spec) > 3 else "")) if v}))
-    for ri, wt in rows:
-        parent.rowconfigure(ri, weight=wt)
-
+    for spec in cols: parent.columnconfigure(spec[0], weight=spec[1], **({k: v for k, v in (("minsize", spec[2] if len(spec) > 2 else 0), ("uniform", spec[3] if len(spec) > 3 else "")) if v}))
+    for ri, wt in rows: parent.rowconfigure(ri, weight=wt)
 def app_show_disconnect_pose_dialog(app, stm32_pose = None, laptop_pose = None):
     stm_p = stm32_pose if stm32_pose is not None else app.stm32_disconnect_pose
     lap_p = laptop_pose if laptop_pose is not None else app._load_saved_laptop_snapshot()
-    if stm_p is None and lap_p is None:
-        return None
+    if stm_p is None and lap_p is None: return None
     app.stm32_disconnect_pose, app.laptop_disconnect_pose = stm_p, lap_p
     app._close_disconnect_pose_dialog()
     dlg = app.disconnect_pose_dialog = tk.Toplevel(app.root)
@@ -399,126 +296,123 @@ def app_show_disconnect_pose_dialog(app, stm32_pose = None, laptop_pose = None):
         tables_row.columnconfigure(col_idx, weight=1, uniform="pose_tbl")
         card = _gw(ttk.LabelFrame(tables_row, text=title_txt, style="Card.TLabelframe", padding=(8, 6)), 0, col_idx, "nsew", 4)
         _cfg_grid(card, ((0, 0, 40), (1, 1), (2, 1)))
-        for c_i, h_t, st_k, px in ((0, "Khớp", "w", 0), (1, "STEP (°)", "e", 6), (2, "ENC (°)", "e", 6)):
-            _gw(ttk.Label(card, text=h_t, style="Hdr.TLabel"), 0, c_i, st_k, px, (0, 3))
+        for c_i, h_t, st_k, px in ((0, "Khớp", "w", 0), (1, "STEP (°)", "e", 6), (2, "ENC (°)", "e", 6)): _gw(ttk.Label(card, text=h_t, style="Hdr.TLabel"), 0, c_i, st_k, px, (0, 3))
         s_deg, e_deg = (pose_dict.get("step_deg"), pose_dict.get("enc_deg")) if isinstance(pose_dict, dict) else (None, None)
         for ax in range(6):
             _gw(ttk.Label(card, text=f"K{ax + 1}", style="Card.TLabel"), ax + 1, 0, "w", 0, 1)
-            for c_i, arr in ((1, s_deg), (2, e_deg)):
-                _gw(ttk.Label(card, text=f"{float(arr[ax]):+.4f}°" if (arr is not None and len(arr) == 6) else "—", style="Card.TLabel"), ax + 1, c_i, "e", 6, 1)
+            for c_i, arr in ((1, s_deg), (2, e_deg)): _gw(ttk.Label(card, text=f"{float(arr[ax]):+.4f}°" if (arr is not None and len(arr) == 6) else "—", style="Card.TLabel"), ax + 1, c_i, "e", 6, 1)
     btn_bar = ttk.Frame(dlg, style="App.TFrame", padding=(10, 8))
     btn_bar.pack(fill="x")
     app.disconnect_pose_buttons = {}
-    for c_idx, (c_key, c_lbl, c_ok) in enumerate((
-        ("stm32_step", "Dùng STM32 (STEP)", stm_p is not None and stm_p.get("step_deg") is not None), ("stm32_enc", "Dùng STM32 (ENC)", stm_p is not None and stm_p.get("enc_deg") is not None),
-        ("laptop_step", "Dùng Laptop (STEP)", lap_p is not None and lap_p.get("step_deg") is not None), ("laptop_enc", "Dùng Laptop (ENC)", lap_p is not None and lap_p.get("enc_deg") is not None), ("discard", "Không lưu (Tự set góc mới)", True),
-    )):
+    for c_idx, (c_key, c_lbl, c_ok) in enumerate((("stm32_step", "Dùng STM32 (STEP)", stm_p is not None and stm_p.get("step_deg") is not None), ("stm32_enc", "Dùng STM32 (ENC)", stm_p is not None and stm_p.get("enc_deg") is not None), ("laptop_step", "Dùng Laptop (STEP)", lap_p is not None and lap_p.get("step_deg") is not None), ("laptop_enc", "Dùng Laptop (ENC)", lap_p is not None and lap_p.get("enc_deg") is not None), ("discard", "Không lưu (Tự set góc mới)", True),)):
         btn_bar.columnconfigure(c_idx, weight=1)
         app.disconnect_pose_buttons[c_key] = _gw(_hmi.make_btn(btn_bar, c_lbl, lambda k=c_key: app.apply_disconnect_pose_choice(k), role="neutral", state="normal" if c_ok else "disabled"), 0, c_idx, "ew", 3)
     dlg.protocol("WM_DELETE_WINDOW", lambda: app.apply_disconnect_pose_choice("discard"))
     return dlg
-
 def app_build_frame_ket_noi(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    frm, body = app._create_collapsible_section(parent, "KẾT NỐI", "btn_toggle_ket_noi", body_padding=(4, 2))
-    app.frm_ket_noi = _gw(frm, 0, 0, "ew", 0, (0, 0 if hi_dpi else (1 if cd else 2)))
-    _cfg_grid(body, ((0, 0), (1, 1), (2, 0), (3, 1)))
-    py_kn = (0, 0 if hi_dpi else 2)
-    app.btn_scan = _gw(_hmi.make_btn(body, "QUÉT", app.scan_ports, role="neutral", compact=cd), 0, 0, "ew", (0, 2 if cd else 3), py_kn)
-    app.btn_connect = _gw(_hmi.make_btn(body, "KẾT NỐI", app.toggle_connection, role="neutral", compact=cd), 0, 1, "ew", 2 if cd else 3, py_kn, columnspan=2)
-    app.lbl_conn_status = _gw(tk.Label(body, textvariable=app.conn_status_var, text="CHƯA", font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_SECONDARY, relief="solid", bd=1, width=5 if cd else 6, padx=2 if cd else 4, pady=0), 0, 3, "nsew", (2 if cd else 3, 0), py_kn)
-    _gw(ttk.Label(body, text="CỔNG", style="Card.TLabel"), 1, 0, "w", (0, 2 if cd else 3))
-    app.cmb_port = _gw(ttk.Combobox(body, textvariable=app.port_var, width=8 if cd else 10), 1, 1, "ew", 2 if cd else 3)
-    _gw(ttk.Label(body, text="BAUD", style="Card.TLabel"), 1, 2, "w", (3 if cd else 4, 2 if cd else 3))
-    app.ent_baud = _gw(ttk.Entry(body, textvariable=app.baud_var, width=6 if cd else 8), 1, 3, "ew", (2 if cd else 3, 0))
-
+    frm, body = app._create_collapsible_section(parent, "KẾT NỐI", "btn_toggle_ket_noi", body_padding=(6, 4))
+    app.frm_ket_noi = _gw(frm, 0, 0, "ew", 0, (0, 2 if hi_dpi else (3 if cd else 4)))
+    _cfg_grid(body, tuple((ci, 1, 0, "k4") for ci in range(4)))
+    body.rowconfigure(0, minsize=26 if hi_dpi else 29)
+    body.rowconfigure(1, minsize=25 if hi_dpi else 27)
+    py_kn = (0, 2 if hi_dpi else (4 if cd else 5))
+    app.btn_scan = _gw(_hmi.make_btn(body, "QUÉT", app.scan_ports, role="neutral", compact=cd), 0, 0, "nsew", (0, 4), py_kn)
+    app.btn_connect = _gw(_hmi.make_btn(body, "KẾT NỐI", app.toggle_connection, role="neutral", compact=cd), 0, 1, "nsew", (0, 4), py_kn, columnspan=2)
+    app.lbl_conn_status = _gw(tk.Label(body, textvariable=app.conn_status_var, text="CHƯA", font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_PRIMARY, relief="flat", bd=0, highlightthickness=1, highlightbackground=_hmi.ISA_BORDER_CARD, padx=4, pady=1), 0, 3, "nsew", 0, py_kn)
+    r1_l = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "nsew", (0, 4), 0, columnspan=3)
+    r1_l.columnconfigure(1, weight=1)
+    r1_l.rowconfigure(0, weight=1)
+    _gw(ttk.Label(r1_l, text="CỔNG", style="Hdr.TLabel"), 0, 0, "w", (0, 6))
+    app.cmb_port = _gw(ttk.Combobox(r1_l, textvariable=app.port_var, width=8 if cd else 10), 0, 1, "nsew")
+    r1_r = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 3, "nsew")
+    r1_r.columnconfigure(1, weight=1)
+    r1_r.rowconfigure(0, weight=1)
+    _gw(ttk.Label(r1_r, text="BAUD", style="Hdr.TLabel"), 0, 0, "w", (0, 4))
+    app.ent_baud = _gw(ttk.Entry(r1_r, textvariable=app.baud_var, width=7, justify="center"), 0, 1, "nsew")
 def app_build_frame_quy_dao(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    frm, body = app._create_collapsible_section(parent, "QUỸ ĐẠO", "btn_toggle_quy_dao", body_padding=(4, 2))
-    app.frm_quy_dao = _gw(frm, 1, 0, "ew", 0, (0, 0 if hi_dpi else (1 if cd else 2)))
-    qd_u, py0, py1 = ("" if hi_dpi else "qd_btn"), (0, 0 if hi_dpi else 2), (0, 0 if hi_dpi else 1)
-    _cfg_grid(body, ((0, 0, 0, qd_u), (1, 0, 0, qd_u), (2, 0), (3, 1), (4, 0)))
-    for attr, txt, cmd, r_i, c_i, px, py, st_k, rspan in (
-        ("btn_import", "NHẬP", app.import_trajectory, 0, 0, (0, 2), py0, "ew", 1), ("btn_check", "KIỂM", app.check_trajectory, 0, 1, 2, py0, "ew", 1),
-        ("btn_simulate", "MÔ PHỎNG", app.simulate_trajectory, 0, 4, (2 if cd else 3, 0), py1, "nsew", 2),
-        ("btn_compute", "TÍNH", app.compute_trajectory, 1, 0, (0, 2), py1, "ew", 1), ("btn_clear", "XÓA", app.clear_trajectory, 1, 1, 2, py1, "ew", 1),
-    ):
-        setattr(app, attr, _gw(_hmi.make_btn(body, txt, cmd, role="neutral", compact=cd), r_i, c_i, st_k, px, py, **({"rowspan": rspan} if rspan > 1 else {})))
-    _gw(ttk.Label(body, text="d (mm)", style="Card.TLabel"), 0, 2, "w", (2 if cd else 3, 2), py0)
-    app.ent_step_mm = _gw(ttk.Entry(body, textvariable=app.step_mm_var, width=5 if cd else 6), 0, 3, "ew", 1 if cd else 2, py0)
-    app.chk_manual_time = _gw(_hmi.make_toggle_btn(body, "T(s)", app.manual_time_var, command=app._on_manual_time_toggled, compact=True), 1, 2, "ew", (2 if cd else 3, 2), py1)
-    app.ent_seg_times = _gw(ttk.Entry(body, textvariable=app.seg_times_var, width=5 if hi_dpi else (7 if cd else 10)), 1, 3, "ew", 1 if cd else 2, py1)
+    frm, body = app._create_collapsible_section(parent, "QUỸ ĐẠO", "btn_toggle_quy_dao", body_padding=(6, 4))
+    app.frm_quy_dao = _gw(frm, 1, 0, "ew", 0, (0, 2 if hi_dpi else (3 if cd else 4)))
+    _cfg_grid(body, tuple((ci, 1, 0, "q4") for ci in range(4)))
+    body.rowconfigure(0, minsize=26 if hi_dpi else 29)
+    for ri in (1, 2, 3): body.rowconfigure(ri, minsize=25 if hi_dpi else 27)
+    py_r = (0, 2 if hi_dpi else (4 if cd else 5))
+    for ci, (attr, txt, cmd) in enumerate((("btn_import", "NHẬP", app.import_trajectory), ("btn_check", "KIỂM", app.check_trajectory), ("btn_compute", "TÍNH", app.compute_trajectory), ("btn_clear", "XÓA", app.clear_trajectory))):
+        setattr(app, attr, _gw(_hmi.make_btn(body, txt, cmd, role="neutral", compact=cd), 0, ci, "nsew", (0, 4) if ci < 3 else 0, py_r))
+    r1_l = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "nsew", (0, 4), py_r, columnspan=3)
+    _cfg_grid(r1_l, ((0, 0), (1, 0), (2, 0), (3, 1)), ((0, 1),))
+    _gw(ttk.Label(r1_l, text="d (mm)", style="Card.TLabel"), 0, 0, "w", (0, 4))
+    app.ent_step_mm = _gw(ttk.Entry(r1_l, textvariable=app.step_mm_var, width=5, justify="center"), 0, 1, "nsew", (0, 6))
+    app.chk_manual_time = _gw(_hmi.make_toggle_btn(r1_l, "T(s)", app.manual_time_var, command=app._on_manual_time_toggled, compact=True), 0, 2, "nsew", (0, 4))
+    app.ent_seg_times = _gw(ttk.Entry(r1_l, textvariable=app.seg_times_var, width=6 if hi_dpi else 8), 0, 3, "nsew")
+    app.btn_simulate = _gw(_hmi.make_btn(body, "MÔ PHỎNG", app.simulate_trajectory, role="neutral", compact=cd), 1, 3, "nsew", 0, py_r)
     _hmi.build_quick_compose_row(app, body, row=2)
-
 def app_build_frame_canh_bao(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
     def _build_cb_hdr(hdr):
         app.btn_reset_estop = _hmi.make_btn(hdr, "Xóa chốt E-STOP", app.clear_estop_latch, role="warning", compact=True, tooltip="Xóa chốt E-STOP / lỗi Encoder (0xC0): gửi CLEAR_HELD → bật EN1..6 → PHANH → ON.")
-        app.lbl_fault_latch_badge = tk.Label(hdr, text="", font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_ALARM_SOFT, fg=_hmi.ISA_ALARM_DARK, padx=4, pady=0, relief="solid", bd=1)
-    frm, body = app._create_collapsible_section(parent, "CẢNH BÁO", "btn_toggle_canh_bao", body_padding=(4, 1), extra_header_builder=_build_cb_hdr)
-    app.frm_canh_bao = _gw(frm, 2, 0, "ew", 0, (0, 0 if hi_dpi else (1 if cd else 2)))
-    _cfg_grid(body, tuple((ci, 1, 0, "alm_col") for ci in range(6)) + ((6, 2), (7, 3)))
-    app.alarm_leds = [_gw(tk.Label(body, text=f"K{idx + 1}", font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_SECONDARY, relief="solid", bd=1, padx=2 if cd else 3, pady=0), 0, idx, "nsew", 1, 0 if cd else 1) for idx in range(6)]
-    app.btn_bypass = _gw(_hmi.make_hw_btn(body, "BỎ QUA", app.toggle_bypass, bg=_hmi.ISA_TEXT_SECONDARY, padx=3 if cd else 5, pady=0 if cd else 2), 0, 6, "nsew", (3 if cd else 4, 0), 0 if cd else 1)
-    app.btn_estop_bypass = _gw(_hmi.make_hw_btn(body, "BỎ E-STOP", app.toggle_estop_bypass, bg=_hmi.ISA_TEXT_SECONDARY, padx=3 if cd else 5, pady=0 if cd else 2, tooltip="Bỏ qua tạm thời E-STOP phần cứng khi kiểm tra (CMD 0x14 / 20). Trình tự: EN1..6 → PHANH → ON."), 0, 7, "nsew", (2 if cd else 3, 0), 0 if cd else 1)
-
+        app.lbl_fault_latch_badge = tk.Label(hdr, text="", font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_ALARM_SOFT, fg=_hmi.ISA_ALARM_DARK, padx=4, pady=0, relief="flat", bd=0, highlightthickness=1, highlightbackground=_hmi.ISA_BORDER_CARD)
+    frm, body = app._create_collapsible_section(parent, "CẢNH BÁO", "btn_toggle_canh_bao", body_padding=(5, 2), extra_header_builder=_build_cb_hdr)
+    app.frm_canh_bao = _gw(frm, 2, 0, "ew", 0, (0, 1 if hi_dpi else (2 if cd else 3)))
+    _cfg_grid(body, ((0, 0), (1, 1)))
+    led_box = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 0, "nsw", (0, 6))
+    _cfg_grid(led_box, tuple((ci, 1, 0, "alm_led") for ci in range(6)), ((0, 1),))
+    app.alarm_leds = [_gw(tk.Label(led_box, text=f"K{idx + 1}", font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_PRIMARY, relief="flat", bd=0, highlightthickness=1, highlightbackground=_hmi.ISA_BORDER_CARD, width=3, padx=2, pady=1), 0, idx, "nsew", (0 if idx == 0 else 2, 0)) for idx in range(6)]
+    btn_box = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 1, "nsew")
+    _cfg_grid(btn_box, ((0, 1, 0, "alm_btn"), (1, 1, 0, "alm_btn")), ((0, 1),))
+    app.btn_bypass = _gw(_hmi.make_hw_btn(btn_box, "BỎ QUA", app.toggle_bypass, bg=_hmi.ISA_OFF_GRAY, padx=4, pady=1), 0, 0, "nsew", (0, 3))
+    app.btn_estop_bypass = _gw(_hmi.make_hw_btn(btn_box, "BỎ E-STOP", app.toggle_estop_bypass, bg=_hmi.ISA_OFF_GRAY, padx=4, pady=1, tooltip="Bỏ qua tạm thời E-STOP phần cứng khi kiểm tra (CMD 0x14 / 20). Trình tự: EN1..6 → PHANH → ON."), 0, 1, "nsew", (3, 0))
 def app_build_frame_thong_so(app, parent, default_v, default_a):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    frm, body = app._create_collapsible_section(parent, "THÔNG SỐ", "btn_toggle_thong_so")
+    frm, body = app._create_collapsible_section(parent, "THÔNG SỐ", "btn_toggle_thong_so", body_padding=(6, 4))
     app.frm_thong_so = _gw(frm, 0, 0, "nsew")
-    _cfg_grid(body, ((0, 0, 20 if cd else 24), (1, 1, 0, "va_col"), (2, 1, 0, "va_col")))
-    for c_i, t_h, st_k in ((0, "", "w"), (1, "v/s", "n"), (2, "v/s²", "n")):
-        _gw(ttk.Label(body, text=t_h, style="Hdr.TLabel"), 0, c_i, st_k, 0, (0, 0 if cd else (1 if c_i else 0)))
-    app.ent_v, app.ent_a, ry = [], [], (0 if hi_dpi else (1 if cd else 2))
+    _cfg_grid(body, ((0, 0, 22 if cd else 26), (1, 1, 0, "va_col"), (2, 1, 0, "va_col")))
+    for c_i, t_h, st_k in ((0, "", "w"), (1, "v/s", "n"), (2, "v/s²", "n")): _gw(ttk.Label(body, text=t_h, style="Hdr.TLabel"), 0, c_i, st_k, 0, (0, 2 if c_i else 0))
+    app.ent_v, app.ent_a, ry = [], [], (1 if hi_dpi else 2)
     for idx in range(6):
-        _gw(ttk.Label(body, text=f"K{idx + 1}", style="Card.TLabel"), idx + 1, 0, "w", (0, 2 if cd else 3), ry)
+        _gw(ttk.Label(body, text=f"K{idx + 1}", style="Hdr.TLabel"), idx + 1, 0, "w", (0, 3), ry)
         for c_i, def_arr, lst in ((1, default_v, app.ent_v), (2, default_a, app.ent_a)):
-            ent = _gw(ttk.Entry(body, width=5 if hi_dpi else (6 if cd else 7), justify="center"), idx + 1, c_i, "ew", 1 if cd else 2, ry)
+            ent = _gw(ttk.Entry(body, width=5 if cd else 6, justify="center"), idx + 1, c_i, "ew", 2, ry)
             ent.insert(0, f"{def_arr[idx]:g}")
             lst.append(ent)
-    preset_box, prs_u = _gw(ttk.Frame(body, style="Card.TFrame"), 7, 0, "ew", 0, (1 if cd else 3, 0), columnspan=3), ("" if hi_dpi else "prs_col")
+    preset_box, prs_u = _gw(ttk.Frame(body, style="Card.TFrame"), 7, 0, "ew", 0, (4 if cd else 6, 0), columnspan=3), ("" if hi_dpi else "prs_col")
     _cfg_grid(preset_box, ((0, 1, 0, prs_u), (1, 1, 0, prs_u)))
     app.preset_buttons = {}
     for p_idx, (lbl_txt, attr_name, vals, reset_d) in enumerate(app.PRESET_DEFINITIONS):
         r_p, c_p = divmod(p_idx, 2)
         disp_lbl = {"TRẦN NEMA 23": "NEMA 23"}.get(lbl_txt, lbl_txt)
-        btn_p = _gw(_hmi.make_btn(preset_box, disp_lbl, lambda n=lbl_txt, v=vals, rd=reset_d: app.apply_preset(n, v, reset_step_d=rd), role="neutral", compact=True), r_p, c_p, "ew", (((0, 1) if c_p == 0 else (1, 0)) if hi_dpi else 1), ry)
+        btn_p = _gw(_hmi.make_btn(preset_box, disp_lbl, lambda n=lbl_txt, v=vals, rd=reset_d: app.apply_preset(n, v, reset_step_d=rd), role="neutral", compact=True), r_p, c_p, "ew", (0, 2) if c_p == 0 else (2, 0), ry)
         setattr(app, attr_name, btn_p)
         app.preset_buttons[lbl_txt] = btn_p
-    app.btn_copy_k1 = _gw(_hmi.make_btn(preset_box, "CHÉP K1", app.copy_k1_limits, role="neutral", compact=True), 3, 0, "ew", 1, (1 if cd else 2, 0), columnspan=2)
-
+    app.btn_copy_k1 = _gw(_hmi.make_btn(preset_box, "CHÉP K1", app.copy_k1_limits, role="neutral", compact=True), 3, 0, "ew", 0, (3, 0), columnspan=2)
 def app_build_feed_and_hw_strip(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    strip = app.frm_feed_hw_strip = _gw(tk.Frame(parent, bg=_hmi.ISA_BG_CARD, highlightbackground=_hmi.ISA_BORDER_CARD, highlightthickness=1, padx=4 if cd else 6, pady=0 if hi_dpi else (1 if cd else 2)), 1, 0, "ew", 0, (0, 0 if hi_dpi else (1 if cd else 3)), columnspan=4)
+    strip = app.frm_feed_hw_strip = _gw(tk.Frame(parent, bg=_hmi.ISA_BG_CARD, highlightbackground=_hmi.ISA_BORDER_CARD, highlightthickness=1, padx=5 if cd else 7, pady=1 if hi_dpi else 2), 1, 0, "ew", 0, (0, 1 if hi_dpi else (2 if cd else 3)), columnspan=4)
     strip.columnconfigure(0, weight=1)
     feed_row = _gw(ttk.Frame(strip, style="Card.TFrame"), 0, 0, "ew")
-    _hmi._pw(ttk.Label(feed_row, text="Feed %:", style="Hdr.TLabel"), "left", (0, 3))
-    app.lbl_feed_pct = _hmi._pw(tk.Label(feed_row, textvariable=app.feed_pct_label_var, font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_ACCENT_SOFT, fg=_hmi.ISA_ACCENT_DARK, padx=5, pady=0, width=5), "left", (0, 4))
-    app.scl_feed = _hmi._pw(ttk.Scale(feed_row, from_=10, to=150, orient="horizontal", style="ISA.Horizontal.TScale", command=app._on_feed_scale_drag), "left", (0, 6), fill="x", expand=True)
+    _hmi._pw(ttk.Label(feed_row, text="Feed %:", style="Hdr.TLabel"), "left", (0, 4))
+    app.lbl_feed_pct = _hmi._pw(tk.Label(feed_row, textvariable=app.feed_pct_label_var, font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_PRIMARY, highlightthickness=1, highlightbackground=_hmi.ISA_BORDER_CARD, padx=6, pady=0, width=5), "left", (0, 6))
+    app.scl_feed = _hmi._pw(ttk.Scale(feed_row, from_=10, to=150, orient="horizontal", style="ISA.Horizontal.TScale", command=app._on_feed_scale_drag), "left", (0, 8), fill="x", expand=True)
     app.scl_feed.set(100)
     seg_feed = app._seg_feed = _hmi._pw(_hmi.make_seg_group(feed_row, ((25, "25%"), (50, "50%"), (100, "100%"), (120, "120%")), app.feed_override_var, command=lambda p: app.set_feed_override(int(p)), compact=True, uniform=None, padx=2, bg=_hmi.ISA_BG_CARD), "left")
     app.feed_preset_buttons, app.feed_preset_button_map = list(seg_feed.button_list), dict(seg_feed.buttons)
-    for pct, b_fp in seg_feed.buttons.items():
-        setattr(app, f"btn_feed_{pct}", b_fp)
-    app.lbl_tracking_rms = _hmi._pw(tk.Label(feed_row, textvariable=app.tracking_rms_var, font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_SECONDARY, padx=6, pady=0), "right", (6, 0))
+    for pct, b_fp in seg_feed.buttons.items(): setattr(app, f"btn_feed_{pct}", b_fp)
+    app.lbl_tracking_rms = _hmi._pw(tk.Label(feed_row, textvariable=app.tracking_rms_var, font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_PRIMARY, highlightthickness=1, highlightbackground=_hmi.ISA_BORDER_CARD, padx=6, pady=0), "right", (8, 0))
     hw_row = _gw(ttk.Frame(strip, style="Card.TFrame"), 1, 0, "ew", 0, (1, 0))
     app.lbl_hw_status = _hmi._pw(ttk.Label(hw_row, textvariable=app.hw_status_var, style="Card.TLabel"), "left")
-    app.lbl_mcu_cushion = _hmi._pw(tk.Label(hw_row, textvariable=app.mcu_cushion_var, font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_CARD, fg=_hmi.ISA_READY_GREEN, padx=4), "right")
-
+    app.lbl_mcu_cushion = _hmi._pw(tk.Label(hw_row, textvariable=app.mcu_cushion_var, font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_CARD, fg=_hmi.ISA_TEXT_PRIMARY, padx=4), "right")
 def app_close_charts_window(app):
-    if getattr(app, "_closing_charts_win", False):
-        return
+    if getattr(app, "_closing_charts_win", False): return
     app._closing_charts_win = True
     try:
         st, win = app._charts_state, app._charts_win
         if isinstance(st, dict):
             for fn in ((lambda: st.pop("fc_3d", None).close()), (lambda: app.root.after_cancel(st.pop("after_id", None)))):
-                with suppress(Exception):
-                    fn()
+                with suppress(Exception): fn()
             if (c_old := st.get("canvas")) is not None:
                 for cid in (st.get("mpl_cids") or ()):
-                    with suppress(Exception):
-                        c_old.mpl_disconnect(cid)
+                    with suppress(Exception): c_old.mpl_disconnect(cid)
             with suppress(Exception):
                 from modules import plot_data as _pd
                 _pd._teardown_mpl_tk_widgets(c_old, st.get("toolbar"))
@@ -526,19 +420,14 @@ def app_close_charts_window(app):
         app._charts_state = app._charts_win = None
         if win is not None:
             with suppress(Exception):
-                if win.winfo_exists():
-                    (getattr(win, "_orig_destroy", None) or win.destroy)()
-    finally:
-        app._closing_charts_win = False
-
+                if win.winfo_exists(): (getattr(win, "_orig_destroy", None) or win.destroy)()
+    finally: app._closing_charts_win = False
 def app_compute_planned_xyz_rpy_cached(app, rg, pts):
-    if not pts:
-        return None, None, None, None
+    if not pts: return None, None, None, None
     fk_fn, d1_now, d6_now = rg._compute_fk_xyz_rpy_deg, float(rg._tsr.D_MM[0]), float(app._active_d6_mm())
     p0, p_last = pts[0], pts[-1]
     ckey = (id(pts), len(pts), float(p0[0]), float(p0[1]), float(p_last[0]), float(p_last[1]), d1_now, d6_now)
-    if isinstance(app_pc := getattr(app, "_planned_fk_cache", None), dict) and app_pc.get("key") == ckey:
-        return app_pc["t"], app_pc["q"], app_pc["xyz"], app_pc["rpy"]
+    if isinstance(app_pc := getattr(app, "_planned_fk_cache", None), dict) and app_pc.get("key") == ckey: return app_pc["t"], app_pc["q"], app_pc["xyz"], app_pc["rpy"]
     pc = app._charts_state.get("plan_cache") if isinstance(app._charts_state, dict) else None
     if isinstance(pc, dict) and pc.get("base_key") == (id(pts), len(pts)) and pc.get("tcp_d1_d6") == (d1_now, d6_now) and all(pc.get(k) is not None for k in ("t", "q", "xyz", "rpy")):
         app._planned_fk_cache = {"key": ckey, **{k: pc[k] for k in ("t", "q", "xyz", "rpy")}}
@@ -550,7 +439,6 @@ def app_compute_planned_xyz_rpy_cached(app, rg, pts):
     xyz_arr, rpy_arr = _vc._compute_planned_tcp_fast(pts, q_c, d6_now, rg._tsr, _pd, np, fk_fn=fk_fn)
     app._planned_fk_cache = {"key": ckey, "t": t_c, "q": q_c, "xyz": xyz_arr, "rpy": rpy_arr}
     return t_c, q_c, xyz_arr, rpy_arr
-
 def _build_views_data_cb(app, *, cartesian = False):
     def _get_cb():
         pts, snap, out, t_calc, t_stm = _active_display_points(app), _live_hist_snapshot(app._live_chart_history), {}, None, None
@@ -568,31 +456,22 @@ def _build_views_data_cb(app, *, cartesian = False):
             if cartesian:
                 xs, rs, xe, re_ = snap["xyz_step"], snap["rpy_step"], snap["xyz_enc"], snap["rpy_enc"]
                 out.update(t_stm=t_stm, stm_times=t_stm, xyz_stm=xs, stm_xyz=xs, rpy_stm=rs, t_enc=t_stm, enc_times=t_stm, xyz_enc=xe, enc_xyz=xe, rpy_enc=re_)
-            else:
-                out.update(t_stm=t_stm, q_stm=snap["q_step"], t_enc=t_stm, q_enc=snap["q_enc"])
+            else: out.update(t_stm=t_stm, q_stm=snap["q_step"], t_enc=t_stm, q_enc=snap["q_enc"])
         out["times"] = t_calc if t_calc is not None else (t_stm if t_stm is not None else [])
         return out
     return _get_cb
-
 def app_open_views_joint_window(app, *, che_do = "vi_tri", initial_joint=None):
-    return _open_views_fn(app, "BIỂU ĐỒ", "đồ thị khớp", "show_joint_graph", che_do=che_do, get_data_cb=_build_views_data_cb(app), initial_joint=initial_joint)
-
+    return _open_views_fn(app, "BIỂU ĐỒ", "đồ thị khớp", "show_joint_graph", che_do=che_do, get_data_cb=_build_views_data_cb(app), initial_joint=initial_joint, on_child_created=app._register_child_chart_window, singleton_key="views_joint")
 def app_open_views_cartesian_window(app, *, mode = "vi_tri", single_table = False, initial_comp = None):
-    return _open_views_fn(app, "BIỂU ĐỒ", "đồ thị TCP", "show_cartesian_graph", mode=mode, get_data_cb=_build_views_data_cb(app, cartesian=True), single_table=bool(single_table), initial_comp=initial_comp)
-
+    return _open_views_fn(app, "BIỂU ĐỒ", "đồ thị TCP", "show_cartesian_graph", mode=mode, get_data_cb=_build_views_data_cb(app, cartesian=True), single_table=bool(single_table), initial_comp=initial_comp, singleton_key="views_cartesian")
 def app_reset_all_charts_zoom(app):
-    if isinstance(st := app._charts_state, dict):
-        return fn() if callable(fn := (st.get("reset_all_zoom") or st.get("reset_zoom_fn"))) else __import__("modules.views_charts", fromlist=["_reset_all_charts_zoom_safe"])._reset_all_charts_zoom_safe(app)
-
+    if isinstance(st := app._charts_state, dict): return fn() if callable(fn := (st.get("reset_all_zoom") or st.get("reset_zoom_fn"))) else __import__("modules.views_charts", fromlist=["_reset_all_charts_zoom_safe"])._reset_all_charts_zoom_safe(app)
 def app_sync_chart_channel_bar(app):
-    if not isinstance(st := app._charts_state, dict):
-        return
+    if not isinstance(st := app._charts_state, dict): return
     grp, lbl_txt, labels = app._chart_channel_spec(st["mode_var"].get())
-    if grp == "none" or not labels:
-        return [(_pack_vis(st[k_w], False)) for k_w in ("sep_mid", "chan_lbl", "chan_row")] and None
+    if grp == "none" or not labels: return [(_pack_vis(st[k_w], False)) for k_w in ("sep_mid", "chan_lbl", "chan_row")] and None
     st["chan_lbl_var"].set(lbl_txt)
-    for k_w, pkw in (("sep_mid", {"side": "left", "fill": "y", "padx": (6, 6), "pady": 1}), ("chan_lbl", {"side": "left", "padx": (0, 4)}), ("chan_row", {"side": "left"})):
-        _pack_vis(st[k_w], True, **pkw)
+    for k_w, pkw in (("sep_mid", {"side": "left", "fill": "y", "padx": (6, 6), "pady": 1}), ("chan_lbl", {"side": "left", "padx": (0, 4)}), ("chan_row", {"side": "left"})): _pack_vis(st[k_w], True, **pkw)
     flags, style_fn, chan_colors = st["chan_state"][grp], st["style_toggle"], st.get("chan_colors")
     for i, btn in enumerate(st["chan_btns"]):
         if i >= len(labels):
@@ -601,26 +480,18 @@ def app_sync_chart_channel_bar(app):
         btn.configure(text=labels[i], command=lambda gg=grp, ii=i: app._toggle_chart_channel(gg, ii))
         try:
             style_fn(btn, bool(flags[i]))
-        except TypeError:
-            style_fn(btn, bool(flags[i]), chan_colors[i % len(chan_colors)] if chan_colors else None)
+        except TypeError: style_fn(btn, bool(flags[i]), chan_colors[i % len(chan_colors)] if chan_colors else None)
         _pack_vis(btn, True, side="left", padx=(0, 3), before=st["sep_chan"])
-
 def app_schedule_charts_refresh(app):
     st, win = app._charts_state, app._charts_win
-    if not isinstance(st, dict) or win is None:
-        return
+    if not isinstance(st, dict) or win is None: return
     with suppress(Exception):
-        if (old_aid := st.pop("after_id", None)) is not None:
-            app.root.after_cancel(old_aid)
+        if (old_aid := st.pop("after_id", None)) is not None: app.root.after_cancel(old_aid)
     alive = False
-    with suppress(Exception):
-        alive = bool(win.winfo_exists())
-    if not alive:
-        return app._close_charts_window()
+    with suppress(Exception): alive = bool(win.winfo_exists())
+    if not alive: return app._close_charts_window()
     app._render_charts_window(force=False)
-    with suppress(Exception):
-        st["after_id"] = app.root.after(max(250, min(600, int(float(st.get("last_draw_ms", 25.0)) * 2.5))), app._schedule_charts_refresh)
-
+    with suppress(Exception): st["after_id"] = app.root.after(max(250, min(600, int(float(st.get("last_draw_ms", 25.0)) * 2.5))), app._schedule_charts_refresh)
 def _validate_raw_d2_worker(raw_d2, spacing, q_home_do):
     import numpy as np
     from modules import trajectory as _tr
@@ -628,37 +499,28 @@ def _validate_raw_d2_worker(raw_d2, spacing, q_home_do):
     raw_pts, ws = res["points"], res.get("workspace")
     pts_chk = raw_pts if hasattr(raw_pts, "_data") else list(raw_pts)
     q_deg_arr = raw_pts._q_view if hasattr(raw_pts, "_q_view") else np.asarray(pts_chk, dtype=np.float64)[:, 1:7]
-    if not isinstance(ws, dict) or "no_self_collision" not in ws:
-        _check_self_collision_qrad(np.radians(q_deg_arr), "Phát hiện nguy cơ tự va chạm liên đốt trên quỹ đạo")
-    else:
-        _assert_no_self_collision(ws, "Phát hiện nguy cơ tự va chạm liên đốt trên quỹ đạo")
+    if not isinstance(ws, dict) or "no_self_collision" not in ws: _check_self_collision_qrad(np.radians(q_deg_arr), "Phát hiện nguy cơ tự va chạm liên đốt trên quỹ đạo")
+    else: _assert_no_self_collision(ws, "Phát hiện nguy cơ tự va chạm liên đốt trên quỹ đạo")
     return pts_chk, tuple(res.get("warnings") or ())
-
 def _commit_checked_points(app, pts_chk, spacing, warns):
     app.checked_points, app._planned_fk_cache = pts_chk, None
-    if app.points is None:
-        app.points = pts_chk
+    if app.points is None: app.points = pts_chk
     return _log_ok(app, f"KIỂM TRA ĐẠT: {len(app.checked_points)} điểm chia theo d = {spacing:g} mm · nghiệm IK 6-DOF hợp lệ{f' ({'; '.join(warns)})' if warns else ''}", "QUỸ ĐẠO")
-
 def _run_load_and_validate_d2(app, *, label, tag, load_fn, path_val=None, log_loaded_fn=None, err_prefix, err_ctx, sync = None, on_done=None, clear_info = False, return_chk_ok = False, q_home_do = None, check_only = False):
-    if app._is_motion_busy():
-        return _fail(app, "Không thể KIỂM TRA quỹ đạo khi robot đang chạy hoặc đang tạm dừng" if check_only else "Không thể nạp/thay đổi quỹ đạo khi robot đang chạy hoặc đang tạm dừng", tag)
+    if app._is_motion_busy(): return _fail(app, "Không thể KIỂM TRA quỹ đạo khi robot đang chạy hoặc đang tạm dừng" if check_only else "Không thể nạp/thay đổi quỹ đạo khi robot đang chạy hoặc đang tạm dừng", tag)
     try:
         from modules import thong_so_robot as _tsr
         spacing, q_hd = app._read_step_mm(), (q_home_do if q_home_do is not None else tuple(float(x) for x in _tsr.Q_HOME_DO))
         _sync_dh_on_main_thread(float(getattr(app, "_last_valid_base_pad_mm", 0.0)), float(app._active_d6_mm()))
     except Exception as exc:
-        if check_only:
-            app.checked_points = None
+        if check_only: app.checked_points = None
         return _fail(app, f"{err_prefix}: {_fmt_err_vi(app, exc, err_ctx)}", tag)
     def _work():
         rd2 = load_fn()
-        if check_only:
-            return rd2, True, None, *_validate_raw_d2_worker(rd2, spacing, q_hd)
+        if check_only: return rd2, True, None, *_validate_raw_d2_worker(rd2, spacing, q_hd)
         try:
             return rd2, True, None, *_validate_raw_d2_worker(rd2, spacing, q_hd)
-        except Exception as exc_chk:
-            return rd2, False, exc_chk, None, ()
+        except Exception as exc_chk: return rd2, False, exc_chk, None, ()
     def _on_ok(pay):
         rd2, chk_ok, chk_err, pts_chk, warns = pay
         if check_only:
@@ -668,186 +530,125 @@ def _run_load_and_validate_d2(app, *, label, tag, load_fn, path_val=None, log_lo
         app.raw_d2, app.excel_path = rd2, path_val
         _clear_traj_results(app, clear_info=clear_info)
         app._log(log_loaded_fn(rd2), tag)
-        if chk_ok:
-            _commit_checked_points(app, pts_chk, spacing, warns)
+        if chk_ok: _commit_checked_points(app, pts_chk, spacing, warns)
         else:
             app.checked_points = None
             app._log(f"KIỂM TRA KHÔNG ĐẠT: {_fmt_err_vi(app, chk_err, 'kiểm tra quỹ đạo')}", "QUỸ ĐẠO")
-        with suppress(Exception):
-            app._refresh_analysis_summary_kpis()
         return _call_done(on_done, bool(chk_ok) if return_chk_ok else True)
     def _on_err(exc):
-        if check_only:
-            app.checked_points = None
+        if check_only: app.checked_points = None
         app._log(f"{err_prefix}: {_fmt_err_vi(app, exc, err_ctx)}", tag)
         return _call_done(on_done, False)
     return app_run_bg_job(app, label=label, work_fn=_work, on_success=_on_ok, on_error=_on_err, sync=sync)
-
 def app_load_selected_test_sample(app, sample_key = None, *, sync = None, on_done=None):
-    if not (raw_sel := str(app.test_sample_file_var.get() if sample_key is None else sample_key).strip()):
-        return False
+    if not (raw_sel := str(app.test_sample_file_var.get() if sample_key is None else sample_key).strip()): return False
     fname, full_path = _hmi._resolve_test_sample_path(app, raw_sel)
-    if not os.path.isfile(full_path):
-        return _fail(app, f"Không tìm thấy tệp mẫu: {full_path}", "QUỸ ĐẠO")
+    if not os.path.isfile(full_path): return _fail(app, f"Không tìm thấy tệp mẫu: {full_path}", "QUỸ ĐẠO")
     load_fn = app._load_raw_d2_file
-    return _run_load_and_validate_d2(
-        app, label=f"Đang nạp {fname}", tag="QUỸ ĐẠO", load_fn=lambda: load_fn(full_path), path_val=full_path,
-        log_loaded_fn=lambda r: f"Đã nạp câu mẫu du_lieu_test\\{fname} ({len(r.get('P', ())) if isinstance(r, dict) else 0} điểm D2)",
-        err_prefix=f"LỖI nạp {fname}", err_ctx=f"nạp tệp {fname}", sync=sync, on_done=on_done,
-    )
-
+    return _run_load_and_validate_d2(app, label=f"Đang nạp {fname}", tag="QUỸ ĐẠO", load_fn=lambda: load_fn(full_path), path_val=full_path, log_loaded_fn=lambda r: f"Đã nạp câu mẫu du_lieu_test\\{fname} ({len(r.get('P', ())) if isinstance(r, dict) else 0} điểm D2)", err_prefix=f"LỖI nạp {fname}", err_ctx=f"nạp tệp {fname}", sync=sync, on_done=on_done,)
 def app_compose_quick_vietnamese_text(app, text = None, *, sync = None, on_done=None):
-    if not (raw_txt := str(app.quick_compose_text_var.get() if text is None else text).strip()):
-        return _fail(app, "Hãy nhập chuỗi ký tự tiếng Việt cần ghép (vd: VIỆT NAM)", "GHÉP CHỮ")
+    if not (raw_txt := str(app.quick_compose_text_var.get() if text is None else text).strip()): return _fail(app, "Hãy nhập chuỗi ký tự tiếng Việt cần ghép (vd: VIỆT NAM)", "GHÉP CHỮ")
     letter_dir = _hmi.get_default_letter_dir()
-    return _run_load_and_validate_d2(
-        app, label=f"Đang ghép '{raw_txt[:16]}'", tag="GHÉP CHỮ",
-        load_fn=lambda: __import__("modules.trajectory", fromlist=["compose_vietnamese_text_trajectory"]).compose_vietnamese_text_trajectory(raw_txt, letter_dir=letter_dir),
-        path_val=f"<Ghép chữ: {raw_txt}>",
-        log_loaded_fn=lambda rd2: f"ĐÃ GHÉP CHỮ '{raw_txt}': {len(rd2['P'])} điểm D2 từ {os.path.basename(letter_dir)}" + (f" (bỏ qua ký tự chưa có mẫu: {','.join(rd2['missing_chars'])})" if rd2.get("missing_chars") else ""),
-        err_prefix=f"LỖI GHÉP CHỮ '{raw_txt}'", err_ctx="ghép chữ", sync=sync, on_done=on_done, return_chk_ok=True,
-    )
-
+    return _run_load_and_validate_d2(app, label=f"Đang ghép '{raw_txt[:16]}'", tag="GHÉP CHỮ", load_fn=lambda: __import__("modules.trajectory", fromlist=["compose_vietnamese_text_trajectory"]).compose_vietnamese_text_trajectory(raw_txt, letter_dir=letter_dir), path_val=f"<Ghép chữ: {raw_txt}>", log_loaded_fn=lambda rd2: f"ĐÃ GHÉP CHỮ '{raw_txt}': {len(rd2['P'])} điểm D2 từ {os.path.basename(letter_dir)}" + (f" (bỏ qua ký tự chưa có mẫu: {','.join(rd2['missing_chars'])})" if rd2.get("missing_chars") else ""), err_prefix=f"LỖI GHÉP CHỮ '{raw_txt}'", err_ctx="ghép chữ", sync=sync, on_done=on_done, return_chk_ok=True,)
+def app_sync_lqr_vib_independent_state(app, *, send_if_open = False, mark_dirty = False, source = ""):
+    """Đồng bộ 4 tổ hợp độc lập 100% (LQR 0/1 × Chống rung 0/1) khớp firmware v522 (0x30 + 0x32)."""
+    lqr_on = bool(app.lqr_enabled_var.get()) if hasattr(app, "lqr_enabled_var") else True
+    vib_on = bool(app.vib_enabled_var.get()) if hasattr(app, "vib_enabled_var") else True
+    cur_es = _hmi.VIB_FLAG_ENC_STRICT if ((ev := getattr(app, "vib_flag_vars", {}).get("enc_strict")) is not None and bool(ev.get())) else 0
+    lqr_mode = 4 if (lqr_on and vib_on) else (3 if lqr_on else 0)
+    lqr_flags = 0xFF if (lqr_on and vib_on) else (0x1F if lqr_on else 0x00)
+    shaper_mode = 4 if vib_on else 0
+    vib_flags = (_hmi.VIB_FLAGS_V505_FULL if vib_on else 0x00) | cur_es
+    app.lqr_mode_label_var.set(_hmi.LQR_MODE_CHOICES[lqr_mode])
+    for fk, bit in _hmi._LQR_FLAG_BITS:
+        if fk in app.lqr_flag_vars: app.lqr_flag_vars[fk].set(bool(lqr_flags & bit))
+    app.vib_mode_label_var.set(_hmi.VIB_MODE_CHOICES[shaper_mode])
+    for fk, bit in _hmi._VIB_FLAG_BITS:
+        if fk in app.vib_flag_vars: app.vib_flag_vars[fk].set(bool(vib_flags & bit))
+    app.hdr_lqr_pill_var.set("LQR: BẬT" if lqr_on else "LQR: TẮT")
+    app.hdr_vib_pill_var.set("Chống rung: BẬT" if vib_on else "Chống rung: TẮT")
+    if send_if_open and app._is_link_open():
+        ok30, ok32 = bool(app.send_lqr_config()), bool(app.send_vib_config())
+        if ok30: app._lqr_cfg_dirty = False
+        if ok32: app._vib_cfg_dirty = False
+    elif mark_dirty and app._is_link_open():
+        app._lqr_cfg_dirty = app._vib_cfg_dirty = True
+    elif not app._is_link_open():
+        app._lqr_cfg_dirty = app._vib_cfg_dirty = False
+        if source: app._log(f"Cập nhật cục bộ ({source}): LQR={'BẬT' if lqr_on else 'TẮT'} (M{lqr_mode}, 0x{lqr_flags:02X}) · Chống rung={'BẬT' if vib_on else 'TẮT'} (S{shaper_mode}, 0x{vib_flags:02X})", "LQR")
+    if callable(getattr(app, "_sync_control_buttons_ui", None)): app._sync_control_buttons_ui()
+    return {"lqr_on": lqr_on, "vib_on": vib_on, "lqr_cfg": app.get_lqr_config_params(), "vib_cfg": app.get_vib_config_params()}
 def app_get_lqr_config_params(app):
     mode = 4
-    with suppress(Exception):
-        mode = int(str(app.lqr_mode_label_var.get() or "4:").split(":", 1)[0].strip())
-    return {"mode": max(0, min(4, mode)), "flags": _pack_bitmask(app.lqr_flag_vars, _hmi._LQR_FLAG_BITS), "gain_scale": app._parse_float_safe(app.lqr_gain_scale_var.get(), 1.0, 0.05, 4.0), "axis_kp_milli": tuple(int(round(app._parse_float_safe(app.lqr_kp_vars[i].get(), 1.0, 0.0, 4.0) * 1000.0)) for i in range(6))}
-
+    with suppress(Exception): mode = int(str(app.lqr_mode_label_var.get() or "4:").split(":", 1)[0].strip())
+    return {"mode": max(0, min(4, mode)), "flags": _pack_bitmask(app.lqr_flag_vars, _hmi._LQR_FLAG_BITS), "gain_scale": app._parse_float_safe(app.lqr_gain_scale_var.get(), 1.20, 0.05, 4.0), "axis_kp_milli": tuple(int(round(app._parse_float_safe(app.lqr_kp_vars[i].get(), 1.0, 0.0, 4.0) * 1000.0)) for i in range(6))}
 def app_reset_lqr_defaults(app):
     _hmi._apply_lqr_vib_ui_values(app, 4, 1.20, 0xFF, (1.00,) * 6, 4, _hmi.VIB_FLAGS_V505_FULL, _hmi.PA7_FN1_HZ, _hmi.PA7_ZETA1, _hmi.PA7_FN2_HZ, _hmi.PA7_ZETA2, _hmi.PA7_NOTCH_Q)
-    app._log("Đã đặt lại mặc định Full Hybrid: Deep-LQR V6 Mode 4 (Gain 1.20) + 2-Mode PA7", "LQR")
-
+    app_sync_lqr_vib_independent_state(app, send_if_open=app._is_link_open())
+    app._log("Đã khôi phục mặc định: LQR BẬT (Gain 1.20, Kp=1.00) + Chống rung PA7 BẬT (fn1=12.252, fn2=14.539 Hz, Q=4.5)", "LQR")
 def app_get_vib_config_params(app):
-    shaper_mode, notch_q = 3, app._parse_float_safe(app.vib_notch_q_var.get(), _hmi.PA7_NOTCH_Q, 1.0, 20.0)
-    with suppress(Exception):
-        shaper_mode = int(str(app.vib_mode_label_var.get() or "3:").split(":", 1)[0].strip())
-    return {"shaper_mode": max(0, min(5, shaper_mode)), "flags": _pack_bitmask(app.vib_flag_vars, _hmi._VIB_FLAG_BITS), "reserved": int(round(notch_q * 100.0)), "notch_q": notch_q,
-            "fn1_hz": app._parse_float_safe(app.vib_fn1_var.get(), _hmi.PA7_FN1_HZ, 1.5, 250.0), "zeta1": app._parse_float_safe(app.vib_zeta1_var.get(), _hmi.PA7_ZETA1, 0.0, 0.85),
-            "fn2_hz": app._parse_float_safe(app.vib_fn2_var.get(), _hmi.PA7_FN2_HZ, 1.5, 250.0), "zeta2": app._parse_float_safe(app.vib_zeta2_var.get(), _hmi.PA7_ZETA2, 0.0, 0.85)}
-
-def app_on_vib_ui_changed(app, *, sync_tab1 = None):
+    shaper_mode, notch_q = 4, app._parse_float_safe(app.vib_notch_q_var.get(), _hmi.PA7_NOTCH_Q, 1.0, 20.0)
+    with suppress(Exception): shaper_mode = int(str(app.vib_mode_label_var.get() or "4:").split(":", 1)[0].strip())
+    return {"shaper_mode": max(0, min(5, shaper_mode)), "flags": _pack_bitmask(app.vib_flag_vars, _hmi._VIB_FLAG_BITS), "reserved": int(round(notch_q * 100.0)), "notch_q": notch_q, "fn1_hz": app._parse_float_safe(app.vib_fn1_var.get(), _hmi.PA7_FN1_HZ, 1.5, 250.0), "zeta1": app._parse_float_safe(app.vib_zeta1_var.get(), _hmi.PA7_ZETA1, 0.0, 0.85), "fn2_hz": app._parse_float_safe(app.vib_fn2_var.get(), _hmi.PA7_FN2_HZ, 1.5, 250.0), "zeta2": app._parse_float_safe(app.vib_zeta2_var.get(), _hmi.PA7_ZETA2, 0.0, 0.85)}
+def app_on_vib_ui_changed(app, *, sync_tab1 = None, mark_dirty = True):
     vp = app.get_vib_config_params()
     sm, vfl = int(vp["shaper_mode"]), int(vp["flags"])
     shaper_eff = (sm != 0) and (bool(vfl & _hmi.VIB_FLAG_SHAPER) or sm == 5)
     mode_map = {0: "Tắt", 1: "ZV (2 xung)", 2: "ZVD (16.6 Hz)" if abs(vp["fn1_hz"] - 16.6) < 0.05 else "ZVD (12.25 Hz)", 3: "EI 5% (PA7 chuẩn)", 4: "2-Mode ZVD (12.25/14.54)", 5: "Biquad Notch"}
-    cur_sig = (sm, bool(vfl & _hmi.VIB_FLAG_SHAPER), round(float(vp["fn1_hz"]), 3))
+    cur_sig = (sm, bool(vfl & _hmi.VIB_FLAG_SHAPER), round(float(vp["fn1_hz"]), 3), round(float(vp["fn2_hz"]), 3), round(float(vp["notch_q"]), 1), bool(vfl & _hmi.VIB_FLAG_ENC_STRICT))
     prev_sig = getattr(app, "_last_vib_shaper_sig", None)
     app._last_vib_shaper_sig = cur_sig
-    if not shaper_eff:
-        app.use_zvd_var.set(False)
-        app.shaper_mode_var.set("Tắt")
-    elif sync_tab1 is True or (sync_tab1 is None and prev_sig is not None and cur_sig != prev_sig):
-        app.use_zvd_var.set(True)
-        app.shaper_mode_var.set(mode_map.get(sm, "EI 5% (PA7 chuẩn)"))
-    if cur_sig != prev_sig and "zvd" in getattr(app, "lqr_flag_vars", {}) and bool(app.lqr_flag_vars["zvd"].get()) != bool(shaper_eff):
-        app.lqr_flag_vars["zvd"].set(bool(shaper_eff))
-    short_m = "Tắt" if not shaper_eff else {0: "Tắt", 1: "ZV", 2: "ZVD", 3: "EI 5%", 4: "2-Mode", 5: "Notch"}.get(sm, "PA7")
-    v5_tag = " · Hybrid" if (vfl & 0x70) else ""
-    app.hdr_vib_pill_var.set(f"PA7: {short_m}{v5_tag}")
-    if hasattr(app, "vib_flags_hex_var"):
-        app.vib_flags_hex_var.set(f"PA7{v5_tag} ({bin(vfl & 0xFF).count('1')}/8 bật)")
-    _hmi.app_sync_active_preset_badge(app)
-    app._refresh_analysis_summary_kpis()
-
-def app_apply_vibration_preset(app, name, shaper_mode, flags, fn1_hz, zeta1, fn2_hz, zeta2, notch_q):
-    cur_es = _hmi.VIB_FLAG_ENC_STRICT if ((ev := getattr(app, "vib_flag_vars", {}).get("enc_strict")) is not None and bool(ev.get())) else 0
-    _set_vib_params_ui(app, shaper_mode, int(flags) | cur_es, fn1_hz, zeta1, fn2_hz, zeta2, notch_q)
-    app.on_vib_ui_changed()
-    if hasattr(app, "_vib_preset_key_var"):
-        app._vib_preset_key_var.set(name)
-    app._log(f"Đã áp dụng preset chống rung '{name}' (fn1={fn1_hz:.3f} Hz, fn2={fn2_hz:.3f} Hz, Q={notch_q:.1f})", "CHỐNG RUNG")
-    if app._is_link_open():
-        app.send_vib_config()
-
+    if sync_tab1 is True:
+        app.use_zvd_var.set(bool(shaper_eff))
+        app.shaper_mode_var.set(mode_map.get(sm, "2-Mode ZVD (12.25/14.54)") if shaper_eff else "Tắt")
+    if mark_dirty and prev_sig is not None and app._is_link_open(): app._vib_cfg_dirty = True
+    app.hdr_vib_pill_var.set("Chống rung: BẬT" if shaper_eff else "Chống rung: TẮT")
+    if mark_dirty and prev_sig is not None and callable(getattr(app, "_sync_control_buttons_ui", None)): app._sync_control_buttons_ui()
 def app_get_lqr_plot_snapshot(app):
-    if (ring := app._ensure_lqr_vib_ring()) is not None and len(ring) >= 2 and (snap := ring.snapshot()).get("t_s") is not None and len(snap["t_s"]) >= 2:
-        return snap
-    if isinstance(cmp_res := app._last_lqr_comparison, dict) and cmp_res.get("t_s") is not None:
-        dl = cmp_res.get("deep_lqr_enc") if isinstance(cmp_res.get("deep_lqr_enc"), dict) else cmp_res
-        return {"t_s": cmp_res.get("t_s"), "tau_nm": dl.get("tau_nm", dl.get("tau_deep_nm")), "d_hat_nm": dl.get("d_hat_nm"), "enc_err_deg": dl.get("enc_err_deg"), "w_trim_deg_s": dl.get("w_trim_deg_s"), "vib_rms_deg": dl.get("vib_rms_deg")}
+    if (ring := app._ensure_lqr_vib_ring()) is not None and len(ring) >= 2 and (snap := ring.snapshot()).get("t_s") is not None and len(snap["t_s"]) >= 2: return snap
     return {}
-
 def app_get_live_or_sim_fft(app):
     vp, fn3 = app.get_vib_config_params(), _hmi.PA7_FN3_HZ
-    if (ring := app._ensure_lqr_vib_ring()) is not None and getattr(ring, "step_enc_count", 0) >= 16 and isinstance(res := ring.compute_live_fft(fn1_hz=vp["fn1_hz"], fn2_hz=vp["fn2_hz"], fn3_hz=fn3), dict) and res.get("freqs_hz") is not None and len(res["freqs_hz"]) >= 2:
-        return res
-    if (mon := app._ensure_vib_monitor()) is not None and len(mon) >= 16:
-        return mon.compute_fft(fn1_hz=vp["fn1_hz"], fn2_hz=vp["fn2_hz"], fn3_hz=fn3)
+    if (ring := app._ensure_lqr_vib_ring()) is not None and getattr(ring, "step_enc_count", 0) >= 16 and isinstance(res := ring.compute_live_fft(fn1_hz=vp["fn1_hz"], fn2_hz=vp["fn2_hz"], fn3_hz=fn3), dict) and res.get("freqs_hz") is not None and len(res["freqs_hz"]) >= 2: return res
+    if (mon := app._ensure_vib_monitor()) is not None and len(mon) >= 16: return mon.compute_fft(fn1_hz=vp["fn1_hz"], fn2_hz=vp["fn2_hz"], fn3_hz=fn3)
     with suppress(Exception):
         import numpy as np
         from modules import vibration_shaper as _vs
-        if len(app._live_chart_history) >= 16 and (snap := _live_hist_snapshot(app._live_chart_history)) is not None:
-            return _vs.compute_vibration_fft_rms(np.asarray(snap["t"], float), np.asarray(snap["q_step"], float), np.asarray(snap["q_enc"], float), fn1_hz=vp["fn1_hz"], fn2_hz=vp["fn2_hz"], fn3_hz=fn3)
-        if isinstance(cmp_res := app._last_lqr_comparison, dict) and cmp_res.get("t_s") is not None and (q_ref := cmp_res.get("q_ref_deg")) is not None and (q_act := cmp_res.get("q_link_deep_deg") or (cmp_res["deep_lqr_enc"].get("q_link_deg") if isinstance(cmp_res.get("deep_lqr_enc"), dict) else None)) is not None:
-            return _vs.compute_vibration_fft_rms(cmp_res["t_s"], q_ref, q_act, fn1_hz=vp["fn1_hz"], fn2_hz=vp["fn2_hz"], fn3_hz=fn3)
+        if len(app._live_chart_history) >= 16 and (snap := _live_hist_snapshot(app._live_chart_history)) is not None: return _vs.compute_vibration_fft_rms(np.asarray(snap["t"], float), np.asarray(snap["q_step"], float), np.asarray(snap["q_enc"], float), fn1_hz=vp["fn1_hz"], fn2_hz=vp["fn2_hz"], fn3_hz=fn3)
     return {}
-
-def app_open_lqr_comparison_window(app, *, sync = None):
-    cfg = app.get_lqr_config_params()
-    pts_snap = app.points or app.checked_points
-    axis_pprs = tuple(float(x) for x in app.get_advanced_ui_config()["axis_pprs"])
-    kp_scale = tuple(float(m) / 1000.0 for m in cfg["axis_kp_milli"])
-    mode_eff = cfg["mode"] if cfg["mode"] in (3, 4) else 4
-    def _work():
-        from modules import lqr_encoder_ctrl as _lqr
-        return _lqr.compare_controllers(pts_snap, motor_ppr=axis_pprs, flags=cfg["flags"], gain_scale=cfg["gain_scale"], axis_kp_scale=kp_scale, mode=mode_eff)
-    def _on_ok(comp):
-        app._last_lqr_comparison = comp
-        r_pd, r_lq, r_dp, imp, drift_max, trunc = app._extract_lqr_comparison_kpis(comp)
-        app._log(f"SO SÁNH LQR ĐẠT: PD={r_pd:.2f} mm → LQR={r_lq:.2f} mm → Deep-LQR-Enc={r_dp:.3f} mm (cải thiện {imp:.1f}×, {'mẫu 10s đầu' if trunc else f'trôi {drift_max} xung'})", "LQR")
-        app._refresh_analysis_summary_kpis()
-        return _open_views_fn(app, "LQR", "cửa sổ so sánh LQR", "show_lqr_comparison_window", comp)
-    def _on_err(exc):
-        app._log(f"LỖI mở cửa sổ so sánh LQR: {_fmt_err_vi(app, exc, 'so sánh LQR')}", "LQR")
-        return None
-    return app_run_bg_job(app, label="Đang mô phỏng so sánh PD/LQR/Deep", work_fn=_work, on_success=_on_ok, on_error=_on_err, sync=sync)
-
 def app_open_lqr_live_window(app):
     return _open_views_fn(app, "LQR", "cửa sổ giám sát LQR Live", "show_lqr_live_window", get_lqr_data_cb=app._get_lqr_plot_snapshot, singleton_key="show_lqr_live")
-
 def app_open_vibration_fft_window(app):
     return _open_views_fn(app, "CHỐNG RUNG", "cửa sổ phổ FFT dao động", "show_vibration_fft_window", get_fft_cb=app._get_live_or_sim_fft, initial_fft=app._get_live_or_sim_fft() or None, shaper_cfg=app.get_vib_config_params(), singleton_key="show_vibration_fft")
-
 def app_open_3d_robot_window(app, home_angle):
     def _get_3d_telemetry():
         q_stm = app.last_target or home_angle
         q_enc, q_calc, pts, snap, m_mode, c_tr, t_c = (app.last_actual or q_stm), q_stm, _active_display_points(app), _live_hist_snapshot(getattr(app, "_live_chart_history", None)), getattr(app, "_active_motion_mode", None), None, None
         if pts:
             t_arr, q_arr, xyz_arr, _ = app._compute_planned_xyz_rpy_cached(pts)
-            if xyz_arr is not None and len(xyz_arr) > 0:
-                c_tr, t_c = xyz_arr, t_arr
+            if xyz_arr is not None and len(xyz_arr) > 0: c_tr, t_c = xyz_arr, t_arr
             if q_arr is not None and len(q_arr) > 0 and m_mode not in ("manual", "home"):
                 if snap is not None and t_arr is not None and len(t_arr) >= 2:
                     import numpy as np
                     t_live = float(snap["t"][-1])
                     idx_hi = int(np.searchsorted(t_arr, t_live, side="right"))
-                    if idx_hi <= 0 or idx_hi >= len(t_arr):
-                        q_calc = tuple(float(v) for v in q_arr[0 if idx_hi <= 0 else -1])
+                    if idx_hi <= 0 or idx_hi >= len(t_arr): q_calc = tuple(float(v) for v in q_arr[0 if idx_hi <= 0 else -1])
                     else:
                         t0_i, t1_i = float(t_arr[idx_hi - 1]), float(t_arr[idx_hi])
                         alpha = max(0.0, min(1.0, (t_live - t0_i) / (t1_i - t0_i) if t1_i > t0_i else 0.0))
                         q_calc = tuple(float(v) for v in (q_arr[idx_hi - 1] * (1.0 - alpha) + q_arr[idx_hi] * alpha))
-                elif snap is None:
-                    q_calc = tuple(float(v) for v in q_arr[0])
+                elif snap is None: q_calc = tuple(float(v) for v in q_arr[0])
         s_tr, e_tr, t_s = (snap["xyz_step"], snap["xyz_enc"], snap["t"]) if snap is not None else (None, None, None)
         has_tr = (c_tr is not None) or (s_tr is not None and len(s_tr) > 0) or (e_tr is not None and len(e_tr) > 0)
         return {"q_calc": q_calc, "q_stm": q_stm, "q_enc": q_enc, "motion_mode": m_mode, "trails": {"calc": c_tr, "stm": s_tr, "enc": e_tr} if has_tr else None, "trail_times": {"calc": t_c, "stm": t_s, "enc": t_s} if has_tr else None}
     return _open_views_fn(app, "3D", "cửa sổ 3D Robot", "show_3d_robot", get_telemetry_cb=_get_3d_telemetry, singleton_key="show_3d_robot")
-
-def app_open_benchmark_chart_window(app):
-    if not isinstance(app._benchmark_data, dict):
-        app.refresh_benchmark_panel(silent=True)
-    return _open_views_fn(app, "BENCHMARK", "cửa sổ biểu đồ Benchmark", "show_benchmark_comparison_window", app._benchmark_data, source_name=os.path.basename(app._benchmark_json_path or ""), singleton_key="show_benchmark_comparison") if isinstance(app._benchmark_data, dict) else _fail(app, "Chưa có dữ liệu Benchmark JSON để vẽ biểu đồ Matplotlib.", "BENCHMARK", None)
-
 def app_create_collapsible_section(app, parent, title, btn_attr, *, initial_open = True, body_padding=(6, 3), extra_header_builder=None):
     cd = bool(getattr(app, "_compact_dpi", False))
     open_var = tk.BooleanVar(master=app.root, value=bool(initial_open))
     hdr = tk.Frame(parent, bg=_hmi.ISA_BG_CARD, bd=0, highlightthickness=0)
-    btn_tog = ttk.Button(hdr, text=f"{'▾' if initial_open else '▸'} {title}", style="UI.SectionHdrCompact.TButton", cursor="hand2", command=lambda t=title: app.toggle_section(t))
-    btn_tog.pack(side="left")
-    if callable(extra_header_builder):
-        extra_header_builder(hdr)
+    btn_tog = ttk.Button(hdr, text=f"{'▾' if initial_open else '▸'} {title}", style="UI.SectionHdrCompact.TButton", cursor="hand2", takefocus=0, command=lambda t=title: app.toggle_section(t))
+    btn_tog.pack(side="left", pady=(1, 0))
+    if callable(extra_header_builder): extra_header_builder(hdr)
     lf = ttk.LabelFrame(parent, text=title, labelwidget=hdr, style="Card.TLabelframe", padding=(1, 0) if cd else (2, 1))
     bp = (min(body_padding[0], 2), 0) if cd else body_padding
     body, spacer = ttk.Frame(lf, style="Card.TFrame", padding=bp), tk.Frame(lf, height=1, bg=_hmi.ISA_BG_CARD, bd=0, highlightthickness=0)
@@ -856,21 +657,24 @@ def app_create_collapsible_section(app, parent, title, btn_attr, *, initial_open
     app.section_toggle_buttons[title], app.section_bodies[title], app.section_open_vars[title] = btn_tog, body, open_var
     setattr(app, btn_attr, btn_tog)
     return lf, body
-
 def app_toggle_section(app, title, open_state = None):
     info = app.collapsible_frames.get(title) or next((v for k, v in app.collapsible_frames.items() if k.upper() == str(title).strip().upper()), None)
-    if info is None:
-        raise KeyError(f"Không tìm thấy khung '{title}'")
+    if info is None: raise KeyError(f"Không tìm thấy khung '{title}'")
     nxt, body, spacer = ((not bool(info["open_var"].get())) if open_state is None else bool(open_state)), info["body"], info.get("spacer")
     info["open_var"].set(nxt)
     info["button"].configure(text=f"{'▾' if nxt else '▸'} {info['title']}")
     _pack_vis(spacer, not nxt, fill="x")
     _pack_vis(body, nxt, fill="both", expand=True)
     app_reflow_tab1(app)
+    if (not nxt) and (mp := getattr(app, "main_paned", None)) is not None and not getattr(app, "_log_expanded", False) and not getattr(app, "_user_dragged_log_sash", False) and str(info["title"]).upper() != "THÔNG BÁO":
+        with suppress(Exception):
+            panes = mp.panes()
+            if len(panes) == 2:
+                p0, p1 = mp.nametowidget(panes[0]), mp.nametowidget(panes[1])
+                mp.forget(p0)
+                mp.add(p0, before=p1, stretch="always", minsize=300 if getattr(app, "_compact_dpi", False) else 360)
     return nxt
-
 _NO_VSTRETCH = frozenset(("TEntry", "Entry", "TCombobox", "TScale", "TSeparator", "TProgressbar", "Text", "Scrollbar", "TScrollbar", "Canvas"))
-
 def _stretch_fill(w):
     """Bố cục co giãn dọc: weight hàng = số hàng con, nút/nhãn sticky ns → các cột lấp đầy chiều cao."""
     if w.winfo_class() in _NO_VSTRETCH: return 0
@@ -883,7 +687,6 @@ def _stretch_fill(w):
         if int(gi.get("rowspan", 1)) == 1: rows[int(gi["row"])] = max(rows.get(int(gi["row"]), 0), u)
     for r_i, u in rows.items(): w.rowconfigure(r_i, weight=u)
     return sum(rows.values())
-
 def app_reflow_tab1(app):
     cols = getattr(app, "_tab1_cols", ())
     for col_f in cols:
@@ -892,7 +695,6 @@ def app_reflow_tab1(app):
         with suppress(Exception):
             for ri, wt in ((0, 1), (1, 1), (2, 2), (3, 6)):
                 if int(cols[0].rowconfigure(ri, "weight") or 0) > 0: cols[0].rowconfigure(ri, weight=wt)
-
 def app_build_ui(app):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
     _hmi.build_top_header_bar(app, app.root)
@@ -901,20 +703,19 @@ def app_build_ui(app):
     nb_host = ttk.Frame(app.main_paned, style="App.TFrame")
     _cfg_grid(nb_host, ((0, 1),), ((0, 1),))
     app.notebook = _gw(ttk.Notebook(nb_host, style="HMI.TNotebook"), 0, 0, "nsew")
-    upper_pane = app.tab_control = ttk.Frame(app.notebook, style="App.TFrame", padding=(2, 1) if cd else (4, 4))
-    _cfg_grid(upper_pane, ((0, 14, 340), (1, 8 if hi_dpi else 7, 235 if hi_dpi else 195), (2, 8, 225), (3, 7, 195)) if cd else ((0, 14, 395), (1, 7, 210), (2, 8, 260), (3, 7, 210)), ((0, 1),))
+    upper_pane = app.tab_control = ttk.Frame(app.notebook, style="App.TFrame", padding=(3, 2) if cd else (5, 4))
+    _cfg_grid(upper_pane, ((0, 34, 340), (1, 18, 190 if not hi_dpi else 225), (2, 26, 225), (3, 22, 195)) if cd else ((0, 34, 395), (1, 18, 200), (2, 26, 255), (3, 22, 215)), ((0, 1),))
     cols = []
-    for ci, px, r0_w in ((0, (0, 1 if cd else 3), 0), (1, 1 if cd else 3, 1), (2, 1 if cd else 3, 1), (3, (1 if cd else 3, 0), 1)):
-        col_f = _gw(ttk.Frame(upper_pane, style="App.TFrame"), 0, ci, "nsew", px, (0, 1 if cd else 3))
+    for ci, px, r0_w in ((0, (0, 3 if cd else 4), 0), (1, 3 if cd else 4, 1), (2, 3 if cd else 4, 1), (3, (3 if cd else 4, 0), 1)):
+        col_f = _gw(ttk.Frame(upper_pane, style="App.TFrame"), 0, ci, "nsew", px, (0, 2 if cd else 3))
         _cfg_grid(col_f, ((0, 1),), ((0, r0_w),) if r0_w else ())
         cols.append(col_f)
     for fn, c_w in ((app._build_frame_ket_noi, cols[0]), (app._build_frame_quy_dao, cols[0]), (app._build_frame_canh_bao, cols[0]), (app._build_frame_dieu_khien, cols[0]), (app._build_frame_thong_so, cols[1]), (app._build_frame_chay_tay, cols[2]), (app._build_frame_goc, cols[3]), (app._build_feed_and_hw_strip, upper_pane), (app._build_frame_cau_hinh_nang_cao, upper_pane)):
         fn(c_w)
     app._tab1_cols = tuple(cols)
     app_reflow_tab1(app)
-    app.tab_lqr, app.tab_vib, app.tab_charts = _hmi.build_tab_lqr_encoder(app, app.notebook), _hmi.build_tab_vibration_fft(app, app.notebook), _hmi.build_tab_charts_analysis(app, app.notebook)
-    for tab_w, tab_t in ((app.tab_control, "1. Điều khiển & Quỹ đạo"), (app.tab_lqr, "2. LQR & Encoder"), (app.tab_vib, "3. Chống rung & Phổ FFT"), (app.tab_charts, "4. Biểu đồ & Phân tích")):
-        app.notebook.add(tab_w, text=tab_t)
+    app.tab_lqr = _hmi.build_tab_lqr_vib_unified(app, app.notebook)
+    for tab_w, tab_t in ((app.tab_control, "1. Điều khiển & Quỹ đạo"), (app.tab_lqr, "2. LQR · Chống rung · Dao động")): app.notebook.add(tab_w, text=tab_t)
     bottom_pane = ttk.Frame(app.main_paned, style="App.TFrame")
     _cfg_grid(bottom_pane, ((0, 1),), ((0, 1),))
     app._build_frame_thong_bao(bottom_pane)
@@ -923,16 +724,14 @@ def app_build_ui(app):
     app._user_dragged_log_sash, app._paned_autosized_tall, app._paned_cfg_after_id, app._paned_sash_inited = False, False, None, False
     def _on_paned_press(ev):
         with suppress(Exception):
-            if any("sash" in str(tok).lower() for tok in (app.main_paned.identify(ev.x, ev.y) or ())):
-                app._user_dragged_log_sash = True
+            if any("sash" in str(tok).lower() for tok in (app.main_paned.identify(ev.x, ev.y) or ())): app._user_dragged_log_sash = True
     def _apply_paned_responsive_sash():
         app._paned_cfg_after_id = None
         with suppress(Exception):
-            if not app.main_paned.winfo_exists() or getattr(app, "_log_expanded", False) or getattr(app, "_user_dragged_log_sash", False):
-                return
+            if not app.main_paned.winfo_exists() or getattr(app, "_log_expanded", False) or getattr(app, "_user_dragged_log_sash", False): return
             h_p, nb_req = int(app.main_paned.winfo_height()), int(nb_host.winfo_reqheight())
             if h_p > 420 and nb_req > 50:
-                up_h = min(h_p - (56 if cd else 78), max(nb_req + min(60, nb_req // 12), int(h_p * 0.64)))
+                up_h = min(h_p - (56 if cd else 78), max(nb_req + 16, int(h_p * 0.76)))
                 app.main_paned.sash_place(0, 0, max(300 if cd else 360, up_h))
                 app._paned_autosized_tall = up_h < h_p - 120
     def _on_paned_configure(_ev=None):
@@ -940,57 +739,40 @@ def app_build_ui(app):
         if not getattr(app, "_paned_sash_inited", False) and int(app.main_paned.winfo_height()) > 420:
             app._paned_sash_inited = True
             _apply_paned_responsive_sash()
-        with suppress(Exception):
-            app._paned_cfg_after_id = app.root.after(50, _apply_paned_responsive_sash)
-    for ev, fn in (("<ButtonPress-1>", _on_paned_press), ("<Configure>", _on_paned_configure), ("<Destroy>", lambda _e=None: app._cancel_after("_paned_cfg_after_id"))):
-        app.main_paned.bind(ev, fn, add="+")
-
+        with suppress(Exception): app._paned_cfg_after_id = app.root.after(50, _apply_paned_responsive_sash)
+    for ev, fn in (("<ButtonPress-1>", _on_paned_press), ("<Configure>", _on_paned_configure), ("<Destroy>", lambda _e=None: app._cancel_after("_paned_cfg_after_id"))): app.main_paned.bind(ev, fn, add="+")
 def app_load_raw_d2_file(file_path):
     """Đọc tệp D2 (.xlsx/.xlsm qua _read_excel_d2_fast 0-openpyxl, fallback openpyxl khi cần; .csv qua load_csv)."""
     from modules import trajectory as _tr, trajectory_legacy as _old_tr
     ext = os.path.splitext(file_path)[1].lower()
     return _old_tr._csv_points_to_raw(_tr.load_csv(file_path)) if ext == ".csv" else (fast_fn(file_path, _old_tr) if (ext in (".xlsx", ".xlsm") and callable(fast_fn := getattr(_tr, "_read_excel_d2_fast", None))) else _old_tr.doc_d1_realtime_excel(file_path))
-
 def app_check_trajectory(app, q_home_do, *, sync = None, on_done=None):
-    if not _check_guards(app, "QUỸ ĐẠO", ((app._is_motion_busy(), "Không thể KIỂM TRA quỹ đạo khi robot đang chạy hoặc đang tạm dừng"), (app.raw_d2 is None and not app.excel_path, "Chưa nạp file quỹ đạo D2; hãy bấm NHẬP trước khi KIỂM TRA"))):
-        return False
+    if not _check_guards(app, "QUỸ ĐẠO", ((app._is_motion_busy(), "Không thể KIỂM TRA quỹ đạo khi robot đang chạy hoặc đang tạm dừng"), (app.raw_d2 is None and not app.excel_path, "Chưa nạp file quỹ đạo D2; hãy bấm NHẬP trước khi KIỂM TRA"))): return False
     snap_raw, snap_path, load_fn = app.raw_d2, app.excel_path, app._load_raw_d2_file
     return _run_load_and_validate_d2(app, label="Đang kiểm tra quỹ đạo", tag="QUỸ ĐẠO", load_fn=lambda: snap_raw if snap_raw is not None else load_fn(snap_path), err_prefix="KIỂM TRA KHÔNG ĐẠT", err_ctx="kiểm tra quỹ đạo", sync=sync, on_done=on_done, q_home_do=q_home_do, check_only=True)
-
 def app_parse_manual_segment_times(raw_text, auto_durations):
-    if not (txt := str(raw_text or "").strip()):
-        return auto_durations, True
+    if not (txt := str(raw_text or "").strip()): return auto_durations, True
     def _parse_seg_t(tok_s, label):
         try:
             v = float(str(tok_s).strip().replace(",", "."))
-        except ValueError as exc:
-            raise ValueError(f"{label} không phải số hợp lệ ({tok_s!r}) — cần số thực trong [0.05, 3600.0] giây") from exc
-        if not math.isfinite(v) or not (0.05 <= v <= 3600.0):
-            raise ValueError(f"{label} = {tok_s!r} vượt giới hạn an toàn [0.05, 3600.0] giây")
+        except ValueError as exc: raise ValueError(f"{label} không phải số hợp lệ ({tok_s!r}) — cần số thực trong [0.05, 3600.0] giây") from exc
+        if not math.isfinite(v) or not (0.05 <= v <= 3600.0): raise ValueError(f"{label} = {tok_s!r} vượt giới hạn an toàn [0.05, 3600.0] giây")
         return v
     def _resolve_three(parts):
-        if len(parts) != 3:
-            raise ValueError("Ô (5) T(s) phải nhập đủ 3 đoạn 'd1, d2, d3' (hoặc để trống để tự tính)")
+        if len(parts) != 3: raise ValueError("Ô (5) T(s) phải nhập đủ 3 đoạn 'd1, d2, d3' (hoặc để trống để tự tính)")
         return tuple(float(auto_durations[i]) if (not p or p in ("-", "auto", "AUTO")) else _parse_seg_t(p, f"Thời gian đoạn d{i + 1}") for i, p in enumerate(parts)), False
     def _scale_total(tok):
         sc = _parse_seg_t(tok, "Tổng thời gian T(s)") / max(1e-9, sum(float(x) for x in auto_durations))
         return tuple(float(x) * sc for x in auto_durations), False
-    if any(sep in txt for sep in ("/", ";")):
-        return _resolve_three([p.strip() for p in re.split(r"[/;]", txt)])
-    if re.fullmatch(r"[+-]?\d+,\d+", txt):
-        return _scale_total(txt)
+    if any(sep in txt for sep in ("/", ";")): return _resolve_three([p.strip() for p in re.split(r"[/;]", txt)])
+    if re.fullmatch(r"[+-]?\d+,\d+", txt): return _scale_total(txt)
     ws = txt.split()
-    if len(ws) == 3 and not any(t.endswith(",") or t.startswith(",") for t in ws):
-        return _resolve_three(ws)
-    if "," in txt:
-        return _resolve_three([p.strip() for p in txt.split(",")])
-    if len(ws) == 1:
-        return _scale_total(ws[0])
+    if len(ws) == 3 and not any(t.endswith(",") or t.startswith(",") for t in ws): return _resolve_three(ws)
+    if "," in txt: return _resolve_three([p.strip() for p in txt.split(",")])
+    if len(ws) == 1: return _scale_total(ws[0])
     raise ValueError("Ô (5) T(s) cần nhập 3 giá trị 'd1 d2 d3' (ví dụ: '2.0, 4.0, 2.0') hoặc để trống để tự tính")
-
 def app_compute_trajectory(app, step_scales_fn, move_kind, *, sync = None, on_done=None):
-    if not _check_guards(app, "QUỸ ĐẠO", ((app._is_motion_busy(), "Không thể TÍNH lại quỹ đạo khi robot đang chạy hoặc đang tạm dừng"), (app.raw_d2 is None and not app.excel_path, "Chưa nạp file quỹ đạo D2; hãy bấm NHẬP trước khi TÍNH"))):
-        return False
+    if not _check_guards(app, "QUỸ ĐẠO", ((app._is_motion_busy(), "Không thể TÍNH lại quỹ đạo khi robot đang chạy hoặc đang tạm dừng"), (app.raw_d2 is None and not app.excel_path, "Chưa nạp file quỹ đạo D2; hãy bấm NHẬP trước khi TÍNH"))): return False
     try:
         spacing, (v_rps, a_rps2, rates, accels), adv_cfg = app._read_step_mm(), app._read_motor_limits_steps(), dict(app.get_advanced_ui_config())
         pprs, use_pvt_now = tuple(float(x) for x in adv_cfg["axis_pprs"]), bool(adv_cfg.get("use_pvt_0x26", True))
@@ -999,8 +781,7 @@ def app_compute_trajectory(app, step_scales_fn, move_kind, *, sync = None, on_do
         a_eff = a_rps2 if use_pvt_now else tuple(min(float(accels[i]), 20000.0) / pprs[i] for i in range(6))
         use_manual, raw_seg_txt, vp_snap = bool(app.manual_time_var.get()), str(app.ent_seg_times.get() or ""), dict(app.get_vib_config_params())
         _sync_dh_on_main_thread(float(adv_cfg.get("base_pad_mm", getattr(app, "_last_valid_base_pad_mm", 0.0))), float(adv_cfg.get("pen_d6_mm", app._active_d6_mm())))
-        if use_manual and raw_seg_txt.strip():
-            app_parse_manual_segment_times(raw_seg_txt, (1.0, 1.0, 1.0))
+        if use_manual and raw_seg_txt.strip(): app_parse_manual_segment_times(raw_seg_txt, (1.0, 1.0, 1.0))
     except Exception as exc:
         app.segments = app.pvt_segments = app.durations = None
         return _fail(app, f"LỖI TÍNH QUỸ ĐẠO: {_fmt_err_vi(app, exc, 'tính quỹ đạo')}", "QUỸ ĐẠO")
@@ -1012,23 +793,19 @@ def app_compute_trajectory(app, step_scales_fn, move_kind, *, sync = None, on_do
         rd2 = snap_raw if snap_raw is not None else load_fn(snap_path)
         if use_manual and raw_seg_txt.strip():
             p_a, fb_a = app_parse_manual_segment_times(raw_seg_txt, (1.0, 1.0, 1.0))
-            if not fb_a and p_a == app_parse_manual_segment_times(raw_seg_txt, (2.0, 3.0, 5.0))[0]:
-                res = _tr.plan_trajectory_for_ui(rd2, manual_timing=True, phase_durations=p_a, **pkw)
+            if not fb_a and p_a == app_parse_manual_segment_times(raw_seg_txt, (2.0, 3.0, 5.0))[0]: res = _tr.plan_trajectory_for_ui(rd2, manual_timing=True, phase_durations=p_a, **pkw)
             else:
                 auto_p = _tr.plan_trajectory_for_ui(rd2, manual_timing=False, **pkw)
                 phase_req, fb_u = app_parse_manual_segment_times(raw_seg_txt, tuple(float(x) for x in auto_p["auto_durations"]))
                 res = auto_p if fb_u else _tr.plan_trajectory_for_ui(rd2, manual_timing=True, phase_durations=phase_req, **pkw)
-        else:
-            res = _tr.plan_trajectory_for_ui(rd2, manual_timing=False, **pkw)
+        else: res = _tr.plan_trajectory_for_ui(rd2, manual_timing=False, **pkw)
         raw_pts = res["points"]
         pts_p = raw_pts if hasattr(raw_pts, "_data") else list(raw_pts)
-        if len(pts_p):
-            _check_self_collision_qrad(np.radians(raw_pts._q_view if hasattr(raw_pts, "_q_view") else np.asarray(pts_p, dtype=np.float64)[:, 1:7]), "Quỹ đạo sau quy hoạch có nguy cơ tự va chạm liên đốt")
+        if len(pts_p): _check_self_collision_qrad(np.radians(raw_pts._q_view if hasattr(raw_pts, "_q_view") else np.asarray(pts_p, dtype=np.float64)[:, 1:7]), "Quỹ đạo sau quy hoạch có nguy cơ tự va chạm liên đốt")
         info = res["info"]
         res_chk = (info or {}).get("resonance_check") if isinstance(info, dict) else None
         if not isinstance(res_chk, dict) and len(pts_p) >= 3:
-            with suppress(Exception):
-                res_chk = _hmi.compute_resonance_report_from_pts(pts_p, vp_snap, pprs)
+            with suppress(Exception): res_chk = _hmi.compute_resonance_report_from_pts(pts_p, vp_snap, pprs)
         return (rd2, pts_p, list(res["segments"]), res.get("pvt_segments"), tuple(float(x) for x in res["durations"]), info, res_chk)
     def _on_ok(pay):
         rd2, pts_p, segs, raw_pvt, durs, info, res_chk = pay
@@ -1040,47 +817,37 @@ def app_compute_trajectory(app, step_scales_fn, move_kind, *, sync = None, on_do
             return _call_done(on_done, False)
         app.scales, app.points, app._planned_fk_cache, app.segments = scales_snap, pts_p, None, segs
         app.pvt_segments, app.durations, app.trajectory_info, app._last_computed_use_pvt = (raw_pvt if (use_pvt_now and raw_pvt) else None), durs, info, use_pvt_now
-        if not use_manual:
-            app.seg_times_var.set(f"{durs[0]:.2f}, {durs[1]:.2f}, {durs[2]:.2f}")
+        if not use_manual: app.seg_times_var.set(f"{durs[0]:.2f}, {durs[1]:.2f}, {durs[2]:.2f}")
         cmd_k = app._resolve_trajectory_stream_cmd_kind()
         n_stream = len(app.pvt_segments) if (cmd_k != move_kind and app.pvt_segments) else len(segs)
         app._log(f"TÍNH QUỸ ĐẠO ĐẠT ({'thời gian tay' if (use_manual and raw_seg_txt.strip()) else 'tự tính thời gian'}): d1={durs[0]:.2f}s, d2={durs[1]:.2f}s, d3={durs[2]:.2f}s · Tổng T={float(pts_p[-1][0]) if len(pts_p) else sum(durs):.2f}s · {n_stream} đoạn {app._motion_kind_label(cmd_k)}", "QUỸ ĐẠO")
         with suppress(Exception):
-            if isinstance(res_chk, dict):
-                app._apply_resonance_report(res_chk)
-            app._refresh_analysis_summary_kpis()
+            if isinstance(res_chk, dict): app._apply_resonance_report(res_chk)
         return _call_done(on_done, True)
     def _on_err(exc):
         app.segments = app.pvt_segments = app.durations = None
         app._log(f"LỖI TÍNH QUỸ ĐẠO: {_fmt_err_vi(app, exc, 'tính quỹ đạo')}", "QUỸ ĐẠO")
         return _call_done(on_done, False)
     return app_run_bg_job(app, label="Đang tính quỹ đạo", work_fn=_work, on_success=_on_ok, on_error=_on_err, sync=sync)
-
 def app_simulate_trajectory(app, *, sync = None):
     pts = app.points or app.checked_points
     if not pts and (app.raw_d2 is not None or app.excel_path):
         if not _should_run_bg_sync(app, sync):
             app.check_trajectory(sync=False, on_done=lambda ok: app_simulate_trajectory(app, sync=True) if ok else None)
             return None
-        if not app.check_trajectory(sync=True):
-            return None
+        if not app.check_trajectory(sync=True): return None
         pts = app.points or app.checked_points
-    if not pts:
-        return _fail(app, "Chưa có dữ liệu quỹ đạo; hãy NHẬP và KIỂM TRA/TÍNH trước khi MÔ PHỎNG", "QUỸ ĐẠO", None)
-    if (old_w := _lift_existing_popup(app, "show_simulation")) is not None:
-        return old_w
+    if not pts: return _fail(app, "Chưa có dữ liệu quỹ đạo; hãy NHẬP và KIỂM TRA/TÍNH trước khi MÔ PHỎNG", "QUỸ ĐẠO", None)
+    if (old_w := _lift_existing_popup(app, "show_simulation")) is not None: return old_w
     win = _open_views_fn(app, "QUỸ ĐẠO", "mô phỏng 3D", "show_simulation", pts, lambda: app._log("Đã hoàn tất mô phỏng quỹ đạo 3D (không phát xung UART)", "QUỸ ĐẠO"), singleton_key="show_simulation")
     return _log_ok(app, "Đang mở cửa sổ mô phỏng quỹ đạo 3D...", "QUỸ ĐẠO", win) if win is not None else None
-
 def _arm_manual_or_home(app, pts, segs, arm_cmd, move_cmd, mode_name, planned_from, *, on_after_arm=None):
     pts_copy, segs_copy = (list(pts) if pts is not None else None), (segs if pts is None else list(segs))
-    if (seq := app._send_packet(arm_cmd, b"\x01")) is None:
-        return None
+    if (seq := app._send_packet(arm_cmd, b"\x01")) is None: return None
     try:
         on_after_arm() if callable(on_after_arm) else (_restore_mcu_vib_shaper_if_suppressed(app) if mode_name in ("manual", "home") else None)
     except Exception as exc:
-        with suppress(Exception):
-            app._send_packet(arm_cmd, b"\x00")
+        with suppress(Exception): app._send_packet(arm_cmd, b"\x00")
         app._clear_motion_and_pause_state(send_unlock=False)
         return _sync_ret(app, f"LỖI đồng bộ cấu hình sau ARM (đã tự hủy ARM): {_fmt_err_vi(app, exc, 'đồng bộ cấu hình')}", "AN TOÀN", None)
     app._active_motion_points, app.arm_seq, app._arm_sent_ts, app._pending_motion_segments = pts_copy, int(seq), time.monotonic(), segs_copy
@@ -1089,39 +856,30 @@ def _arm_manual_or_home(app, pts, segs, arm_cmd, move_cmd, mode_name, planned_fr
     app.running, app.paused, app.pausing, app._pause_latched_until = True, False, False, 0.0
     app._sync_control_buttons_ui()
     return int(seq)
-
 def _compute_cur_q_deg(app, default = (0.0, 90.0, 0.0, 0.0, -90.0, 0.0)):
-    if isinstance(app.last_target, (tuple, list)) and len(app.last_target) == 6:
-        return tuple(float(app.last_target[i]) if int(round(float(app.last_target[i]) * app.scales[i])) == int(app.commanded[i]) else (float(app.commanded[i]) / app.scales[i]) for i in range(6))
+    if isinstance(app.last_target, (tuple, list)) and len(app.last_target) == 6: return tuple(float(app.last_target[i]) if int(round(float(app.last_target[i]) * app.scales[i])) == int(app.commanded[i]) else (float(app.commanded[i]) / app.scales[i]) for i in range(6))
     return tuple(float(app.commanded[i]) / float(app.scales[i]) for i in range(6)) if (isinstance(app.commanded, (tuple, list)) and len(app.commanded) == 6) else default
-
 def _cur_q_deg(app, default = (0.0, 90.0, 0.0, 0.0, -90.0, 0.0)):
     return fn() if callable(fn := getattr(app, "_get_current_robot_angles_deg", None)) else _compute_cur_q_deg(app, default)
-
 def _launch_home_now(app, home_angle, arm_cmd, move_cmd):
     try:
         cur_q, cur_steps = list(_cur_q_deg(app, home_angle)), tuple(int(app.commanded[i]) for i in range(6))
         home_steps = tuple(int(round(home_angle[i] * app.scales[i])) for i in range(6))
         pts, segs = (None, None) if cur_steps == home_steps else _plan_manual_safe(app, cur_q, home_angle)
         if not segs:
-            if not app._is_theta_entry_focused():
-                _set_theta_entries(app, home_angle)
+            if not app._is_theta_entry_focused(): _set_theta_entries(app, home_angle)
             return _sync_ret(app, "Robot đã đứng sẵn tại vị trí gốc HOME (0, 90, 0, 0, -90, 0)° — Đã ở vị trí HOME", "ĐIỀU KHIỂN", True)
         if (seq := _arm_manual_or_home(app, pts, segs, arm_cmd, move_cmd, "home", cur_steps)) is None:
             app._sync_control_buttons_ui()
             return False
         return _log_ok(app, f"Bắt đầu về HOME (0, 90, 0, 0, -90, 0)° ({len(segs)} đoạn MOVE, ARM seq {seq})", "ĐIỀU KHIỂN")
-    except Exception as exc:
-        return _sync_ret(app, f"Lỗi lập lịch về HOME: {_fmt_err_vi(app, exc, 'lập lịch về HOME')}", "ĐIỀU KHIỂN")
-
+    except Exception as exc: return _sync_ret(app, f"Lỗi lập lịch về HOME: {_fmt_err_vi(app, exc, 'lập lịch về HOME')}", "ĐIỀU KHIỂN")
 def app_return_home(app, home_angle, arm_cmd, move_cmd, clear_held_cmd):
-    if getattr(app, "_pending_home_after_clear_held", False) or app.clear_held_seq is not None:
-        return _fail(app, "Đang chờ STM32 xác nhận CLEAR_HELD trước khi về HOME — bỏ qua bấm lặp", "ĐIỀU KHIỂN")
+    if getattr(app, "_pending_home_after_clear_held", False) or app.clear_held_seq is not None: return _fail(app, "Đang chờ STM32 xác nhận CLEAR_HELD trước khi về HOME — bỏ qua bấm lặp", "ĐIỀU KHIỂN")
     was_paused = bool(app.paused or app.pausing)
     if not _check_motion_interlocks(app, "ĐIỀU KHIỂN", "VỀ HOME", busy_bad=(not was_paused and (app.running or app.firmware_moving or app.queue_estimate > 0)), busy_msg="Robot đang phát xung; hãy TẠM DỪNG hoặc đợi xong trước khi về HOME", off_msg="Chưa kết nối COM: không phát xung về HOME khi chưa kết nối", home_hint="ĐẶT GỐC hoặc LƯU GÓC"):
         return False
-    if not was_paused:
-        return _launch_home_now(app, home_angle, arm_cmd, move_cmd)
+    if not was_paused: return _launch_home_now(app, home_angle, arm_cmd, move_cmd)
     app._clear_motion_and_pause_state()
     app._pause_cleared_until = time.monotonic() + 0.6
     if (ch_seq := app._send_packet(clear_held_cmd, b"")) is None:
@@ -1130,47 +888,35 @@ def app_return_home(app, home_angle, arm_cmd, move_cmd, clear_held_cmd):
     app.clear_held_seq, app._clear_held_for_estop, app._clear_held_sent_ts = int(ch_seq), False, time.monotonic()
     app._pending_home_after_clear_held, app._pending_home_clear_acked, app._pending_home_args = True, False, (home_angle, arm_cmd, move_cmd)
     return _sync_ret(app, f"Đã gửi CLEAR_HELD (seq {ch_seq}, giữ ON & PHANH mở) — chờ ACK + 1 gói STATUS tươi rồi tự lập lịch về HOME", "ĐIỀU KHIỂN", True)
-
 def app_run_manual_angles(app, rg, target_angles=None):
     try:
         target_q = app._parse_theta_entries(target_angles)
-    except ValueError as exc:
-        return _fail(app, f"Không thể CHẠY TAY: {exc}", "CHẠY TAY")
-    if not _check_motion_interlocks(app, "CHẠY TAY", "CHẠY", busy_bad=app._is_motion_busy(), busy_msg="Robot đang bận phát xung hoặc đang tạm dừng; hãy đợi hành trình hiện tại kết thúc", off_msg="Chưa kết nối COM: không phát xung UART khi chưa kết nối", home_hint="LƯU GÓC"):
-        return False
+    except ValueError as exc: return _fail(app, f"Không thể CHẠY TAY: {exc}", "CHẠY TAY")
+    if not _check_motion_interlocks(app, "CHẠY TAY", "CHẠY", busy_bad=app._is_motion_busy(), busy_msg="Robot đang bận phát xung hoặc đang tạm dừng; hãy đợi hành trình hiện tại kết thúc", off_msg="Chưa kết nối COM: không phát xung UART khi chưa kết nối", home_hint="LƯU GÓC"): return False
     try:
         cur_q = list(_cur_q_deg(app, rg.HOME_ANGLE))
-        if target_angles is None and getattr(app, "_theta_from_enc_unmodified", False) and not app._check_enc_step_divergence(cur_q, "CHẠY", 0.2):
-            return False
+        if target_angles is None and getattr(app, "_theta_from_enc_unmodified", False) and not app._check_enc_step_divergence(cur_q, "CHẠY", 0.2): return False
         pts, segs = (None, None) if tuple(int(app.commanded[i]) for i in range(6)) == _clamp_target_steps_in_limits(target_q, app.scales) else _plan_manual_safe(app, cur_q, target_q)
-        if not segs:
-            return _log_ok(app, "Robot đã đứng sẵn tại đúng bộ góc đích θ (°)", "CHẠY TAY")
-        if (seq := _arm_manual_or_home(app, pts, segs, rg.ARM, rg.MOVE, "manual", None)) is None:
-            return False
+        if not segs: return _log_ok(app, "Robot đã đứng sẵn tại đúng bộ góc đích θ (°)", "CHẠY TAY")
+        if (seq := _arm_manual_or_home(app, pts, segs, rg.ARM, rg.MOVE, "manual", None)) is None: return False
         return _log_ok(app, f"Bắt đầu CHẠY TAY tới ({', '.join(f'{v:.2f}' for v in target_q)})° ({len(segs)} đoạn MOVE, ARM seq {seq})", "CHẠY TAY")
-    except Exception as exc:
-        return _fail(app, f"Lỗi lập lịch CHẠY TAY: {_fmt_err_vi(app, exc, 'lập lịch chạy tay')}", "CHẠY TAY")
-
+    except Exception as exc: return _fail(app, f"Lỗi lập lịch CHẠY TAY: {_fmt_err_vi(app, exc, 'lập lịch chạy tay')}", "CHẠY TAY")
 def _check_tcp_path_safety(q_rad, z_msg, sc_msg):
     import numpy as np
     from modules import dh_thuan
     z_pts = dh_thuan.fk_tcp_batch(q_rad, return_rot=False)[:, 2]
     z_start, z_end, z_min_next = float(z_pts[0]), float(z_pts[-1]), float(np.min(z_pts[1:]))
-    if z_min_next < -15.0 and not ((z_start < -15.0) and (z_end > z_start + 1e-6) and bool(np.all(np.diff(z_pts) >= -1e-3))):
-        raise ValueError(f"{z_msg} (Z={z_min_next:.2f} mm < -15.0 mm)")
+    if z_min_next < -15.0 and not ((z_start < -15.0) and (z_end > z_start + 1e-6) and bool(np.all(np.diff(z_pts) >= -1e-3))): raise ValueError(f"{z_msg} (Z={z_min_next:.2f} mm < -15.0 mm)")
     _check_self_collision_qrad(q_rad, sc_msg)
-
 def app_jog_cartesian_openloop(app, dx_mm=0.0, dy_mm=0.0, dz_mm=0.0, droll_deg=0.0, dpitch_deg=0.0, dyaw_deg=0.0):
-    if app.running or app.paused or app.pausing or app.firmware_moving or int(app.queue_estimate or 0) > 0 or bool(getattr(app, "_bg_job_active", False)):
-        return _fail(app, "Robot đang bận phát xung, tạm dừng hoặc đang tính nền; đợi dừng hẳn trước khi Jog TCP/Bút", "CHẠY TAY")
+    if app.running or app.paused or app.pausing or app.firmware_moving or int(app.queue_estimate or 0) > 0 or bool(getattr(app, "_bg_job_active", False)): return _fail(app, "Robot đang bận phát xung, tạm dừng hoặc đang tính nền; đợi dừng hẳn trước khi Jog TCP/Bút", "CHẠY TAY")
     try:
         import numpy as np
         from modules import dh_nghich, dh_thuan
         q0_rad = np.radians(np.asarray(app._resolve_jog_seed_angles_deg(), dtype=np.float64))
         T0 = dh_thuan.fk_all(q0_rad)[-1]
         dxyz, drpy = np.array([float(dx_mm), float(dy_mm), float(dz_mm)], float), np.array([float(droll_deg), float(dpitch_deg), float(dyaw_deg)], float)
-        if not (np.all(np.isfinite(dxyz)) and np.all(np.isfinite(drpy))):
-            raise ValueError("Tham số Jog TCP/Bút không hữu hạn")
+        if not (np.all(np.isfinite(dxyz)) and np.all(np.isfinite(drpy))): raise ValueError("Tham số Jog TCP/Bút không hữu hạn")
         p_target, has_rot = T0[:3, 3] + dxyz, bool(np.any(np.abs(drpy) > 1e-9))
         R_target = (dh_nghich.rpy_sang_R(*(math.radians(float(v)) for v in drpy)) @ T0[:3, :3]) if has_rot else T0[:3, :3].copy()
         dist_mm, rot_deg = float(np.linalg.norm(dxyz)), float(np.linalg.norm(drpy))
@@ -1179,17 +925,14 @@ def app_jog_cartesian_openloop(app, dx_mm=0.0, dy_mm=0.0, dz_mm=0.0, droll_deg=0
             fracs = np.linspace(0.0, 1.0, n_pts)
             R_seq = __import__("modules.trajectory", fromlist=["_slerp_pair_seq"])._slerp_pair_seq(T0[:3, :3], R_target, fracs, True, None) if has_rot else ([T0[:3, :3]] * n_pts)
             q_path, ik_errs, ik_jumps = dh_nghich.ik_lien_tuc(R_seq, T0[:3, 3][None, :] + fracs[:, None] * dxyz[None, :], q0_rad)
-        else:
-            q_path, ik_errs, ik_jumps = dh_nghich.ik_lien_tuc([T0[:3, :3], R_target], np.vstack((T0[:3, 3], p_target)), q0_rad)
-        if ik_errs or ik_jumps or len(q_path) < 2:
-            raise ValueError("Bước Jog TCP/Bút vượt biên khớp hoặc ngoài vùng làm việc an toàn")
+        else: q_path, ik_errs, ik_jumps = dh_nghich.ik_lien_tuc([T0[:3, :3], R_target], np.vstack((T0[:3, 3], p_target)), q0_rad)
+        if ik_errs or ik_jumps or len(q_path) < 2: raise ValueError("Bước Jog TCP/Bút vượt biên khớp hoặc ngoài vùng làm việc an toàn")
         _check_tcp_path_safety(np.asarray(q_path, dtype=np.float64), "Bước Jog TCP/Bút đâm xuống dưới mặt bàn an toàn", "Bước Jog TCP/Bút có nguy cơ tự va chạm liên đốt")
         target_deg = app._parse_theta_entries(tuple(float(x) for x in np.degrees(q_path[-1]).tolist()))
         cur_js_deg, q_js_deg = (list(_cur_q_deg(app)) if app._is_link_open() else tuple(float(x) for x in np.degrees(q0_rad).tolist())), None
         with suppress(Exception):
             pts_js, _ = _plan_manual_safe(app, cur_js_deg, target_deg)
-            if pts_js and len(pts_js) >= 2:
-                q_js_deg = np.asarray([p[1:7] for p in pts_js], dtype=np.float64)
+            if pts_js and len(pts_js) >= 2: q_js_deg = np.asarray([p[1:7] for p in pts_js], dtype=np.float64)
         if q_js_deg is None:
             u_js = np.linspace(0.0, 1.0, 33)[:, None]
             q_js_deg = np.asarray(cur_js_deg, float)[None, :] * (1.0 - u_js) + np.asarray(target_deg, float)[None, :] * u_js
@@ -1198,64 +941,53 @@ def app_jog_cartesian_openloop(app, dx_mm=0.0, dy_mm=0.0, dz_mm=0.0, droll_deg=0
             _set_theta_entries(app, target_deg, ".4f", dirty=True)
             app._update_goc_table_ui(target_deg, app.last_actual or target_deg)
             return _fail(app, f"Jog TCP offline -> TCP=({p_target[0]:.2f}, {p_target[1]:.2f}, {p_target[2]:.2f}) mm, θ=({', '.join(f'{v:.2f}' for v in target_deg)})° (chưa kết nối COM nên không phát UART)", "CHẠY TAY")
-        if not app._check_enc_step_divergence(list(_cur_q_deg(app)), "Jog TCP/Bút", 0.25):
-            return False
-        if ok_run := app.run_manual_angles(target_angles=target_deg):
-            app._pending_jog_tcp_angles = target_deg
+        if not app._check_enc_step_divergence(list(_cur_q_deg(app)), "Jog TCP/Bút", 0.25): return False
+        if ok_run := app.run_manual_angles(target_angles=target_deg): app._pending_jog_tcp_angles = target_deg
         return ok_run
-    except Exception as exc:
-        return _fail(app, f"Không thể Jog TCP/Bút: {_fmt_err_vi(app, exc, 'jog TCP/Bút')}", "CHẠY TAY")
-
+    except Exception as exc: return _fail(app, f"Không thể Jog TCP/Bút: {_fmt_err_vi(app, exc, 'jog TCP/Bút')}", "CHẠY TAY")
 def app_apply_preset(app, rg, name, values=None, *, reset_step_d = False):
-    if app._is_motion_busy():
-        return _fail(app, "Không đổi preset thông số khi robot đang chạy hoặc tạm dừng", "THÔNG SỐ")
+    if app._is_motion_busy(): return _fail(app, "Không đổi preset thông số khi robot đang chạy hoặc tạm dừng", "THÔNG SỐ")
     name_u, step_set = str(name or "").strip().upper(), None
-    if values == "SAFE_DEFAULT" or name_u in ("MẶC ĐỊNH", "MAC DINH", "DEFAULT"):
-        v_vals, a_vals, step_set = rg.DEFAULT_SAFE_V_RPS, rg.DEFAULT_SAFE_A_RPS2, ("2" if reset_step_d else None)
+    if values == "SAFE_DEFAULT" or name_u in ("MẶC ĐỊNH", "MAC DINH", "DEFAULT"): v_vals, a_vals, step_set = rg.DEFAULT_SAFE_V_RPS, rg.DEFAULT_SAFE_A_RPS2, ("2" if reset_step_d else None)
     else:
         preset_d = None
         with suppress(Exception):
             from modules import thong_so_robot as _tsr
-            if callable(get_pr_fn := getattr(_tsr, "get_limit_preset", None)):
-                preset_d = get_pr_fn(name)
+            if callable(get_pr_fn := getattr(_tsr, "get_limit_preset", None)): preset_d = get_pr_fn(name)
         if isinstance(preset_d, dict) and "v_rps" in preset_d and "a_rps2" in preset_d:
             v_vals, a_vals = tuple(float(x) for x in preset_d["v_rps"]), tuple(float(x) for x in preset_d["a_rps2"])
             step_set = (f"{float(preset_d['spacing_mm']):g}" if preset_d.get("spacing_mm") is not None else "2") if reset_step_d else None
-        elif values == "NEMA23_45V":
-            v_vals, a_vals, step_set = tuple(float(x) for x in rg.SAFE_MOTOR_RPS_45V), tuple(float(x) for x in rg.SAFE_MOTOR_ACCEL_RPS2_45V), ("2" if reset_step_d else None)
-        else:
-            v_vals, a_vals, step_set = (float(values[0]),) * 6, (float(values[1]),) * 6, ("2" if reset_step_d else None)
+        elif values == "NEMA23_45V": v_vals, a_vals, step_set = tuple(float(x) for x in rg.SAFE_MOTOR_RPS_45V), tuple(float(x) for x in rg.SAFE_MOTOR_ACCEL_RPS2_45V), ("2" if reset_step_d else None)
+        else: v_vals, a_vals, step_set = (float(values[0]),) * 6, (float(values[1]),) * 6, ("2" if reset_step_d else None)
     for idx in range(6):
         for ent, val in ((app.ent_v[idx], v_vals[idx]), (app.ent_a[idx], a_vals[idx])):
             ent.delete(0, tk.END)
             ent.insert(0, f"{val:g}")
-    if step_set is not None:
-        app.step_mm_var.set(step_set)
+    if step_set is not None: app.step_mm_var.set(step_set)
     return _log_ok(app, f"Đã áp dụng preset '{name}': v/s = ({', '.join(f'{x:g}' for x in v_vals)}), v/s² = ({', '.join(f'{x:g}' for x in a_vals)})", "THÔNG SỐ")
-
 def _call_fk_with_prev(fk_fn, q_deg, d6_mm, prev_rpy):
     try:
         return fk_fn(q_deg, d6_override_mm=d6_mm, prev_rpy_deg=prev_rpy)
-    except TypeError:
-        return fk_fn(q_deg, d6_override_mm=d6_mm)
-
+    except TypeError: return fk_fn(q_deg, d6_override_mm=d6_mm)
 def app_update_goc_table_ui(app, rg, step_deg=None, enc_deg=None):
     home_angle, enc_scales, goc_row_keys, fk_fn, d6_now = rg.HOME_ANGLE, getattr(app, "enc_scales", rg.DEFAULT_ENC_SCALES), rg.GOC_ROW_KEYS, rg._compute_fk_xyz_rpy_deg, app._active_d6_mm()
     if step_deg is None:
-        if isinstance(app.last_target, (tuple, list)) and len(app.last_target) == 6:
-            step_deg = app.last_target
+        if isinstance(app.last_target, (tuple, list)) and len(app.last_target) == 6: step_deg = app.last_target
         elif not app._is_link_open() and app._theta_dirty:
-            with suppress(Exception):
-                step_deg = app._parse_theta_entries()
+            with suppress(Exception): step_deg = app._parse_theta_entries()
             step_deg = step_deg if step_deg is not None else home_angle
-        else:
-            step_deg = tuple(float(app.commanded[i]) / float(app.scales[i]) for i in range(6)) if (isinstance(app.commanded, (tuple, list)) and len(app.commanded) == 6) else home_angle
+        else: step_deg = tuple(float(app.commanded[i]) / float(app.scales[i]) for i in range(6)) if (isinstance(app.commanded, (tuple, list)) and len(app.commanded) == 6) else home_angle
     enc_valid = enc_deg is not False
-    if enc_deg is False:
-        enc_deg = home_angle
+    if enc_deg is False: enc_deg = home_angle
     elif enc_deg is None:
         enc_org = app._encoder_origin_deg or home_angle
         enc_deg = app.last_actual if (isinstance(app.last_actual, (tuple, list)) and len(app.last_actual) == 6) else tuple(float(enc_org[i]) + float(app._last_enc_raw[i]) / enc_scales[i] for i in range(6))
+    with suppress(Exception):
+        s_key = tuple(round(float(x), 4) for x in step_deg) if (isinstance(step_deg, (tuple, list)) and len(step_deg) == 6) else None
+        e_key = (tuple(round(float(x), 4) for x in enc_deg) if (enc_valid and isinstance(enc_deg, (tuple, list)) and len(enc_deg) == 6) else None)
+        g_sig = (s_key, e_key, enc_valid, round(float(d6_now), 6), round(float(rg._tsr.D_MM[0]), 6), app.last_step_xyz_mm is not None, (app.last_enc_xyz_mm is not None) if enc_valid else True)
+        if s_key is not None and getattr(app, "_goc_ui_last_sig", None) == g_sig: return
+        app._goc_ui_last_sig = g_sig
     def _eval_vec(raw_q, allow, xyz_attr, rpy_attr):
         if allow:
             with suppress(Exception):
@@ -1270,17 +1002,14 @@ def app_update_goc_table_ui(app, rg, step_deg=None, enc_deg=None):
     for idx, k in enumerate(goc_row_keys):
         unit = " mm" if k in ("x", "y", "z") else "°"
         for vmap, vals in ((app.goc_step_vars, s_vals), (app.goc_enc_vars, e_vals)):
-            if (sv := vmap.get(k)) is not None and sv.get() != (txt := f"{vals[idx]:+.2f}{unit}" if vals is not None else "--"):
-                sv.set(txt)
+            if (sv := vmap.get(k)) is not None and sv.get() != (txt := f"{vals[idx]:+.2f}{unit}" if vals is not None else "--"): sv.set(txt)
     q_lo, q_hi = rg._tsr.Q_MIN_DO, rg._tsr.Q_MAX_DO
     cache = app._goc_cell_style_cache = app._goc_cell_style_cache if isinstance(getattr(app, "_goc_cell_style_cache", None), dict) else {}
-    c_ok, c_warn, c_bad = (_hmi.ISA_BG_SURFACE, _hmi.ISA_TEXT_PRIMARY), (_hmi.ISA_WARN_SOFT, _hmi.ISA_WARN_AMBER), (_hmi.ISA_ALARM_SOFT, _hmi.ISA_ALARM_DARK)
-    for col_tag, lmap, vals in (("s", getattr(app, "lbl_goc_step", None), s_vals), ("e", getattr(app, "lbl_goc_enc", None), e_vals)):
-        if not isinstance(lmap, dict):
-            continue
+    c_warn, c_bad = (_hmi.ISA_WARN_SOFT, _hmi.ISA_WARN_AMBER), (_hmi.ISA_WARN_AMBER, "#ffffff")
+    for col_tag, lmap, vals, c_ok in (("s", getattr(app, "lbl_goc_step", None), s_vals, (_hmi.ISA_BG_WINDOW, _hmi.ISA_TEXT_PRIMARY)), ("e", getattr(app, "lbl_goc_enc", None), e_vals, (_hmi.ISA_BG_SURFACE, _hmi.ISA_TEXT_PRIMARY))):
+        if not isinstance(lmap, dict): continue
         for j in range(6):
-            if (lbl := lmap.get(goc_row_keys[j])) is None:
-                continue
+            if (lbl := lmap.get(goc_row_keys[j])) is None: continue
             qv = float(vals[j]) if vals is not None else None
             mg = min(qv - float(q_lo[j]), float(q_hi[j]) - qv) if qv is not None else 999.0
             st_c = c_ok if qv is None else (c_bad if (mg < 3.0 or (j == 4 and abs(qv) < 3.0)) else (c_warn if (mg < 10.0 or (j == 4 and abs(qv) < 8.0)) else c_ok))
@@ -1291,18 +1020,15 @@ def app_update_goc_table_ui(app, rg, step_deg=None, enc_deg=None):
     if (s_lbl := getattr(app, "lbl_singularity_hud", None)) is not None and (s_var := getattr(app, "singularity_hud_var", None)) is not None:
         s_txt = f"⚠ Kỳ dị |q5|={q5_min:.1f}°" if q5_min < 8.0 else ""
         with suppress(Exception):
-            if s_var.get() != s_txt:
-                s_var.set(s_txt)
+            if s_var.get() != s_txt: s_var.set(s_txt)
         if q5_min < 8.0 and cache.get("sing") != (sc_hud := (c_bad if q5_min < 3.0 else c_warn)):
             cache["sing"] = sc_hud
             _try_cfg(s_lbl, bg=sc_hud[0], fg=sc_hud[1])
         _pack_vis(s_lbl, q5_min < 8.0, side="right", padx=(2, 2))
-
 def app_apply_base_pad_and_d6(app, rg, base_pad_mm=None, d6_mm=None):
     tsr_mod, fk_fn = rg._tsr, rg._compute_fk_xyz_rpy_deg
     pad_val, d6_val = (app._last_valid_base_pad_mm if base_pad_mm is None else float(base_pad_mm)), (app._active_d6_mm() if d6_mm is None else float(d6_mm))
-    with (getattr(tsr_mod, "DH_GEOMETRY_LOCK", None) or suppress()):
-        tsr_mod.set_base_pad_and_d6_mm(base_pad_mm=pad_val, d6_mm=d6_val)
+    with (getattr(tsr_mod, "DH_GEOMETRY_LOCK", None) or suppress()): tsr_mod.set_base_pad_and_d6_mm(base_pad_mm=pad_val, d6_mm=d6_val)
     app._planned_fk_cache = None
     if hist_live := getattr(app, "_live_chart_history", None):
         with suppress(Exception):
@@ -1340,7 +1066,6 @@ def app_apply_base_pad_and_d6(app, rg, base_pad_mm=None, d6_mm=None):
         if getattr(app, "_charts_win", None) is not None:
             if callable(inv_fn := st_c.get("invalidate_blit")): inv_fn()
             with suppress(Exception): app._render_charts_window(force=True)
-
 def format_operator_error_vi(exc, context = ""):
     raw = str(exc or "").strip()
     low, ctx, exc_low = raw.lower(), str(context or "").strip(), type(exc).__name__.lower()
@@ -1353,18 +1078,14 @@ def format_operator_error_vi(exc, context = ""):
         (isinstance(exc, UnicodeDecodeError), "Tệp không đúng bảng mã UTF-8/CSV hợp lệ — hãy lưu lại dưới dạng .xlsx hoặc CSV UTF-8"),
         ("badzipfile" in exc_low or "not a zip file" in low or "bad zip file" in low, "Tệp Excel bị hỏng hoặc không đúng định dạng .xlsx/.xlsm"),
     ):
-        if cond:
-            return msg
+        if cond: return msg
     if isinstance(exc, ValueError):
-        if any(t in low for t in ("could not convert string to float", "invalid literal for", "cannot convert")):
-            return "Giá trị nhập không phải số hợp lệ — vui lòng chỉ nhập chữ số (dùng dấu '.' cho số thập phân)"
-        if any(ord(ch) > 127 for ch in raw) and not any(t in low for t in ("could not convert", "invalid literal", "not enough values", "too many values", "cannot reshape", "operands could not")):
-            return raw
+        if any(t in low for t in ("could not convert string to float", "invalid literal for", "cannot convert")): return "Giá trị nhập không phải số hợp lệ — vui lòng chỉ nhập chữ số (dùng dấu '.' cho số thập phân)"
+        if any(ord(ch) > 127 for ch in raw) and not any(t in low for t in ("could not convert", "invalid literal", "not enough values", "too many values", "cannot reshape", "operands could not")): return raw
         return f"Dữ liệu không hợp lệ{f' khi {ctx}' if ctx else ''} — vui lòng kiểm tra lại giá trị nhập"
     if isinstance(exc, OSError) or "serial" in exc_low:
         return ("Kết nối cổng COM bị gián đoạn (kiểm tra dây cáp USB và nguồn STM32 rồi kết nối lại)" if any(t in low for t in ("semaphore", "clearcommerror", "write", "device")) else "Không mở được cổng COM — kiểm tra dây cáp USB, chọn đúng cổng và đóng các phần mềm đang dùng cổng") if (is_com or "could not open port" in low or "serial" in exc_low) else "Lỗi đọc/ghi tệp hoặc thiết bị hệ thống — kiểm tra quyền truy cập và đường dẫn rồi thử lại"
     return raw if (any(ord(ch) > 127 for ch in raw) and "traceback" not in low and "error(" not in low) else (f"Thao tác {ctx} không thành công — kiểm tra lại dữ liệu/kết nối rồi thử lại" if ctx else "Thao tác không thành công — kiểm tra lại dữ liệu/kết nối rồi thử lại")
-
 def parse_disconnect_pose_payload(payload, scales, enc_origin, enc_scales, proto_mod, *, enc_cpr = None):
     if callable(parse_fn := getattr(proto_mod, "decode_disconnect_pose_payload", None) or getattr(proto_mod, "parse_disconnect_pose", None)):
         res, used_cpr = None, False
@@ -1372,13 +1093,10 @@ def parse_disconnect_pose_payload(payload, scales, enc_origin, enc_scales, proto
             try:
                 res, used_cpr = parse_fn(payload, **kw), has_cpr
                 break
-            except TypeError:
-                continue
-            except ValueError:
-                break
+            except TypeError: continue
+            except ValueError: break
         if isinstance(res, dict):
-            if not res.get("valid", True):
-                return None
+            if not res.get("valid", True): return None
             step_raw = tuple(int(x) for x in (res.get("steps") if res.get("steps") is not None else (res.get("step_raw") or res.get("commanded") or (0,) * 6)))
             enc_raw = tuple(int(x) for x in (res.get("enc") if res.get("enc") is not None else (res.get("enc_raw") or res.get("encoder") or (0,) * 6)))
             step_deg = tuple(float(step_raw[i]) / float(scales[i]) for i in range(6)) if res.get("step_deg") is None else tuple(float(x) for x in res["step_deg"])
@@ -1386,15 +1104,12 @@ def parse_disconnect_pose_payload(payload, scales, enc_origin, enc_scales, proto
             return {"valid": True, "steps": step_raw, "enc": enc_raw, "step_raw": step_raw, "enc_raw": enc_raw, "step_deg": step_deg, "enc_deg": enc_deg}
     raw, n = bytes(payload or b""), len(payload or b"")
     off = 1 if ((n == 49 or n >= 50) and raw[0]) else (5 if (n == 53 and raw[4]) else (0 if n == 48 else -1))
-    if off < 0:
-        return None
+    if off < 0: return None
     vals = struct.unpack("<6i6i", raw[off : off + 48])
     step_raw, enc_raw = tuple(int(x) for x in vals[:6]), tuple(int(x) for x in vals[6:12])
     return {"valid": True, "step_raw": step_raw, "enc_raw": enc_raw, "step_deg": tuple(float(step_raw[i]) / float(scales[i]) for i in range(6)), "enc_deg": tuple(float(enc_origin[i]) + float(enc_raw[i]) / float(enc_scales[i]) for i in range(6))}
-
 def _dh_controls_busy(app):
     return bool(app._is_motion_busy() or getattr(app, "_bg_job_active", False) or _BG_COMPUTE_LOCK.locked())
-
 def _commit_dh_geometry(app, base_pad_mm, d6_mm, log_msg):
     app._apply_base_pad_and_d6(base_pad_mm=base_pad_mm, d6_mm=d6_mm)
     _clear_traj_results(app, clear_info=True)
@@ -1402,7 +1117,6 @@ def _commit_dh_geometry(app, base_pad_mm, d6_mm, log_msg):
     app._update_goc_table_ui()
     app._log(log_msg, "CẤU HÌNH")
     return True
-
 def app_on_base_pad_changed(app, tsr_mod, fmt_d6_fn):
     prev_s = "0.0" if abs(app._last_valid_base_pad_mm) < 1e-12 else fmt_d6_fn(app._last_valid_base_pad_mm)
     if _dh_controls_busy(app):
@@ -1410,22 +1124,17 @@ def app_on_base_pad_changed(app, tsr_mod, fmt_d6_fn):
         return _fail(app, f"Không thể đổi độ cao Lót đế (mm) khi robot đang chạy/tính quỹ đạo — giữ nguyên {prev_s} mm", "CẤU HÌNH")
     raw_val = str(app.base_pad_mm_var.get() or "").strip().replace(",", ".")
     try:
-        if not (math.isfinite(pad_val := float(raw_val)) and 0.0 <= pad_val <= 200.0):
-            raise ValueError
+        if not (math.isfinite(pad_val := float(raw_val)) and 0.0 <= pad_val <= 200.0): raise ValueError
     except ValueError:
         app.base_pad_mm_var.set(prev_s)
         return _fail(app, f"Độ cao Lót đế (mm) không hợp lệ ({raw_val!r}; cần số thực trong [0, 200]) — khôi phục {prev_s} mm", "CẤU HÌNH")
     app._last_valid_base_pad_mm, disp = pad_val, ("0.0" if abs(pad_val) < 1e-12 else fmt_d6_fn(pad_val))
-    if app.base_pad_mm_var.get().strip() != disp:
-        app.base_pad_mm_var.set(disp)
+    if app.base_pad_mm_var.get().strip() != disp: app.base_pad_mm_var.set(disp)
     return _commit_dh_geometry(app, pad_val, app._active_d6_mm(), f"Đã đặt Lót đế = {disp} mm -> d1 = {fmt_d6_fn(float(tsr_mod.D_MM[0]))} mm (đã xóa bộ đệm quỹ đạo cũ, hãy TÍNH lại)")
-
 def app_toggle_edit_d6(app):
-    if _dh_controls_busy(app):
-        return _fail(app, "Không thể sửa độ dài Đầu bút d6 khi robot đang chạy hoặc đang tính quỹ đạo", "CẤU HÌNH")
+    if _dh_controls_busy(app): return _fail(app, "Không thể sửa độ dài Đầu bút d6 khi robot đang chạy hoặc đang tính quỹ đạo", "CẤU HÌNH")
     cmb, unlocking = getattr(app, "cmb_dh_d6", None), (not app._d6_edit_unlocked)
-    if not unlocking:
-        app._on_dh_d6_changed()
+    if not unlocking: app._on_dh_d6_changed()
     app._d6_edit_unlocked = unlocking
     _try_cfg(cmb, state="normal" if unlocking else "readonly")
     if cmb is not None and unlocking:
@@ -1435,35 +1144,25 @@ def app_toggle_edit_d6(app):
             cmb.icursor(tk.END)
     _try_cfg(getattr(app, "btn_edit_d6", None), text="Khóa d6" if unlocking else "Sửa d6")
     return _log_ok(app, "Đã mở khóa ô Đầu bút d6 — gõ số mm mới rồi nhấn Enter (không lưu ra đĩa)" if unlocking else f"Đã khóa ô Đầu bút d6 tại {app.dh_profile_var.get()}", "CẤU HÌNH", unlocking)
-
 def app_on_dh_d6_changed(app, tsr_mod, def_d6_fn, fmt_d6_fn):
     d6_file = def_d6_fn()
     prev = getattr(app, "_last_valid_dh_profile", getattr(app, "_default_dh_label", f"Mặc định {fmt_d6_fn(d6_file)} mm"))
     if _dh_controls_busy(app):
-        if prev:
-            app.dh_profile_var.set(prev)
+        if prev: app.dh_profile_var.set(prev)
         return _fail(app, "Không thể đổi Đầu bút d6 khi robot đang chạy hoặc đang tính quỹ đạo — đã khôi phục giá trị cũ", "CẤU HÌNH")
     raw_val = str(app.dh_profile_var.get() or "").strip()
     low = raw_val.lower()
     def _commit_d6(d6_val, log_msg, disp = None):
-        if disp is not None:
-            app.dh_profile_var.set(disp)
+        if disp is not None: app.dh_profile_var.set(disp)
         app._last_valid_dh_profile = raw_val if disp is None else disp
         return _commit_dh_geometry(app, app._last_valid_base_pad_mm, d6_val, log_msg)
-    for cond, d6_v, msg in (
-        (low.startswith(("mặc định", "mac dinh")) or low == "file_default", d6_file, f"Đã chọn Đầu bút d6 mặc định theo file ({fmt_d6_fn(float(d6_file))} mm)"),
-        (any(t in low for t in ("chuẩn", "chuan", "mặt bích")) or low == "standard_136", 136.0, f"Đã chọn cấu hình Đầu bút d6: {raw_val}"),
-        (any(t in low for t in ("cad", "solidworks", "lqr")), d6_file, f"Đã chọn cấu hình Đầu bút d6: {raw_val}"),
-    ):
-        if cond:
-            return _commit_d6(d6_v, msg)
+    for cond, d6_v, msg in ((low.startswith(("mặc định", "mac dinh")) or low == "file_default", d6_file, f"Đã chọn Đầu bút d6 mặc định theo file ({fmt_d6_fn(float(d6_file))} mm)"), (any(t in low for t in ("chuẩn", "chuan", "mặt bích")) or low == "standard_136", 136.0, f"Đã chọn cấu hình Đầu bút d6: {raw_val}"), (any(t in low for t in ("cad", "solidworks", "lqr")), d6_file, f"Đã chọn cấu hình Đầu bút d6: {raw_val}"),):
+        if cond: return _commit_d6(d6_v, msg)
     if m := re.fullmatch(r"([+-]?\d+(?:[.,]\d+)?)\s*(?:mm)?", raw_val, flags=re.I):
         with suppress(ValueError):
-            if math.isfinite(d6_num := float(m.group(1).replace(",", "."))) and 0.0 < d6_num <= 600.0:
-                return _commit_d6(d6_num, f"Đã đặt độ dài Đầu bút d6 = {fmt_d6_fn(d6_num)} mm (tạm thời, không lưu ra đĩa)", disp=f"{fmt_d6_fn(d6_num)} mm")
+            if math.isfinite(d6_num := float(m.group(1).replace(",", "."))) and 0.0 < d6_num <= 600.0: return _commit_d6(d6_num, f"Đã đặt độ dài Đầu bút d6 = {fmt_d6_fn(d6_num)} mm (tạm thời, không lưu ra đĩa)", disp=f"{fmt_d6_fn(d6_num)} mm")
     app.dh_profile_var.set(prev)
     return _fail(app, f"Độ dài Đầu bút d6 không hợp lệ ({raw_val!r}; cần chọn danh sách hoặc nhập số mm trong (0, 600]) — khôi phục {prev!r}", "CẤU HÌNH")
-
 def app_get_advanced_ui_config(app, vib_flag_notch, lqr_flag_notch):
     raw_sh = str(app.shaper_mode_var.get() or "")
     up_sh = raw_sh.upper()
@@ -1472,7 +1171,7 @@ def app_get_advanced_ui_config(app, vib_flag_notch, lqr_flag_notch):
     fn1_val = 16.60 if "16.6" in raw_sh else (12.252 if "12.25" in raw_sh else float(vib_p["fn1_hz"]))
     base_pad_mm = app._parse_float_safe(app.base_pad_mm_var.get(), float(app._last_valid_base_pad_mm), 0.0, 200.0)
     vib_fl, lqr_fl = int(vib_p["flags"]), int(lqr_p["flags"])
-    mcu_notch = int(lqr_p["mode"]) == 4 and bool(vib_fl & vib_flag_notch) and (bool(lqr_fl & lqr_flag_notch) or shaper_code == "NOTCH")
+    mcu_notch = int(vib_p["shaper_mode"]) > 0 and bool(vib_fl & vib_flag_notch) and (int(lqr_p["mode"]) == 4 or int(lqr_p["mode"]) == 0 or bool(lqr_fl & lqr_flag_notch) or shaper_code == "NOTCH")
     raw_cfg = {
         "ppr": app.motor_ppr_var.get() or 4000, "k6_ppr": app.k6_ppr_var.get(),
         "pen_delay_mm": app._parse_float_safe(app.brush_lag_var.get(), 0.0, 0.0, 6.0),
@@ -1494,32 +1193,24 @@ def app_get_advanced_ui_config(app, vib_flag_notch, lqr_flag_notch):
     k6_f = ppr_f if k6_raw in ("", "Theo chung") else app._parse_float_safe(k6_raw, ppr_f, 1.0, 1e9)
     raw_cfg.update(ppr=ppr_f, k6_ppr=(None if k6_raw in ("", "Theo chung") else k6_f), axis_pprs=(ppr_f,) * 5 + (k6_f,), shaper_mode=shaper_code, enable_zvd=(shaper_code != "OFF"))
     return raw_cfg
-
 def app_apply_disconnect_pose_choice(app, rg, choice):
     home_cmd, clear_cmd = rg.HOME, rg.CLEAR_DISCONNECT_POSE
     key, stm_p, lap_p = str(choice).strip().lower(), app.stm32_disconnect_pose, app.laptop_disconnect_pose
     if key == "discard":
-        if app._is_link_open():
-            app._send_packet(clear_cmd, b"")
+        if app._is_link_open(): app._send_packet(clear_cmd, b"")
         app._pending_home_clear_disconnect_pose = app._has_pending_disconnect_pose_clear = False
         app._clear_saved_disconnect_snapshots()
         app._close_disconnect_pose_dialog()
         return _log_ok(app, "Đã chọn Không lưu: xóa snapshot mất kết nối và chờ người dùng tự đặt góc mới", "CHẠY TAY")
-    label_map = {
-        "stm32_step": ("STM32 (STEP)", stm_p.get("step_deg") if isinstance(stm_p, dict) else None), "stm32_enc": ("STM32 (ENC)", stm_p.get("enc_deg") if isinstance(stm_p, dict) else None),
-        "laptop_step": ("Laptop (STEP)", lap_p.get("step_deg") if isinstance(lap_p, dict) else None), "laptop_enc": ("Laptop (ENC)", lap_p.get("enc_deg") if isinstance(lap_p, dict) else None),
-    }
-    if key not in label_map or label_map[key][1] is None:
-        return _fail(app, f"Bảng góc '{choice}' không có dữ liệu hợp lệ để áp dụng", "CHẠY TAY")
+    label_map = {"stm32_step": ("STM32 (STEP)", stm_p.get("step_deg") if isinstance(stm_p, dict) else None), "stm32_enc": ("STM32 (ENC)", stm_p.get("enc_deg") if isinstance(stm_p, dict) else None), "laptop_step": ("Laptop (STEP)", lap_p.get("step_deg") if isinstance(lap_p, dict) else None), "laptop_enc": ("Laptop (ENC)", lap_p.get("enc_deg") if isinstance(lap_p, dict) else None),}
+    if key not in label_map or label_map[key][1] is None: return _fail(app, f"Bảng góc '{choice}' không có dữ liệu hợp lệ để áp dụng", "CHẠY TAY")
     src_label, raw_angles = label_map[key]
     try:
         selected_angles = app._parse_theta_entries(raw_angles)
-    except ValueError as exc:
-        return _fail(app, f"Góc trong bảng {src_label} vượt giới hạn an toàn: {exc}", "CHẠY TAY")
+    except ValueError as exc: return _fail(app, f"Góc trong bảng {src_label} vượt giới hạn an toàn: {exc}", "CHẠY TAY")
     q_fmt = ", ".join(f"{v:.4f}" for v in selected_angles)
     if app._is_link_open() and app.on and app.brake_released:
-        if app.set_home_seq is not None:
-            return _fail(app, "Đang chờ STM32 xác nhận lệnh HOME 24-byte trước đó — bỏ qua bấm lặp", "CHẠY TAY")
+        if app.set_home_seq is not None: return _fail(app, "Đang chờ STM32 xác nhận lệnh HOME 24-byte trước đó — bỏ qua bấm lặp", "CHẠY TAY")
         _set_theta_entries(app, selected_angles, ".4f", dirty=False)
         origin_steps = _clamp_target_steps_in_limits(selected_angles, app.scales)
         app._prev_encoder_origin_before_home = app._encoder_origin_deg
@@ -1539,12 +1230,12 @@ def app_apply_disconnect_pose_choice(app, rg, choice):
         msg = f"Đã nạp bảng {src_label}: ({q_fmt})° vào CHẠY TAY (offline, giữ nguyên snapshot)"
     app._close_disconnect_pose_dialog()
     return _log_ok(app, msg, "CHẠY TAY")
-
-def app_sync_control_buttons_ui(app, colors):
+def app_sync_control_buttons_ui(app, colors, *, force = False):
     clr_on, clr_off, clr_neu, clr_byp, clr_acc = colors["on"], colors["off"], colors["neu"], colors["byp"], colors["acc"]
     is_conn = bool(app.connected)
     is_online_on, is_br_open = bool(is_conn and app.on), bool(is_conn and app.brake_released)
-    all_en_on = bool(is_conn and len(app.driver_states) == 6 and all(app.driver_states))
+    drv_st = tuple(bool(app.driver_states[i]) for i in range(6)) if len(app.driver_states) >= 6 else (False,) * 6
+    all_en_on, any_en_on = bool(is_conn and all(drv_st)), bool(is_conn and any(drv_st))
     is_paused = bool(is_online_on and (app.paused or app.pausing))
     is_active_run = bool(is_online_on and (app.running or app.firmware_moving) and not is_paused)
     is_busy, bg_busy = bool(app._is_motion_busy()), bool(getattr(app, "_bg_job_active", False))
@@ -1554,47 +1245,49 @@ def app_sync_control_buttons_ui(app, colors):
     fault_latched = bool(has_estop or has_enc_flt)
     can_set_home = bool(is_online_on and is_br_open and not is_busy and not has_blk)
     can_motion = bool(can_set_home and app.homed and not bg_busy)
-    dis_fg, btn_set_home_ref = "#cbd5e1", getattr(app, "btn_set_home", None)
+    lqr_dirty, vib_dirty = bool(getattr(app, "_lqr_cfg_dirty", False)), bool(getattr(app, "_vib_cfg_dirty", False))
+    sig = (is_conn, is_online_on, is_br_open, drv_st, is_paused, is_active_run, is_busy, bg_busy, pending_home_ch, has_blk, has_estop, has_enc_flt, bool(app.homed), str(app._active_motion_mode), bool(app.bypass_warnings), bool(getattr(app, "estop_bypass", False)), lqr_dirty, vib_dirty)
+    if (not force) and getattr(app, "_ctrl_ui_last_sig", None) == sig: return
+    app._ctrl_ui_last_sig = sig
+    dis_fg, btn_set_home_ref = "#ffffff", getattr(app, "btn_set_home", None)
     for attr, bg_c, en_ok in (
         ("btn_on", clr_on if is_online_on else clr_off, is_conn and (is_online_on or (is_br_open and not fault_latched))),
         ("btn_brake", clr_on if is_br_open else clr_off, is_conn and ((not is_active_run) if is_br_open else (all_en_on and not is_busy and not fault_latched))),
-        ("btn_set_home", clr_on if (is_conn and app.homed) else clr_neu, can_set_home),
+        ("btn_set_home", clr_on if (is_conn and app.homed) else (clr_neu if is_online_on else clr_off), can_set_home),
         ("btn_run_qd", clr_on if (is_active_run and app._active_motion_mode == "trajectory") else (clr_neu if is_online_on else clr_off), can_motion),
         ("btn_pause", clr_byp if is_active_run else clr_off, is_active_run), ("btn_resume", clr_acc if is_paused else clr_off, is_paused),
         ("btn_home", clr_on if (is_active_run and app._active_motion_mode == "home") else (clr_neu if is_online_on else clr_off), is_online_on and is_br_open and app.homed and not is_active_run and not has_blk and not pending_home_ch and not bg_busy),
-        ("btn_bypass", clr_byp if app.bypass_warnings else clr_neu, is_conn and not is_busy),
-        ("btn_estop_bypass", colors.get("ebyp", "#c2410c") if getattr(app, "estop_bypass", False) else clr_neu, is_conn and (bool(getattr(app, "estop_bypass", False)) or not is_busy)),
+        ("btn_bypass", clr_byp if app.bypass_warnings else clr_off, is_conn and not is_busy),
+        ("btn_estop_bypass", colors.get("ebyp", "#c2410c") if getattr(app, "estop_bypass", False) else clr_off, is_conn and (bool(getattr(app, "estop_bypass", False)) or not is_busy)),
     ):
         if (btn := getattr(app, attr, None)) is not None and not (attr == "btn_home" and btn is btn_set_home_ref):
             extra = {"text": "BỎ E-STOP"} if attr == "btn_estop_bypass" else {}
             _try_cfg(btn, bg=bg_c, fg="white", disabledforeground=dis_fg, state="normal" if en_ok else "disabled", **extra)
     if (b_br := getattr(app, "btn_brake", None)) is not None:
         _hmi.attach_tooltip(b_br, "Khóa liên động: xóa chốt E-STOP/ENC hoặc bật BỎ E-STOP trước (EN1..6 → PHANH → ON)" if (is_conn and fault_latched and not is_br_open) else ("Khóa liên động: bật đủ EN1..6 trước khi mở PHANH (EN1..6 → PHANH → ON)" if (is_conn and not is_br_open and not all_en_on) else "Mở/khóa Phanh PB14 (Trình tự: EN1..6 → PHANH → ON → ĐẶT GỐC)"))
-    if (b_on := getattr(app, "btn_on", None)) is not None:
-        _hmi.attach_tooltip(b_on, "Khóa liên động: mở PHANH PB14 trước khi bật ON (EN1..6 → PHANH → ON)" if (is_conn and not is_online_on and not is_br_open) else "Bật/tắt ON (Trình tự: EN1..6 → PHANH → ON → ĐẶT GỐC)")
+    if (b_on := getattr(app, "btn_on", None)) is not None: _hmi.attach_tooltip(b_on, "Khóa liên động: mở PHANH PB14 trước khi bật ON (EN1..6 → PHANH → ON)" if (is_conn and not is_online_on and not is_br_open) else "Bật/tắt ON (Trình tự: EN1..6 → PHANH → ON → ĐẶT GỐC)")
+    lk_reason = (None if can_motion else ("Chưa kết nối cổng COM" if not is_conn else ("Đang có lỗi ALM/E-STOP/ENC — xử lý trước" if has_blk else ("Chưa mở PHANH PB14" if not is_br_open else ("Chưa bật ON" if not is_online_on else ("Chưa bấm ĐẶT GỐC / LƯU GÓC" if not app.homed else ("Đang bận chuyển động / tính toán" if (is_busy or bg_busy) else None)))))))
+    for b_attr, def_tip in (("btn_run_qd", "Chạy quỹ đạo đã tính (EN1..6 → PHANH → ON → ĐẶT GỐC)"), ("btn_home", "Đưa robot về vị trí gốc HOME (0, 90, 0, 0, -90, 0)°")):
+        if (b_m := getattr(app, b_attr, None)) is not None: _hmi.attach_tooltip(b_m, f"Khóa liên động: {lk_reason}" if lk_reason else def_tip)
     b_es_clr, lbl_fl = getattr(app, "btn_reset_estop", None), getattr(app, "lbl_fault_latch_badge", None)
     if fault_latched:
-        _try_cfg(b_es_clr, text=("Xóa chốt E-STOP" if has_estop else "Xóa lỗi Encoder"), state="normal" if (not is_busy and not is_online_on and not is_br_open) else "disabled")
+        _try_cfg(b_es_clr, text=("Xóa chốt E-STOP" if has_estop else "Xóa lỗi Encoder"), state="normal" if (not is_busy and (not has_estop or (not is_online_on and not is_br_open))) else "disabled")
         _try_cfg(lbl_fl, text=("⚠ E-STOP+ENC" if (has_estop and has_enc_flt) else ("⚠ E-STOP" if has_estop else "⚠ LỖI ENC")))
     _pack_vis(b_es_clr, fault_latched, side="right", padx=(4, 2))
     _pack_vis(lbl_fl, fault_latched, side="right", padx=(4, 2))
-    if (b_sl := getattr(app, "btn_clear_soft_limits", None)) is not None:
-        _try_cfg(b_sl, state="normal" if (is_conn and not is_busy) else "disabled")
+    if (b_sl := getattr(app, "btn_clear_soft_limits", None)) is not None: _try_cfg(b_sl, state="normal" if (is_conn and not is_busy) else "disabled")
+    if (b_ena := getattr(app, "btn_en_all", None)) is not None:
+        _try_cfg(b_ena, text="TẮT EN" if all_en_on else "EN ALL", bg=clr_on if all_en_on else (clr_byp if any_en_on else clr_off), fg="white", disabledforeground=dis_fg, state="normal" if (is_conn and not is_busy and not (all_en_on and (is_br_open or is_online_on))) else "disabled")
     for idx, b_en in enumerate(getattr(app, "btn_en", ())):
-        is_en = bool(is_conn and idx < len(app.driver_states) and app.driver_states[idx])
+        is_en = bool(is_conn and drv_st[idx])
         _try_cfg(b_en, bg=clr_on if is_en else clr_off, fg="white", disabledforeground=dis_fg, state="normal" if (is_conn and not is_busy and not (is_en and (is_br_open or is_online_on))) else "disabled")
     can_edit_traj = bool(not is_busy and not bg_busy)
-    for attr_nm, en_flag in (
-        ("btn_save_angle", can_set_home), ("btn_run", can_motion), ("btn_lqr_read", is_conn), ("btn_vib_read", is_conn),
-        ("btn_lqr_send", True), ("btn_vib_send", True), ("btn_v505_send_0x32", True), ("btn_clear", not is_busy),
-        *((a, can_edit_traj) for a in ("btn_import", "btn_check", "btn_compute", "btn_quick_compose", "btn_load_sample", "btn_refresh_samples")),
-    ):
+    for attr_nm, en_flag in (("btn_save_angle", can_set_home), ("btn_run", can_motion), ("btn_lqr_read", is_conn), ("btn_lqr_send", True), ("btn_clear", not is_busy), *((a, can_edit_traj) for a in ("btn_import", "btn_check", "btn_compute", "btn_quick_compose", "btn_load_sample", "btn_refresh_samples"))):
         _try_cfg(getattr(app, attr_nm, None), state="normal" if en_flag else "disabled")
+    _try_cfg(getattr(app, "btn_lqr_send", None), text=("Lưu cấu hình" if not is_conn else ("Gửi STM32 *" if (lqr_dirty or vib_dirty) else "Gửi STM32")))
     _try_cfg(getattr(app, "cmb_test_samples", None), state="readonly" if can_edit_traj else "disabled")
     jog_st = "normal" if can_motion else "disabled"
-    for b_j in tuple(getattr(app, "btn_minus", ())) + tuple(getattr(app, "btn_plus", ())) + tuple(getattr(app, "cart_jog_buttons", {}).values()):
-        _try_cfg(b_j, state=jog_st)
-
+    for b_j in tuple(getattr(app, "btn_minus", ())) + tuple(getattr(app, "btn_plus", ())) + tuple(getattr(app, "cart_jog_buttons", {}).values()): _try_cfg(b_j, state=jog_st)
 def app_scan_ports(app, rg, silent = False):
     scan_fn, ports, preferred = getattr(rg._proto, "scan_com_ports", None), [], None
     try:
@@ -1605,10 +1298,8 @@ def app_scan_ports(app, rg, silent = False):
             for item in list(rg._get_list_ports_module().comports()):
                 dev, desc = str(getattr(item, "device", item)), str(getattr(item, "description", "") or "").lower()
                 ports.append(dev)
-                if preferred is None and any(k in desc for k in ("stm", "stlink", "usb", "ch340", "cp210", "uart")):
-                    preferred = dev
-    except Exception as exc:
-        return _fail(app, f"Không quét được cổng COM: {_fmt_err_vi(app, exc, 'quét cổng COM')}", "KẾT NỐI", []) if not silent else []
+                if preferred is None and any(k in desc for k in ("stm", "stlink", "usb", "ch340", "cp210", "uart")): preferred = dev
+    except Exception as exc: return _fail(app, f"Không quét được cổng COM: {_fmt_err_vi(app, exc, 'quét cổng COM')}", "KẾT NỐI", []) if not silent else []
     app.cmb_port["values"] = ports
     last_p, dropped_p, cur, hint_note = _load_last_connected_port(app), str(getattr(app, "_dropped_com_port", "") or "").strip(), app.port_var.get().strip(), ""
     if last_p and last_p in ports:
@@ -1617,83 +1308,56 @@ def app_scan_ports(app, rg, silent = False):
     elif ports and (not cur or cur not in ports):
         app.port_var.set(preferred or ports[0])
         hint_note = f" · Cổng cũ ({last_p}) chưa cắm lại" if last_p else ""
-    elif last_p:
-        hint_note = f" (gợi ý cổng cũ: {last_p})"
+    elif last_p: hint_note = f" (gợi ý cổng cũ: {last_p})"
     if last_p and getattr(app, "cmb_port", None) is not None:
-        with suppress(Exception):
-            _hmi.attach_tooltip(app.cmb_port, f"Cổng COM gần nhất: {last_p} (chỉ gợi ý chọn sẵn — giữ an toàn tắt ON & khóa PHANH PB14).")
-    if not silent:
-        app._log((f"Đã quét {len(ports)} cổng COM: {', '.join(ports)}" if ports else "Không tìm thấy cổng COM nào đang cắm") + hint_note, "KẾT NỐI")
+        with suppress(Exception): _hmi.attach_tooltip(app.cmb_port, f"Cổng COM gần nhất: {last_p} (chỉ gợi ý chọn sẵn — giữ an toàn tắt ON & khóa PHANH PB14).")
+    if not silent: app._log((f"Đã quét {len(ports)} cổng COM: {', '.join(ports)}" if ports else "Không tìm thấy cổng COM nào đang cắm") + hint_note, "KẾT NỐI")
     return ports
-
 def app_import_trajectory(app, file_path = None, *, sync = None, on_done=None):
-    if app._is_motion_busy():
-        return _fail(app, "Không thể NHẬP quỹ đạo mới khi robot đang chạy hoặc đang tạm dừng", "QUỸ ĐẠO")
+    if app._is_motion_busy(): return _fail(app, "Không thể NHẬP quỹ đạo mới khi robot đang chạy hoặc đang tạm dừng", "QUỸ ĐẠO")
     if file_path is None:
         from tkinter import filedialog
         dlg_kw = {"parent": app.root, "title": "Chọn file Excel / CSV quỹ đạo D2", "filetypes": [("Excel / CSV", "*.xlsx *.xlsm *.csv"), ("Tất cả tệp", "*.*")]}
-        if callable(d_fn := getattr(app, "_du_lieu_test_dir", None)) and (init_dir := d_fn()) and os.path.isdir(init_dir):
-            dlg_kw["initialdir"] = init_dir
-        if not (file_path := filedialog.askopenfilename(**dlg_kw)):
-            return False
-    if not os.path.isfile(file_path):
-        return _fail(app, f"Không tìm thấy file quỹ đạo: {file_path}", "QUỸ ĐẠO")
+        if callable(d_fn := getattr(app, "_du_lieu_test_dir", None)) and (init_dir := d_fn()) and os.path.isdir(init_dir): dlg_kw["initialdir"] = init_dir
+        if not (file_path := filedialog.askopenfilename(**dlg_kw)): return False
+    if not os.path.isfile(file_path): return _fail(app, f"Không tìm thấy file quỹ đạo: {file_path}", "QUỸ ĐẠO")
     abs_fp, load_fn = os.path.abspath(file_path), app._load_raw_d2_file
-    return _run_load_and_validate_d2(
-        app, label=f"Đang nhập {os.path.basename(abs_fp)}", tag="QUỸ ĐẠO", load_fn=lambda: load_fn(abs_fp), path_val=abs_fp,
-        log_loaded_fn=lambda r: f"Đã nhập quỹ đạo '{os.path.basename(abs_fp)}' ({len(r['input_P'])} điểm gốc D2)",
-        err_prefix="Lỗi đọc file quỹ đạo", err_ctx="đọc tệp quỹ đạo", sync=sync, on_done=on_done, clear_info=True,
-    )
-
+    return _run_load_and_validate_d2(app, label=f"Đang nhập {os.path.basename(abs_fp)}", tag="QUỸ ĐẠO", load_fn=lambda: load_fn(abs_fp), path_val=abs_fp, log_loaded_fn=lambda r: f"Đã nhập quỹ đạo '{os.path.basename(abs_fp)}' ({len(r['input_P'])} điểm gốc D2)", err_prefix="Lỗi đọc file quỹ đạo", err_ctx="đọc tệp quỹ đạo", sync=sync, on_done=on_done, clear_info=True,)
 _PENDING_SEQ_TTL_S = 1.5
-
 def _get_pending_map(app, attr, now_s):
     if not isinstance(mp := getattr(app, attr, None), dict):
         mp = {}
         setattr(app, attr, mp)
-    for k in [k for k, v in mp.items() if (now_s - float(v[-1])) > _PENDING_SEQ_TTL_S]:
-        mp.pop(k, None)
+    for k in [k for k, v in mp.items() if (now_s - float(v[-1])) > _PENDING_SEQ_TTL_S]: mp.pop(k, None)
     return mp
-
 def _sync_pending_legacy(app, now_s):
     br_mp, on_mp, dr_mp = (_get_pending_map(app, a, now_s) for a in ("_brake_pending_by_seq", "_on_pending_by_seq", "_driver_pending_by_seq"))
-    for mp, tr_a, lg_a, fmt_v in (
-        (br_mp, "_brake_pending_tracked", "brake_pending", lambda sq, v: (int(sq), bool(v[0]))),
-        (on_mp, "_on_pending_tracked", "on_pending", lambda sq, v: (int(sq), bool(v[0]), bool(v[1]))),
-        (dr_mp, "_driver_pending_tracked", "driver_pending", lambda sq, v: (int(sq), list(v[0]))),
-    ):
+    for mp, tr_a, lg_a, fmt_v in ((br_mp, "_brake_pending_tracked", "brake_pending", lambda sq, v: (int(sq), bool(v[0]))), (on_mp, "_on_pending_tracked", "on_pending", lambda sq, v: (int(sq), bool(v[0]), bool(v[1]))), (dr_mp, "_driver_pending_tracked", "driver_pending", lambda sq, v: (int(sq), list(v[0]))),):
         if mp:
             sq, val = next(reversed(mp.items()))
             setattr(app, lg_a, fmt_v(sq, val))
-            if lg_a == "on_pending":
-                app.on_pending_seq = int(sq)
+            if lg_a == "on_pending": app.on_pending_seq = int(sq)
         elif getattr(app, tr_a, False):
             setattr(app, lg_a, None)
             setattr(app, tr_a, False)
-            if lg_a == "on_pending":
-                app.on_pending_seq = None
+            if lg_a == "on_pending": app.on_pending_seq = None
     return br_mp, on_mp, dr_mp
-
 def _clear_pending_home(app, *, clear_sent_ts = False):
     app._pending_home_after_clear_held = app._pending_home_clear_acked = False
     app._pending_home_args = None
     if clear_sent_ts: app._clear_held_sent_ts = 0.0
-
 def _clear_home_origin_pending(app, *, restore_origin = False):
     prev_org = getattr(app, "_prev_encoder_origin_before_home", None)
     app.set_home_seq = app._pending_home_steps = app._pending_home_angles = app._prev_encoder_origin_before_home = None
     app._pending_home_is_origin = app._pending_home_clear_disconnect_pose = False
     if restore_origin and prev_org is not None: app._encoder_origin_deg = prev_org
-
 def _cancel_for_safe_off(app, now_s):
     app._clear_motion_and_pause_state()
     app._pause_cleared_until = now_s + 0.6
-
 def _track_pending_cmd(app, map_attr, tracked_attr, legacy_attr, seq, map_val, legacy_val, now_s):
     _get_pending_map(app, map_attr, now_s)[int(seq)] = map_val
     setattr(app, tracked_attr, True)
     setattr(app, legacy_attr, legacy_val)
-
 def app_toggle_brake(app, brake_cmd, release = None):
     if not app._is_link_open():
         app.brake_released = False
@@ -1723,14 +1387,14 @@ def app_toggle_brake(app, brake_cmd, release = None):
     _track_pending_cmd(app, "_brake_pending_by_seq", "_brake_pending_tracked", "brake_pending", seq, (bool(requested), now_s), (int(seq), requested), now_s)
     _update_ts_flag(app, "_brake_released_acked_at", prev_br, requested)
     return _sync_ret(app, f"Đã gửi lệnh {'MỞ' if requested else 'KHÓA'} PHANH PB14 (seq {seq})", "PHANH PB14", True)
-
 def app_clear_estop_latch(app, clear_held_cmd):
-    if not _check_guards(app, "AN TOÀN", ((not app._is_link_open(), "Chưa kết nối COM: không gửi lệnh xóa chốt lỗi"), (app.clear_held_seq is not None, "Đang chờ STM32 xác nhận lệnh CLEAR_HELD trước đó — bỏ qua bấm lặp"), (app._is_motion_busy(), "Chặn xóa chốt lỗi khi robot đang chuyển động/tạm dừng"), (bool(app.on or app.brake_released), "Hãy tắt ON và khóa PHANH PB14 trước khi xóa chốt E-STOP/Encoder"))): return False
+    flt_i = int(app.faults or 0)
+    has_estop, only_enc = bool(flt_i & 0x40), bool((flt_i & 0x80) and not (flt_i & 0x40))
+    if not _check_guards(app, "AN TOÀN", ((not app._is_link_open(), "Chưa kết nối COM: không gửi lệnh xóa chốt lỗi"), (app.clear_held_seq is not None, "Đang chờ STM32 xác nhận lệnh CLEAR_HELD trước đó — bỏ qua bấm lặp"), (app._is_motion_busy(), "Chặn xóa chốt lỗi khi robot đang chuyển động/tạm dừng"), (bool(has_estop and (app.on or app.brake_released)), "Hãy tắt ON và khóa PHANH PB14 trước khi xóa chốt E-STOP"))): return False
     if (seq := app._send_packet(clear_held_cmd, b"")) is None: return False
     app.clear_held_seq, app._clear_held_for_estop, app._clear_held_sent_ts = int(seq), True, time.monotonic()
-    f_lbl = "chốt lỗi Encoder (0x80)" if ((int(app.faults or 0) & 0x80) and not (int(app.faults or 0) & 0x40)) else "chốt E-STOP (sau khi xoay nhả nút nấm PC0)"
-    return _sync_ret(app, f"Đã gửi CLEAR_HELD (seq {seq}) xóa {f_lbl} — chờ STM32 ACK rồi bật EN1..6 → PHANH → ON", "AN TOÀN", True)
-
+    msg = f"Đã gửi CLEAR_HELD xóa lỗi Encoder (giữ nguyên EN1..6, PHANH, ON) (seq {seq}) — chờ STM32 ACK để chạy tiếp" if only_enc else f"Đã gửi CLEAR_HELD (seq {seq}) xóa chốt E-STOP (sau khi xoay nhả nút nấm PC0) — chờ STM32 ACK rồi bật EN1..6 → PHANH → ON"
+    return _sync_ret(app, msg, "AN TOÀN", True)
 def app_toggle_on(app, arm_cmd, clear_held_cmd = None):
     if not app._is_link_open():
         app.on = False
@@ -1740,10 +1404,9 @@ def app_toggle_on(app, arm_cmd, clear_held_cmd = None):
     on_mp = _get_pending_map(app, "_on_pending_by_seq", now_s)
     if requested:
         if any(bool(v[0]) for v in on_mp.values()): return _fail(app, "Đang chờ STM32 xác nhận lệnh BẬT ON trước đó — bỏ qua bấm lặp", "ĐIỀU KHIỂN")
-        if not app.brake_released and (int(app.faults) & 0xC0) and clear_held_cmd is not None and not app._is_motion_busy(): return app_clear_estop_latch(app, clear_held_cmd)
         if not app.brake_released or (int(app.faults or 0) & 0xC0):
             app.on = False
-            return _sync_ret(app, "CHẶN BẬT ON: Phanh (PB14) đang KHÓA — hãy bấm mở PHANH trước!" if not app.brake_released else "CHẶN BẬT ON: Đang chốt lỗi E-STOP/Encoder (0xC0) — hãy khóa PHANH và xóa chốt lỗi trước!", "ĐIỀU KHIỂN" if not app.brake_released else "AN TOÀN")
+            return _sync_ret(app, "CHẶN BẬT ON: Phanh (PB14) đang KHÓA — hãy bấm mở PHANH trước!" if not app.brake_released else ("CHẶN BẬT ON: Đang chốt lỗi Encoder (0x80) — hãy bấm [Xóa lỗi Encoder] trước!" if not (int(app.faults or 0) & 0x40) else "CHẶN BẬT ON: Đang chốt E-STOP (0x40) — hãy khóa PHANH và bấm [Xóa chốt E-STOP] trước!"), "ĐIỀU KHIỂN" if not app.brake_released else "AN TOÀN")
     else: _cancel_for_safe_off(app, now_s)
     if (seq := app._send_packet(arm_cmd, b"\x01" if requested else b"\x00")) is None:
         if not requested: app.on = False
@@ -1753,7 +1416,6 @@ def app_toggle_on(app, arm_cmd, clear_held_cmd = None):
     _track_pending_cmd(app, "_on_pending_by_seq", "_on_pending_tracked", "on_pending", seq, (bool(requested), prev_on, now_s), (int(seq), bool(requested), prev_on), now_s)
     if requested and not app._is_motion_busy(): _restore_mcu_vib_shaper_if_suppressed(app)
     return _sync_ret(app, f"Đã gửi lệnh {'BẬT' if requested else 'TẮT'} hệ thống ON (seq {seq})", "ĐIỀU KHIỂN", True)
-
 def app_toggle_driver(app, enable_cmd, axis_idx):
     if not (0 <= int(axis_idx) < 6): return False
     if not _check_guards(app, "ĐIỀU KHIỂN", ((not app._is_link_open(), f"Chưa kết nối COM: không gửi lệnh EN{axis_idx + 1}"), (bool(app.running or app.firmware_moving or app.queue_estimate > 0), "Đợi robot dừng hẳn trước khi đổi trạng thái EN driver"))):
@@ -1769,34 +1431,40 @@ def app_toggle_driver(app, enable_cmd, axis_idx):
     _track_pending_cmd(app, "_driver_pending_by_seq", "_driver_pending_tracked", "driver_pending", seq, (prev_states, proposed, now_s), (int(seq), prev_states), now_s)
     _update_ts_flag(app, "_ena_all_acked_at", len(prev_states) == 6 and all(prev_states), len(proposed) == 6 and all(proposed))
     return _sync_ret(app, f"Đã gửi lệnh EN{axis_idx + 1} -> {'BẬT' if proposed[axis_idx] else 'TẮT'} (mask=0x{mask:02X}, seq {seq})", "ĐIỀU KHIỂN", True)
-
+def app_toggle_all_drivers(app, enable_cmd, enable = None):
+    if not _check_guards(app, "ĐIỀU KHIỂN", ((not app._is_link_open(), "Chưa kết nối COM: không gửi lệnh EN ALL"), (bool(app.running or app.firmware_moving or app.queue_estimate > 0), "Đợi robot dừng hẳn trước khi bật/tắt EN ALL"))):
+        app._sync_control_buttons_ui()
+        return False
+    prev_states = list(app.driver_states) if len(app.driver_states) == 6 else [False] * 6
+    target_on = (not all(prev_states)) if enable is None else bool(enable)
+    if (not target_on) and (app.brake_released or app.on): return _sync_ret(app, "CHẶN TẮT EN ALL: Phanh PB14 đang MỞ hoặc hệ thống đang ON — hãy tắt ON và khóa PHANH trước khi ngắt 6 driver!", "AN TOÀN")
+    proposed, mask = [target_on] * 6, (0x3F if target_on else 0x00)
+    if (seq := app._send_packet(enable_cmd, bytes([mask]))) is None: return False
+    now_s = time.monotonic()
+    app.driver_states = proposed
+    _track_pending_cmd(app, "_driver_pending_by_seq", "_driver_pending_tracked", "driver_pending", seq, (prev_states, proposed, now_s), (int(seq), prev_states), now_s)
+    _update_ts_flag(app, "_ena_all_acked_at", all(prev_states), target_on)
+    return _sync_ret(app, f"Đã gửi lệnh EN ALL -> {'BẬT cả 6 trục' if target_on else 'TẮT cả 6 trục'} (mask=0x{mask:02X}, seq {seq})", "ĐIỀU KHIỂN", True)
 def _flush_deferred_enc_fault_resync(app, rg):
-    if (int(getattr(app, "faults", 0) or 0) & 0x80) or not app._is_link_open():
-        return
+    if (int(getattr(app, "faults", 0) or 0) & 0x80) or not app._is_link_open(): return
     if getattr(app, "_deferred_resync_after_enc_fault", False) and not app.firmware_moving and not app.paused and not app.pausing:
         app._deferred_resync_after_enc_fault = False
         with suppress(Exception):
             app.send_lqr_config()
             app.send_vib_config()
-    if not app._is_motion_busy():
-        _restore_mcu_vib_shaper_if_suppressed(app, rg)
-
+    if not app._is_motion_busy(): _restore_mcu_vib_shaper_if_suppressed(app, rg)
 def _query_v515_once(app):
     if not getattr(app, "_v515_scale_limits_queried", False):
         app._v515_scale_limits_queried, app._v515_resync_awaiting_ver = True, False
         with suppress(Exception):
             app.query_axis_scale(silent=True)
             app.query_soft_limits(silent=True)
-
 def _flush_post_connect_resync_once(app, rg):
     """Q21-03 + M41-02/05: Đồng bộ 2 pha một lần sau STATUS đầu; hoãn 0x30/0x32 khi lỗi 0x80 & hoãn 0x30 khi PPR!=4000 chờ app_version."""
-    if not getattr(app, "_post_connect_resync_pending", False) or not app._is_link_open():
-        return
+    if not getattr(app, "_post_connect_resync_pending", False) or not app._is_link_open(): return
     app._post_connect_resync_pending = False
-    with suppress(Exception):
-        app._send_feed_override_packet(max(10, min(150, int(round(float(app.feed_override_var.get() or 100))))))
-    if (int(getattr(app, "faults", 0) or 0) & 0x80) != 0:
-        app._deferred_resync_after_enc_fault = True
+    with suppress(Exception): app._send_feed_override_packet(max(10, min(150, int(round(float(app.feed_override_var.get() or 100))))))
+    if (int(getattr(app, "faults", 0) or 0) & 0x80) != 0: app._deferred_resync_after_enc_fault = True
     elif not app.firmware_moving and not app.paused and not app.pausing:
         with suppress(Exception):
             pprs = tuple(int(round(float(x))) for x in app.get_advanced_ui_config()["axis_pprs"])
@@ -1807,35 +1475,28 @@ def _flush_post_connect_resync_once(app, rg):
                     app._lqr_resync_fallback_after_id = None
                     if getattr(app, "_lqr_resync_awaiting_ver", False) and not getattr(app, "_closed", False) and app._is_link_open() and not app.firmware_moving and not app.paused and not app.pausing and not (int(getattr(app, "faults", 0) or 0) & 0x80):
                         app._lqr_resync_awaiting_ver = False
-                        with suppress(Exception):
-                            app.send_lqr_config()
-                with suppress(Exception):
-                    app._lqr_resync_fallback_after_id = app.root.after(250, _lqr_fb)
-            else:
-                app.send_lqr_config()
+                        with suppress(Exception): app.send_lqr_config()
+                with suppress(Exception): app._lqr_resync_fallback_after_id = app.root.after(250, _lqr_fb)
+            else: app.send_lqr_config()
             app.send_vib_config()
-    if int(app.app_version or 0) >= 515:
-        _query_v515_once(app)
-    else:
-        app._v515_resync_awaiting_ver = True
-
+    if int(app.app_version or 0) >= 515: _query_v515_once(app)
+    else: app._v515_resync_awaiting_ver = True
 def _handle_stream_nack_ui(app, rg, seq, payload, k_eff):
     _pop_link_map(getattr(app, "link", None), "pop_aborted_stream_nack", "_aborted_stream_nacks", "_stream_lock", seq)
     app.running = app.paused = app.pausing = False
     app._active_motion_mode, app._active_motion_points = "idle", None
-    _restore_mcu_vib_shaper_if_suppressed(app, rg)
-    if payload and int(payload[0]) == rg.NACK_SOFT_LIMIT:
-        with suppress(Exception):
-            app.query_soft_limits(silent=True)
+    nack_code = int(payload[0]) if payload else -1
+    if nack_code == 2 or (int(getattr(app, "faults", 0) or 0) & 0xC0): app._deferred_resync_after_enc_fault = True
+    else: _restore_mcu_vib_shaper_if_suppressed(app, rg)
+    if nack_code == rg.NACK_SOFT_LIMIT:
+        with suppress(Exception): app.query_soft_limits(silent=True)
     _sync_ret(app, f"STM32 NACK đoạn xung {app._motion_kind_label(k_eff)} (seq {seq}): {rg._decode_nack_text(payload)}", "STM32")
-
 def _expire_stale_ctrl_seqs(app, rg, now_mono):
     link, disc_fn = getattr(app, "link", None), getattr(rg, "_discard_link_ctrl_seqs", None)
     def _pop_s(sq):
         if sq is not None:
             app.pending.pop(int(sq), None)
-            if callable(disc_fn):
-                disc_fn(link, sq)
+            if callable(disc_fn): disc_fn(link, sq)
     for _sa, _ta in (("bypass_pending", "_bypass_sent_ts"), ("estop_bypass_pending", "_estop_bypass_sent_ts"), ("pause_seq", "_pause_sent_ts"), ("resume_seq", "_resume_sent_ts")):
         if (_val := getattr(app, _sa, None)) is not None and (_tv := float(getattr(app, _ta, 0.0) or 0.0)) > 0.0 and (now_mono - _tv) > _PENDING_SEQ_TTL_S:
             _pop_s(_val[0] if isinstance(_val, tuple) else _val)
@@ -1850,7 +1511,6 @@ def _expire_stale_ctrl_seqs(app, rg, now_mono):
         app.clear_held_seq, app._clear_held_for_estop = None, False
         _clear_pending_home(app, clear_sent_ts=True)
         app._log("CẢNH BÁO: Quá hạn chờ ACK/STATUS CLEAR_HELD (1.5 s) — đã hủy trạng thái chờ về HOME/xóa hàng đợi", "ĐIỀU KHIỂN")
-
 def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
     try:
         st = rg._parse_status_payload(payload)
@@ -1861,8 +1521,7 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
     uptime_i, prev_up = int(st.get("uptime_ms", 0)), getattr(app, "_last_mcu_uptime_ms", None)
     if prev_up is not None and uptime_i + 100 < int(prev_up):
         _clear_estop_guard(app)
-        if callable(ca := getattr(app, "_cancel_after", None)):
-            ca("_lqr_resync_fallback_after_id")
+        if callable(ca := getattr(app, "_cancel_after", None)): ca("_lqr_resync_fallback_after_id")
         app._clear_motion_and_pause_state(send_unlock=False)
         rg.RealtimeGonApp._clear_pending_ctrl_maps(app, clear_link_all=True, restore_origin=True)
         rg._set_attrs(app, False, "estop_bypass _ppr_rehome_required _mcu_shaper_suppressed_for_pc_traj _soft_limits_sync_pending _deferred_resync_after_enc_fault _lqr_resync_awaiting_ver _axis_scale_nacked _axis_scale_auto_pushed _soft_limits_auto_pushed _soft_limits_nacked _v515_scale_limits_queried")
@@ -1884,19 +1543,14 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
     estop_rec = bool((prev_faults & 0x40) and not (st_faults & 0x40) and not st_mv and not st_p and not st_ping and prev_up is not None and uptime_i > int(prev_up))
     estop_guard = False
     if now_mono < float(getattr(app, "_estop_guard_until", 0.0) or 0.0):
-        if ((not st_on) and (not bool(st_br)) and (not st_p) and (not st_ping) and (not st_mv)) or estop_rec:
-            _clear_estop_guard(app)
-        else:
-            estop_guard = True
-    elif (not st_on) and (not bool(st_br)) and getattr(app, "_estop_retry_after_id", None) is not None:
-        _clear_estop_guard(app, clear_guard=False)
+        if ((not st_on) and (not bool(st_br)) and (not st_p) and (not st_ping) and (not st_mv)) or estop_rec: _clear_estop_guard(app)
+        else: estop_guard = True
+    elif (not st_on) and (not bool(st_br)) and getattr(app, "_estop_retry_after_id", None) is not None: _clear_estop_guard(app, clear_guard=False)
     app.queue_estimate, app.firmware_moving = (0, False) if estop_guard else (int(st.get("queued", 0)), st_mv)
     app.commissioning_locked = bool(st.get("commissioning_locked", flags_val & 0x10))
     if not estop_guard:
-        if app.set_home_seq is None:
-            app.homed = False if getattr(app, "_ppr_rehome_required", False) else bool(st.get("homed", flags_val & 0x02))
-        if not on_mp and app.on_pending_seq is None and app.on_pending is None:
-            app.on = st_on
+        if app.set_home_seq is None: app.homed = False if getattr(app, "_ppr_rehome_required", False) else bool(st.get("homed", flags_val & 0x02))
+        if not on_mp and app.on_pending_seq is None and app.on_pending is None: app.on = st_on
         if st_br is not None and not br_mp and app.brake_pending is None:
             prev_br_st, app.brake_released = bool(app.brake_released), bool(st_br)
             _update_ts_flag(app, "_brake_released_acked_at", prev_br_st, app.brake_released)
@@ -1904,10 +1558,8 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
             prev_all_st, dm = (len(app.driver_states) == 6 and all(app.driver_states)), int(st["driver_mask"]) & 0x3F
             app.driver_states = [bool((dm >> i) & 1) for i in range(6)]
             _update_ts_flag(app, "_ena_all_acked_at", prev_all_st, all(app.driver_states))
-    if st.get("alarm_bypassed") is not None and app.bypass_pending is None:
-        app.bypass_warnings = bool(st["alarm_bypassed"])
-    if (st_eb := st.get("estop_bypass", st.get("estop_bypassed"))) is not None and getattr(app, "estop_bypass_pending", None) is None:
-        app.estop_bypass = bool(st_eb)
+    if st.get("alarm_bypassed") is not None and app.bypass_pending is None: app.bypass_warnings = bool(st["alarm_bypassed"])
+    if (st_eb := st.get("estop_bypass", st.get("estop_bypassed"))) is not None and getattr(app, "estop_bypass_pending", None) is None: app.estop_bypass = bool(st_eb)
     turning_off = any(not bool(v[0]) for v in on_mp.values()) or bool(app.on_pending is not None and len(app.on_pending) >= 2 and not app.on_pending[1])
     if estop_guard or not app.on or turning_off:
         _clear_pending_home(app)
@@ -1922,23 +1574,29 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
             if st_p:
                 app._pause_latched_until, app.paused, app.pausing = 0.0, True, False
                 app.link.set_paused(True)
-            elif st_ping:
-                app.pausing = True
+            elif st_ping: app.pausing = True
     app.faults = st_faults
+    if (app.faults & 0x80) and (app.running or app.paused or app.pausing or getattr(app.link, "_stream_segments", None) is not None):
+        app._clear_motion_and_pause_state(send_unlock=False)
+        app._deferred_resync_after_enc_fault = True
     if not (prev_faults & 0x80) and (app.faults & 0x80):
-        with suppress(Exception):
-            app.query_soft_limits(silent=True)
-    elif (prev_faults & 0x80) and not (app.faults & 0x80):
-        _flush_deferred_enc_fault_resync(app, rg)
+        if not (app.faults & 0x40): app._log("LỖI ENC (0x80): STM32 đã dừng động cơ, giữ nguyên ON/PHANH/EN1..6 — bấm [Xóa lỗi Encoder] để chạy tiếp", "AN TOÀN")
+        with suppress(Exception): app.query_soft_limits(silent=True)
+    elif (prev_faults & 0x80) and not (app.faults & 0x80): _flush_deferred_enc_fault_resync(app, rg)
     if not defer_status_ui:
         app._sync_alarm_leds_ui(app.faults)
         app._sync_control_buttons_ui()
-    enc_org, cmd_deg = (app._encoder_origin_deg or rg.HOME_ANGLE), tuple(float(app.commanded[i]) / float(app.scales[i]) for i in range(6))
+    enc_org, enc_sc = (app._encoder_origin_deg or rg.HOME_ANGLE), getattr(app, "enc_scales", rg.DEFAULT_ENC_SCALES)
+    sc_key = (app.scales, enc_sc)
+    if getattr(app, "_inv_scales_cache_key", None) != sc_key:
+        app._inv_scales_cache_key = sc_key
+        app._inv_scales_cache = (tuple(1.0 / float(s) for s in app.scales), tuple(1.0 / float(s) for s in enc_sc))
+    inv_sc, inv_esc = app._inv_scales_cache
+    cmd_deg = tuple(float(app.commanded[i]) * inv_sc[i] for i in range(6))
     app.last_target = tuple(float(x) for x in app.last_target) if (app._pending_home_steps is None and isinstance(app.last_target, (tuple, list)) and len(app.last_target) == 6 and all(int(round(float(app.last_target[i]) * float(app.scales[i]))) == int(app.commanded[i]) for i in range(6))) else cmd_deg
-    if app.homed:
-        app._last_known_pose_deg = app.last_target
-    enc_raw, enc_sc = app._last_enc_raw, getattr(app, "enc_scales", rg.DEFAULT_ENC_SCALES)
-    app.last_actual = tuple(float(enc_org[i]) + float(enc_raw[i]) / float(enc_sc[i]) for i in range(6))
+    if app.homed: app._last_known_pose_deg = app.last_target
+    enc_raw = app._last_enc_raw
+    app.last_actual = tuple(float(enc_org[i]) + float(enc_raw[i]) * inv_esc[i] for i in range(6))
     app._last_mcu_uptime_ms = uptime_i
     app._mcu_t0_ms = uptime_i if getattr(app, "_mcu_t0_ms", None) is None else app._mcu_t0_ms
     app._host_t0_s = float(stamp) if getattr(app, "_host_t0_s", None) is None else app._host_t0_s
@@ -1946,16 +1604,13 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
     if defer_status_ui:
         app._record_tracking_sample(uptime_i)
         app._pending_status_ui_uptime = uptime_i
-        if app.running or app.firmware_moving or app.paused:
-            app._pending_status_live_stamp = float(stamp)
+        if app.running or app.firmware_moving or app.paused: app._pending_status_live_stamp = float(stamp)
     else:
         app._update_tracking_and_cushion(uptime_i)
         app._update_goc_table_ui(app.last_target, app.last_actual)
-        if app.running or app.firmware_moving or app.paused:
-            app._record_live_chart_sample(float(stamp))
+        if app.running or app.firmware_moving or app.paused: app._record_live_chart_sample(float(stamp))
         app._sync_theta_entries_from_live(force=False)
-    if app.firmware_moving and not app.running and not estop_guard:
-        app._active_motion_mode = "trajectory"
+    if app.firmware_moving and not app.running and not estop_guard: app._active_motion_mode = "trajectory"
     if app._awaiting_reconnect_pose_dialog and app.disconnect_pose_dialog is None:
         conn_ts = float(getattr(app, "_connected_at_ts", 0.0) or 0.0)
         if conn_ts <= 0.0 or (now_mono - conn_ts) >= 0.25:
@@ -1966,33 +1621,27 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
                 app.stm32_disconnect_pose = {"valid": True, "step_raw": app.commanded, "enc_raw": enc_raw, "step_deg": cmd_deg, "enc_deg": enc_deg_fb}
                 app.show_disconnect_pose_dialog(stm32_pose=app.stm32_disconnect_pose, laptop_pose=lap_snap)
     if getattr(app, "_pending_home_after_clear_held", False) and getattr(app, "_pending_home_clear_acked", False):
-        if not app.on or not app.brake_released or not app.homed or bool(_blocking_faults(app)):
-            _clear_pending_home(app, clear_sent_ts=True)
+        if not app.on or not app.brake_released or not app.homed or bool(_blocking_faults(app)): _clear_pending_home(app, clear_sent_ts=True)
         elif not app.firmware_moving and not app.paused and not app.pausing and not (flags_val & (rg.STATUS_FLAG_PAUSED | rg.STATUS_FLAG_PAUSING)) and int(app.queue_estimate or 0) == 0 and app.clear_held_seq is None:
             h_args = getattr(app, "_pending_home_args", None) or (rg.HOME_ANGLE, rg.ARM, rg.MOVE)
             _clear_pending_home(app, clear_sent_ts=True)
             _launch_home_now(app, *h_args)
-    if app.running and not app.paused and not app.pausing:
+    if app.running and not app.paused and not app.pausing and not (int(app.faults or 0) & 0xC0):
         app._pump_move_stream_safe(app.queue_estimate)
         _finish_motion_if_idle(app, defer_ui=defer_status_ui)
     elif not app.running and not app.firmware_moving and not app.paused and not app.pausing and app._active_motion_mode in ("trajectory", "home"):
         app._active_motion_mode, app._active_motion_points = "idle", None
-        if not defer_status_ui:
-            app._sync_control_buttons_ui()
+        if not defer_status_ui: app._sync_control_buttons_ui()
     if getattr(app, "_soft_limits_sync_pending", False) and not app._is_motion_busy() and app._is_link_open() and int(app.app_version or 0) >= 515:
-        if app.send_soft_limits_config(enable=bool(app._soft_limits_opt_in_enabled)):
-            app._soft_limits_sync_pending = False
-
+        if app.send_soft_limits_config(enable=bool(app._soft_limits_opt_in_enabled)): app._soft_limits_sync_pending = False
 def _sync_ui_ppr_from_mcu(app, rg, mcu_ppr):
     app.scales = tuple(float(x) for x in rg.step_scales(mcu_ppr))
     if len(set(mcu_ppr[:5])) == 1:
         m_s, k6_s = str(mcu_ppr[0]), ("Theo chung" if mcu_ppr[5] == mcu_ppr[0] else str(mcu_ppr[5]))
         for attr_v, val_s in (("motor_ppr_var", m_s), ("k6_ppr_var", k6_s)):
-            if (v_obj := getattr(app, attr_v, None)) is not None:
-                v_obj.set(val_s)
+            if (v_obj := getattr(app, attr_v, None)) is not None: v_obj.set(val_s)
         app._last_motor_ppr_val, app._last_k6_ppr_val = m_s, k6_s
     app.segments = app.pvt_segments = app.trajectory_info = app._last_computed_use_pvt = app._planned_fk_cache = None
-
 def _handle_axis_scale_resp(app, rg, payload):
     with suppress(Exception):
         app._last_axis_scale_resp = d_as = rg._proto.parse_axis_scale_resp(payload)
@@ -2015,23 +1664,18 @@ def _handle_axis_scale_resp(app, rg, payload):
             _sync_ui_ppr_from_mcu(app, rg, mcu_ppr)
             app._log(f"CẢNH BÁO: STM32 từ chối/quá hạn 0x34 — đã đồng bộ scales & UI về Vi bước MCU {mcu_ppr} và xóa bộ đệm quỹ đạo cũ" if nacked else f"CẢNH BÁO: Vi bước MCU {mcu_ppr} khác UI {ui_ppr} — đã đồng bộ scales & UI về MCU {mcu_ppr} và xóa quỹ đạo cũ (không ghi đè 0x34 khi MCU đang ON/phanh/homed/bận)", "CẤU HÌNH")
         app._axis_scale_nacked = False
-        if can_clear_rehome:
-            app._ppr_rehome_required = False
-
+        if can_clear_rehome: app._ppr_rehome_required = False
 def _handle_soft_limits_resp(app, rg, payload):
     with suppress(Exception):
         app._last_soft_limits_resp = d_sl = rg._proto.parse_soft_limits_resp(payload)
         tripped, lra = int(d_sl.get("tripped_mask", 0) or 0), int(d_sl.get("last_reject_axis", 0xFF))
         lra_s = f" · trục từ chối gần nhất: K{lra + 1}" if 0 <= lra < 6 else ""
-        if tripped != 0 and tripped != int(getattr(app, "_last_soft_limits_tripped_mask", 0) or 0):
-            app._log(f"CẢNH BÁO SOFT-LIMITS (0xB7): Khớp {', '.join(f'K{i + 1}' for i in range(6) if tripped & (1 << i))} chạm giới hạn mềm MCU (mask=0x{tripped:02X}{lra_s}) — lùi khỏi biên rồi bấm [Xóa chốt SL]!", "AN TOÀN")
-        elif 0 <= lra < 6 and lra != getattr(app, "_last_soft_limits_reject_axis", 0xFF):
-            app._log(f"CẢNH BÁO SOFT-LIMITS (0xB7): STM32 từ chối lệnh vượt biên mềm tại khớp K{lra + 1}", "AN TOÀN")
+        if tripped != 0 and tripped != int(getattr(app, "_last_soft_limits_tripped_mask", 0) or 0): app._log(f"CẢNH BÁO SOFT-LIMITS (0xB7): Khớp {', '.join(f'K{i + 1}' for i in range(6) if tripped & (1 << i))} chạm giới hạn mềm MCU (mask=0x{tripped:02X}{lra_s}) — lùi khỏi biên rồi bấm [Xóa chốt SL]!", "AN TOÀN")
+        elif 0 <= lra < 6 and lra != getattr(app, "_last_soft_limits_reject_axis", 0xFF): app._log(f"CẢNH BÁO SOFT-LIMITS (0xB7): STM32 từ chối lệnh vượt biên mềm tại khớp K{lra + 1}", "AN TOÀN")
         app._last_soft_limits_tripped_mask, app._last_soft_limits_reject_axis = tripped, lra
         b_sl = getattr(app, "btn_clear_soft_limits", None)
         _pack_vis(b_sl, tripped != 0, side="left", padx=(3, 0))
-        if tripped != 0:
-            _try_cfg(b_sl, state="normal" if (app._is_link_open() and not app._is_motion_busy()) else "disabled")
+        if tripped != 0: _try_cfg(b_sl, state="normal" if (app._is_link_open() and not app._is_motion_busy()) else "disabled")
         en_mcu, eff_act = bool(d_sl["enabled"]), bool(d_sl.get("effective_active", True))
         if en_mcu and not eff_act:
             reasons = [r for cond, r in ((d_sl.get("bypass_not_homed"), "chưa ĐẶT GỐC/homed (bypass_not_homed)"), (d_sl.get("bypass_bench_active"), "đang chế độ bench (bypass_bench_active)")) if cond]
@@ -2039,16 +1683,14 @@ def _handle_soft_limits_resp(app, rg, payload):
         if getattr(app, "_soft_limits_nacked", False):
             app._soft_limits_nacked, app._soft_limits_opt_in_enabled = False, en_mcu
             app._soft_limits_ui_cfg = {"enable": en_mcu, "axis_mask": int(d_sl["axis_mask"]), "margin_deg": float(d_sl["margin_deg"]), "min_deg": tuple(d_sl["min_deg"]), "max_deg": tuple(d_sl["max_deg"])}
-            if (sv := getattr(app, "soft_limits_var", None)) is not None:
-                sv.set(en_mcu)
+            if (sv := getattr(app, "soft_limits_var", None)) is not None: sv.set(en_mcu)
             app._log(f"CẢNH BÁO: STM32 từ chối/quá hạn 0x36 — đã đồng bộ Soft-Limits UI về trạng thái MCU (enable={en_mcu})", "CẤU HÌNH")
             return
         sl_ui = getattr(app, "_soft_limits_ui_cfg", None)
         is_d = isinstance(sl_ui, dict)
         opt_en = bool(sl_ui.get("enable", False)) if is_d else bool(getattr(app, "_soft_limits_opt_in_enabled", False))
         if not (is_d or opt_en):
-            if (sv := getattr(app, "soft_limits_var", None)) is not None and bool(sv.get()) != en_mcu:
-                sv.set(en_mcu)
+            if (sv := getattr(app, "soft_limits_var", None)) is not None and bool(sv.get()) != en_mcu: sv.set(en_mcu)
             return
         want_mask = (int(sl_ui.get("axis_mask", 0x3F)) if is_d else 0x3F) & 0x3F
         want_mdeg = (int(round(float(sl_ui.get("margin_deg", 0.5)) * 1000.0)) if is_d else 500) or 500
@@ -2057,36 +1699,27 @@ def _handle_soft_limits_resp(app, rg, payload):
         if (en_mcu, int(d_sl["axis_mask"]), int(d_sl["margin_mdeg"]), tuple(d_sl["min_mdeg"]), tuple(d_sl["max_mdeg"])) != (opt_en, want_mask, want_mdeg, want_lo, want_hi) and not getattr(app, "_soft_limits_auto_pushed", False) and not app.firmware_moving and not app.paused and not app.pausing and int(app.app_version or 0) >= 515:
             app._soft_limits_auto_pushed = True
             app.send_soft_limits_config(enable=opt_en, min_deg=tuple(x * 0.001 for x in want_lo), max_deg=tuple(x * 0.001 for x in want_hi), axis_mask=want_mask, margin_deg=want_mdeg * 0.001)
-
 def _handle_app_version_pkt(app, rg, payload):
-    if len(payload) < 2:
-        return
+    if len(payload) < 2: return
     ver, exp_ver = int(struct.unpack("<H", payload[:2])[0]), _hmi.get_expected_stm32_version(rg._THIS_DIR)
     app.app_version, is_old = ver, (exp_ver is not None and ver < int(exp_ver))
-    if hasattr(app, "hdr_fw_pill_var"):
-        app.hdr_fw_pill_var.set(f"FW v{ver} ⚠ (cần v{exp_ver})" if is_old else f"FW v{ver} ✓")
-    _try_cfg(getattr(app, "lbl_hdr_fw_pill", None), bg=_hmi.ISA_WARN_BG if is_old else _hmi.ISA_READY_BG, fg=_hmi.ISA_WARN_AMBER if is_old else _hmi.ISA_READY_GREEN)
+    if hasattr(app, "hdr_fw_pill_var"): app.hdr_fw_pill_var.set(f"FW v{ver} ⚠ (cần v{exp_ver})" if is_old else f"FW v{ver} ✓")
+    _try_cfg(getattr(app, "lbl_hdr_fw_pill", None), bg=_hmi.ISA_WARN_BG if is_old else _hmi.ISA_BG_SURFACE, fg=_hmi.ISA_WARN_AMBER if is_old else _hmi.ISA_TEXT_PRIMARY)
     app._log(f"CẢNH BÁO LỆCH PHIÊN BẢN FW: STM32 đang chạy v{ver} < v{exp_ver} — khuyến nghị nạp lại Firmware v{exp_ver}!" if is_old else f"STM32 xác nhận mã ứng dụng v{ver}", "STM32")
     if getattr(app, "_lqr_resync_awaiting_ver", False):
         app._cancel_after("_lqr_resync_fallback_after_id")
         app._lqr_resync_awaiting_ver = False
         if not app.firmware_moving and not app.paused and not app.pausing and not (int(getattr(app, "faults", 0) or 0) & 0x80):
-            with suppress(Exception):
-                app.send_lqr_config()
-    if ver >= 515 and getattr(app, "_v515_resync_awaiting_ver", False) and app.last_status_ts > 0.0:
-        _query_v515_once(app)
-
+            with suppress(Exception): app.send_lqr_config()
+    if ver >= 515 and getattr(app, "_v515_resync_awaiting_ver", False) and app.last_status_ts > 0.0: _query_v515_once(app)
 def _pop_ack_pending(app, mp, legacy_attr, s_int):
     ent, leg = mp.pop(s_int, None), getattr(app, legacy_attr, None)
-    if leg is not None and leg[0] == s_int:
-        setattr(app, legacy_attr, None)
+    if leg is not None and leg[0] == s_int: setattr(app, legacy_attr, None)
     return ent, leg
-
 def _finish_ack_ui(app, now_s, msg, tag = "STM32"):
     _sync_pending_legacy(app, now_s)
     app._sync_control_buttons_ui()
     app._log(msg, tag)
-
 def _handle_ack_brake(app, rg, accepted, s_int, payload, br_mp, now_s):
     br_ent, br_leg = _pop_ack_pending(app, br_mp, "brake_pending", s_int)
     req_br = bool(br_ent[0]) if br_ent is not None else bool(br_leg[1])
@@ -2102,39 +1735,33 @@ def _handle_ack_brake(app, rg, accepted, s_int, payload, br_mp, now_s):
         br_mp.clear()
         app.brake_pending, app.brake_released, app._brake_released_acked_at, app.on = None, False, None, False
         app._clear_motion_and_pause_state()
-        es_hint = (" — chốt E-STOP PC0 đang khóa, hãy xoay nhả nút nấm rồi bấm [Xóa chốt E-STOP]" if (int(app.faults) & 0x40) else (" — chốt lỗi Encoder (0x80) đang khóa, hãy bấm [Xóa lỗi Encoder]" if (int(app.faults) & 0x80) else ""))
+        es_hint = (" — chốt E-STOP PC0 đang khóa, hãy xoay nhả nút nấm rồi bấm [Xóa chốt E-STOP]" if (int(app.faults) & 0x40) else (" — đang có lỗi Encoder (0x80), hãy bấm [Xóa lỗi Encoder] để chạy tiếp" if (int(app.faults) & 0x80) else ""))
         msg = f"STM32 từ chối lệnh PHANH ({rg._decode_nack_text(payload)}); giữ KHÓA an toàn{es_hint}"
     _finish_ack_ui(app, now_s, msg)
-
 def _handle_ack_driver(app, rg, accepted, s_int, payload, dr_mp, now_s):
     dr_ent, dr_leg = _pop_ack_pending(app, dr_mp, "driver_pending", s_int)
     prev_drv = list(dr_ent[0]) if dr_ent is not None else list(dr_leg[1])
     if not accepted:
         dr_mp.clear()
         app.driver_pending, app.driver_states = None, prev_drv
-        if not (len(app.driver_states) == 6 and all(app.driver_states)):
-            app._ena_all_acked_at = None
+        if not (len(app.driver_states) == 6 and all(app.driver_states)): app._ena_all_acked_at = None
         msg = f"STM32 từ chối lệnh EN driver: {rg._decode_nack_text(payload)}"
     else:
         _update_ts_flag(app, "_ena_all_acked_at", len(prev_drv) == 6 and all(prev_drv), len(app.driver_states) == 6 and all(app.driver_states))
         msg = "STM32 ACK cập nhật EN1..EN6"
     _finish_ack_ui(app, now_s, msg)
-
 def _handle_ack_on(app, rg, accepted, s_int, payload, on_mp, now_s):
     on_ent, pend_info = _pop_ack_pending(app, on_mp, "on_pending", s_int)
-    if app.on_pending_seq == s_int or app.on_pending is None:
-        app.on_pending_seq = None
+    if app.on_pending_seq == s_int or app.on_pending is None: app.on_pending_seq = None
     req_on = bool(on_ent[0]) if on_ent is not None else (bool(pend_info[1]) if (pend_info is not None and len(pend_info) >= 2) else bool(app.on))
     if accepted:
-        if not (req_on and any(not bool(v[0]) for v in on_mp.values())):
-            app.on = req_on
+        if not (req_on and any(not bool(v[0]) for v in on_mp.values())): app.on = req_on
     else:
         on_mp.clear()
         app.on_pending_seq, app.on_pending, app.on = None, None, False
     if not app.on: app._clear_motion_and_pause_state()
     elif accepted and not app._is_motion_busy(): _restore_mcu_vib_shaper_if_suppressed(app, rg)
     _finish_ack_ui(app, now_s, f"STM32 ACK trạng thái ON = {'BẬT' if app.on else 'TẮT'}" if accepted else f"STM32 từ chối lệnh ON: {rg._decode_nack_text(payload)}")
-
 def _handle_ack_home(app, rg, accepted, payload):
     steps_h, angles_h, is_org = app._pending_home_steps, app._pending_home_angles, bool(app._pending_home_is_origin)
     clr_dp = bool(getattr(app, "_pending_home_clear_disconnect_pose", False) or getattr(app, "_has_pending_disconnect_pose_clear", False))
@@ -2153,7 +1780,6 @@ def _handle_ack_home(app, rg, accepted, payload):
         msg = f"STM32 ACK {'ĐẶT GỐC' if is_org else 'LƯU GÓC'}: đã đồng bộ tọa độ hiện tại ({', '.join(f'{v:.4f}' for v in app.last_target)})° và mốc Encoder{' · đã gửi 0x2E & xóa snapshot' if clr_dp else ''}"
     else: msg = f"STM32 từ chối đặt gốc/lưu góc: {rg._decode_nack_text(payload)}"
     _sync_ret(app, msg, "STM32")
-
 def _handle_ack_arm(app, rg, accepted, payload):
     app.arm_seq, app._arm_sent_ts, segs_to_run, cmd_kind_to_run = None, 0.0, app._pending_motion_segments, int(getattr(app, "_pending_motion_cmd_kind", rg.MOVE))
     app._pending_motion_segments, app._pending_motion_cmd_kind, planned_from, app._planned_home_from_steps = None, rg.MOVE, app._planned_home_from_steps, None
@@ -2173,14 +1799,12 @@ def _handle_ack_arm(app, rg, accepted, payload):
                     if segs_re: app._active_motion_points, segs_to_run, cmd_kind_to_run = list(pts_re), list(segs_re), rg.MOVE
         app._start_or_defer_motion_stream(segs_to_run, cmd_kind_to_run)
     elif not accepted: _abort_motion_ui(app, rg, f"STM32 từ chối ARM chuyển động: {rg._decode_nack_text(payload)}", "STM32", send_unlock=True)
-
 _CFG_PENDING_SPECS = (
     ("CMD_LQR_CONFIG", "_lqr_cfg_pending_seq", None, "LQR", "STM32 ACK cấu hình Deep-LQR V6 (0x30)", "STM32 NACK cấu hình LQR (0x30)", "request_lqr_diag"),
     ("CMD_VIB_CONFIG", "_vib_cfg_pending_seq", None, "CHỐNG RUNG", "STM32 ACK cấu hình Chống rung PA7 (0x32)", "STM32 NACK cấu hình Chống rung (0x32)", "request_vib_diag"),
     ("CMD_AXIS_SCALE_CONFIG", "_axis_scale_cfg_pending_seq", "_axis_scale_nacked", "CẤU HÌNH", "STM32 ACK tỉ số Vi bước PPR (0x34)", "STM32 NACK tỉ số Vi bước PPR (0x34)", "query_axis_scale"),
     ("CMD_SOFT_LIMITS_CONFIG", "_soft_limits_cfg_pending_seq", "_soft_limits_nacked", "CẤU HÌNH", "STM32 ACK giới hạn mềm Soft-Limits (0x36)", "STM32 NACK giới hạn mềm Soft-Limits (0x36)", "query_soft_limits"),
 )
-
 def _handle_resp_pkt(app, rg, kind, payload, stamp):
     if kind == rg.APP_VERSION_REPLY: return _handle_app_version_pkt(app, rg, payload)
     if kind == rg.DIAGNOSTIC:
@@ -2200,7 +1824,6 @@ def _handle_resp_pkt(app, rg, kind, payload, stamp):
     if stm_snap is not None or lap_snap is not None:
         app.stm32_disconnect_pose = stm_snap
         app.show_disconnect_pose_dialog(stm32_pose=stm_snap, laptop_pose=lap_snap)
-
 def app_handle_packet(app, rg, kind, seq, payload, stamp, *, defer_status_ui = False):
     app.last_ping_ack_ts = max(app.last_ping_ack_ts, float(stamp))
     if kind == rg.STATUS: return _handle_status_packet(app, rg, payload, stamp, defer_status_ui)
@@ -2239,7 +1862,7 @@ def app_handle_packet(app, rg, kind, seq, payload, stamp, *, defer_status_ui = F
         app._sync_control_buttons_ui()
         if accepted and app.estop_bypass:
             app._log("[AN TOÀN] Đã BỎ QUA E-STOP (chỉ test bàn)", "AN TOÀN")
-            if app.clear_held_seq is None and (ch_seq := app._send_packet(rg.CLEAR_HELD, b"")) is not None: app.clear_held_seq, app._clear_held_for_estop, app._clear_held_sent_ts = int(ch_seq), True, time.monotonic()
+            if (int(app.faults or 0) & 0x40) and not app.on and not app.brake_released and app.clear_held_seq is None and (ch_seq := app._send_packet(rg.CLEAR_HELD, b"")) is not None: app.clear_held_seq, app._clear_held_for_estop, app._clear_held_sent_ts = int(ch_seq), True, time.monotonic()
         else: app._log("[AN TOÀN] Đã KHÔI PHỤC bảo vệ E-STOP phần cứng (PC0)" if accepted else f"STM32 từ chối BỎ QUA E-STOP ({rg._decode_nack_text(payload)}); giữ nguyên = {'BẬT' if app.estop_bypass else 'TẮT'}", "AN TOÀN")
         return
     if (s_int in dr_mp or (app.driver_pending is not None and app.driver_pending[0] == s_int)) and (sent_kind in (None, rg.ENABLE)): return _handle_ack_driver(app, rg, accepted, s_int, payload, dr_mp, now_s)
@@ -2253,7 +1876,7 @@ def app_handle_packet(app, rg, kind, seq, payload, stamp, *, defer_status_ui = F
                 app.faults = prev_flt & ~0xC0
                 _flush_deferred_enc_fault_resync(app, rg)
             only_enc = bool((prev_flt & 0x80) and not (prev_flt & 0x40))
-            return _sync_ret(app, ("STM32 ACK CLEAR_HELD: đã xóa chốt lỗi Encoder (0x80) — có thể bật EN1..6 → PHANH → ON" if only_enc else "STM32 ACK CLEAR_HELD: đã xóa chốt E-STOP/Encoder — có thể bật EN1..6 → PHANH → ON") if accepted else (f"STM32 từ chối xóa chốt lỗi Encoder ({rg._decode_nack_text(payload)})" if only_enc else f"STM32 từ chối xóa chốt E-STOP ({rg._decode_nack_text(payload)}): nút nấm PC0 còn nhấn hoặc chưa đủ 20 ms nhả — xoay nhả PC0 rồi thử lại"), "AN TOÀN", None)
+            return _sync_ret(app, ("STM32 ACK CLEAR_HELD: đã xóa lỗi Encoder (0x80) — giữ nguyên EN1..6, PHANH, ON, sẵn sàng chạy tiếp" if only_enc else "STM32 ACK CLEAR_HELD: đã xóa chốt E-STOP/Encoder — có thể bật EN1..6 → PHANH → ON") if accepted else (f"STM32 từ chối xóa chốt lỗi Encoder ({rg._decode_nack_text(payload)})" if only_enc else f"STM32 từ chối xóa chốt E-STOP ({rg._decode_nack_text(payload)}): nút nấm PC0 còn nhấn hoặc chưa đủ 20 ms nhả — xoay nhả PC0 rồi thử lại"), "AN TOÀN", None)
         if getattr(app, "_pending_home_after_clear_held", False):
             app._pending_home_clear_acked = accepted
             if not accepted: _clear_pending_home(app, clear_sent_ts=True)
@@ -2266,6 +1889,12 @@ def app_handle_packet(app, rg, kind, seq, payload, stamp, *, defer_status_ui = F
             if cur_p is not None and cur_p != s_int: return
             if cur_p == s_int: setattr(app, seq_attr, None)
             if nack_attr is not None: setattr(app, nack_attr, not accepted)
+            if accepted and cmd_attr == "CMD_LQR_CONFIG":
+                app._lqr_cfg_dirty = False
+                app._sync_control_buttons_ui()
+            elif accepted and cmd_attr == "CMD_VIB_CONFIG":
+                app._vib_cfg_dirty = False
+                app._sync_control_buttons_ui()
             app._log(ok_m if accepted else f"{err_m}: {rg._decode_nack_text(payload)}", tag_c)
             if accepted or nack_attr is not None: getattr(app, req_nm)(silent=True)
             return
@@ -2290,7 +1919,6 @@ def app_handle_packet(app, rg, kind, seq, payload, stamp, *, defer_status_ui = F
         stream_done = app.link.on_move_ack(s_int, accepted, nack_reason=(None if accepted else nack_code)) or (accepted and app.link.consume_bg_stream_done())
         if not accepted: _handle_stream_nack_ui(app, rg, s_int, payload, k_eff)
         elif not app.paused and not app.pausing: _finish_motion_if_idle(app, defer_ui=False) if stream_done else app._pump_move_stream_safe(app.queue_estimate)
-
 def app_on_global_escape(app, event=None):
     if getattr(app, "_closed", False): return None
     with suppress(Exception):
@@ -2308,7 +1936,6 @@ def app_on_global_escape(app, event=None):
             if app.root.grab_current() is not None: return None
     app.emergency_stop()
     return "break"
-
 def app_capture_laptop_disconnect_snapshot(app, rg, *, persist_to_disk = True):
     step_deg = app.last_target
     if not (isinstance(step_deg, (tuple, list)) and len(step_deg) == 6):
@@ -2325,7 +1952,6 @@ def app_capture_laptop_disconnect_snapshot(app, rg, *, persist_to_disk = True):
             except TypeError: save_fn(step_deg_t, enc_deg=enc_deg_t)
             app._wrote_temp_disconnect_pose = True
     return snap
-
 def app_load_saved_laptop_snapshot(app, rg):
     if isinstance(app.laptop_disconnect_pose, dict) and app.laptop_disconnect_pose.get("valid", True): return app.laptop_disconnect_pose
     if callable(load_fn := getattr(rg._proto, "load_laptop_disconnect_pose", None)):
@@ -2337,7 +1963,6 @@ def app_load_saved_laptop_snapshot(app, rg):
         app.laptop_disconnect_pose = dict(rg._MEMORY_LAPTOP_DISCONNECT_POSE)
         return app.laptop_disconnect_pose
     return None
-
 def app_connect(app, rg, *, query_disconnect_pose = True):
     port, raw_baud = app.port_var.get().strip(), app.ent_baud.get().strip()
     if not port: return _fail(app, "Chưa chọn cổng COM ở ô (2) để kết nối", "KẾT NỐI")
@@ -2364,40 +1989,33 @@ def app_connect(app, rg, *, query_disconnect_pose = True):
             with suppress(Exception): app.link.close()
         app._reset_failsafe_state()
         return _fail(app, f"Không mở được cổng {port} @ {baud} bps: {_fmt_err_vi(app, exc, 'kết nối cổng COM')}", "KẾT NỐI")
-
 def _teardown_link(app, rg, *, is_drop, reason = "", silent = False, save_disconnect_pose = None):
     app._invalidate_bg_jobs("link_drop" if is_drop else "disconnect")
     app._cancel_feed_send_timer()
     app._close_disconnect_pose_dialog()
     if callable(close_csv := getattr(app, "_close_telemetry_csv_writer", None)):
-        with suppress(Exception):
-            close_csv(fsync=True)
+        with suppress(Exception): close_csv(fsync=True)
     if is_drop:
         if drop_p := (str(getattr(app, "_last_connected_port", "") or "").strip() or app.port_var.get().strip()):
             app._dropped_com_port = drop_p
             _remember_connected_port(app, drop_p)
         app._preserve_pose_on_disconnect()
-    elif app.connected or (app.link is not None and app.link.is_open):
-        app._preserve_pose_on_disconnect(persist_to_disk=((not silent) if save_disconnect_pose is None else bool(save_disconnect_pose)))
+    elif app.connected or (app.link is not None and app.link.is_open): app._preserve_pose_on_disconnect(persist_to_disk=((not silent) if save_disconnect_pose is None else bool(save_disconnect_pose)))
     if app.link is not None and (is_drop or app.link.is_open):
         with suppress(Exception):
             if is_drop or app.running or app.firmware_moving or app.paused or app.pausing or getattr(app.link, "is_streaming", False):
-                if app.link.is_open:
-                    app.link.send(rg.STOP, b"")
+                if app.link.is_open: app.link.send(rg.STOP, b"")
                 app.link.cancel_stream(send_unlock=False)
             else:
                 app.link.cancel_stream(send_unlock=True)
-                if app.brake_released or app.on:
-                    app.link.send(rg.BRAKE, b"\x00")
+                if app.brake_released or app.on: app.link.send(rg.BRAKE, b"\x00")
         app.link.close()
     app.last_target = app.last_actual = app.last_step_rpy = app.last_enc_rpy = None
     app._reset_failsafe_state()
     if is_drop:
         app._awaiting_reconnect_pose_dialog = app.laptop_disconnect_pose is not None
         app._log(f"Mất kết nối STM32 ({reason}) — đã lập tức dừng robot, khóa phanh PB14, lưu góc Laptop và chuyển về CHƯA", "KẾT NỐI")
-    elif not silent:
-        app._log("Đã ngắt kết nối COM an toàn; dừng xung, khóa PHANH PB14, tắt ON và EN1..EN6", "KẾT NỐI")
-
+    elif not silent: app._log("Đã ngắt kết nối COM an toàn; dừng xung, khóa PHANH PB14, tắt ON và EN1..EN6", "KẾT NỐI")
 def app_disconnect(app, rg, silent = False, *, save_disconnect_pose = None):
     _teardown_link(app, rg, is_drop=False, silent=silent, save_disconnect_pose=save_disconnect_pose)
 def app_handle_link_drop(app, rg, reason):
@@ -2409,70 +2027,55 @@ def app_sync_mcu_vib_shaper_for_pc_stream(app, rg, cmd_kind):
     if not pc_shaped and int(cmd_kind) != rg.MOVE and bool(app.use_zvd_var.get()):
         adv = app.get_advanced_ui_config()
         pc_shaped = bool(adv.get("enable_zvd")) and str(adv.get("shaper_mode", "OFF")).upper() not in ("OFF", "NOTCH")
-    if not app._is_link_open():
-        return False
+    if not app._is_link_open(): return False
     if not pc_shaped:
         _restore_mcu_vib_shaper_if_suppressed(app, rg)
         return False
     vp = app.get_vib_config_params()
     last_mcu_fl = app._last_vib_diag.get("flags") if isinstance(app._last_vib_diag, dict) else None
-    if not (bool(int(vp["flags"]) & rg.VIB_FLAG_SHAPER) or (last_mcu_fl is None) or bool(int(last_mcu_fl) & rg.VIB_FLAG_SHAPER)):
-        return False
+    if not (bool(int(vp["flags"]) & rg.VIB_FLAG_SHAPER) or (last_mcu_fl is None) or bool(int(last_mcu_fl) & rg.VIB_FLAG_SHAPER)): return False
     eff_flags = int(vp["flags"]) & (~rg.VIB_FLAG_SHAPER & 0xFF)
-    if (int(vp["shaper_mode"]) == 4 and float(vp["fn2_hz"]) <= float(vp["fn1_hz"])) or app._estimate_shaper_max_delay_ms(vp) > 511.0:
-        return _fail(app, "CẢNH BÁO: Bỏ qua tắt Shaper MCU (0x32) do tham số fn1/fn2 không hợp lệ", "CHỐNG RUNG")
+    if (int(vp["shaper_mode"]) == 4 and float(vp["fn2_hz"]) <= float(vp["fn1_hz"])) or app._estimate_shaper_max_delay_ms(vp) > 511.0: return _fail(app, "CẢNH BÁO: Bỏ qua tắt Shaper MCU (0x32) do tham số fn1/fn2 không hợp lệ", "CHỐNG RUNG")
     try:
         payload = app._pack_vib_config_safe(vp["shaper_mode"], eff_flags, int(round(float(vp["notch_q"]) * 100.0)), vp["fn1_hz"], vp["zeta1"], vp["fn2_hz"], vp["zeta2"])
-    except ValueError as exc:
-        return _fail(app, f"CẢNH BÁO: Bỏ qua tắt Shaper MCU (0x32) do lỗi tham số ({exc})", "CHỐNG RUNG")
-    if (seq_v := app._send_packet(rg.CMD_VIB_CONFIG, payload)) is None:
-        return False
+    except ValueError as exc: return _fail(app, f"CẢNH BÁO: Bỏ qua tắt Shaper MCU (0x32) do lỗi tham số ({exc})", "CHỐNG RUNG")
+    if (seq_v := app._send_packet(rg.CMD_VIB_CONFIG, payload)) is None: return False
     app._vib_cfg_pending_seq, app._mcu_shaper_suppressed_for_pc_traj = int(seq_v), True
     return _log_ok(app, f"Chống double-shaping (M01): đã tắt bit VIB_FLAG_SHAPER (0x02) trên STM32 (0x32 seq {seq_v}, flags=0x{eff_flags:02X})", "CHỐNG RUNG")
-
 def _traj_ppr_matches_scales(app, rg):
     t_info = app.trajectory_info if isinstance(getattr(app, "trajectory_info", None), dict) else None
-    if not t_info or t_info.get("motor_ppr") is None:
-        return True
+    if not t_info or t_info.get("motor_ppr") is None: return True
     raw_mp = t_info["motor_ppr"]
     mp6 = (float(raw_mp),) * 6 if isinstance(raw_mp, (int, float)) else tuple(float(x) for x in raw_mp)
-    if len(mp6) != 6:
-        return True
+    if len(mp6) != 6: return True
     t_scales, cur_scales = tuple(float(x) for x in rg.step_scales(mp6)), tuple(float(x) for x in getattr(app, "scales", rg.DEFAULT_SCALES))
     return len(cur_scales) == 6 and all(abs(t_scales[i] - cur_scales[i]) <= 1e-6 for i in range(6))
-
 def app_run_trajectory(app, rg, *, sync = None):
     if not _check_guards(app, "ĐIỀU KHIỂN", ((not app._is_link_open(), "Chưa kết nối COM: không phát xung CHẠY QĐ khi chưa kết nối"), (bool(getattr(app, "_bg_job_active", False)), "CHẶN CHẠY QĐ: Đang có tác vụ tính toán nền — vui lòng đợi hoàn tất"), (app._is_motion_busy(), "Robot đang phát xung hoặc đang tạm dừng; hãy đợi xong hoặc TIẾP TỤC"))):
         return False
     def _arm_and_stream():
-        if not _check_motion_interlocks(app, "ĐIỀU KHIỂN", "CHẠY QĐ", busy_bad=app._is_motion_busy(), busy_msg="Robot đang phát xung hoặc đang tạm dừng; hãy đợi xong hoặc TIẾP TỤC", off_msg="Chưa kết nối COM: không phát xung CHẠY QĐ khi chưa kết nối", home_hint="ĐẶT GỐC hoặc LƯU GÓC"):
-            return False
+        if not _check_motion_interlocks(app, "ĐIỀU KHIỂN", "CHẠY QĐ", busy_bad=app._is_motion_busy(), busy_msg="Robot đang phát xung hoặc đang tạm dừng; hãy đợi xong hoặc TIẾP TỤC", off_msg="Chưa kết nối COM: không phát xung CHẠY QĐ khi chưa kết nối", home_hint="ĐẶT GỐC hoặc LƯU GÓC"): return False
         if not _traj_ppr_matches_scales(app, rg):
             app.segments = app.pvt_segments = app.trajectory_info = app._planned_fk_cache = None
             return _fail(app, "CẢNH BÁO CHẶN CHẠY QĐ: Vi bước PPR của quỹ đạo đã tính không khớp với tỉ số scales/MCU hiện hành — hãy bấm TÍNH lại!", "CẤU HÌNH")
         cmd_kind = app._resolve_trajectory_stream_cmd_kind()
         stream_segs = (app.pvt_segments if getattr(app.pvt_segments, "_pvt_raw", None) is not None else list(app.pvt_segments)) if (cmd_kind != rg.MOVE and app.pvt_segments) else list(app.segments or ())
-        if not stream_segs:
-            return _fail(app, "Chưa có đoạn xung hợp lệ để phát; hãy bấm TÍNH lại", "QUỸ ĐẠO")
-        if (seq := _arm_manual_or_home(app, None, stream_segs, rg.ARM, cmd_kind, "trajectory", None, on_after_arm=lambda: app._sync_mcu_vib_shaper_for_pc_stream(cmd_kind))) is None:
-            return False
+        if not stream_segs: return _fail(app, "Chưa có đoạn xung hợp lệ để phát; hãy bấm TÍNH lại", "QUỸ ĐẠO")
+        if (seq := _arm_manual_or_home(app, None, stream_segs, rg.ARM, cmd_kind, "trajectory", None, on_after_arm=lambda: app._sync_mcu_vib_shaper_for_pc_stream(cmd_kind))) is None: return False
         return _log_ok(app, f"Bắt đầu CHẠY QĐ ({len(stream_segs)} đoạn {app._motion_kind_label(cmd_kind)}, ARM seq {seq})", "ĐIỀU KHIỂN")
     want_pvt, has_src, ppr_bad = bool(app.use_pvt_var.get()), (app.raw_d2 is not None or app.excel_path is not None), (not _traj_ppr_matches_scales(app, rg))
     if ppr_bad:
         app.segments = app.pvt_segments = app.trajectory_info = app._planned_fk_cache = None
         app._log("CẢNH BÁO: Quỹ đạo cũ lệch Vi bước PPR hiện hành — buộc TÍNH lại theo scales mới!", "CẤU HÌNH")
     if ppr_bad or (not app.segments and not app.pvt_segments) or (has_src and ((want_pvt and not app.pvt_segments) or (not want_pvt and app._last_computed_use_pvt is True))):
-        if not has_src:
-            return _fail(app, "Chưa có quỹ đạo đã TÍNH khớp PPR hiện hành; hãy bấm NHẬP và TÍNH trước khi CHẠY QĐ", "ĐIỀU KHIỂN")
+        if not has_src: return _fail(app, "Chưa có quỹ đạo đã TÍNH khớp PPR hiện hành; hãy bấm NHẬP và TÍNH trước khi CHẠY QĐ", "ĐIỀU KHIỂN")
         return (bool(app.compute_trajectory(sync=True)) and _arm_and_stream()) if _should_run_bg_sync(app, sync) else bool(app.compute_trajectory(sync=False, on_done=lambda ok: _arm_and_stream() if ok else False))
     return _arm_and_stream()
-
 def app_update_hw_status_line(app, rg, diag = None):
     baud_now = app.link.active_baud if app._is_link_open() else rg.DEFAULT_BAUD
     if not app._is_link_open():
         with suppress(TypeError, ValueError):
-            if (b_i := int(str(app.baud_var.get() or rg.DEFAULT_BAUD).strip())) > 0:
-                baud_now = b_i
+            if (b_i := int(str(app.baud_var.get() or rg.DEFAULT_BAUD).strip())) > 0: baud_now = b_i
     mode_tag = "Q46" if (app.use_pvt_var.get() and app.use_host_q46_var.get()) else ("PVT" if app.use_pvt_var.get() else "MOVE")
     if isinstance(diag, dict):
         clk_hz = float(diag.get("system_core_clock_hz") or diag.get("system_core_clock") or 550_000_000)
@@ -2483,33 +2086,29 @@ def app_update_hw_status_line(app, rg, diag = None):
         temp_s = f"{int(diag['mcu_temp_c'])}°C" if diag.get("mcu_temp_c") is not None else "--°C"
         vdda_s = f"{float(diag['vdda_mv']) / 1000.0:.2f}V" if diag.get("vdda_mv") is not None else "--V"
         hw_str = "·".join(lbl_h if diag.get(k_h) is True else (f"{lbl_h}:FAIL" if diag.get(k_h) is False else f"{lbl_h}:?") for lbl_h, k_h in (("CORDIC", "cordic_ok"), ("FMAC", "fmac_ok"), ("MDMA", "mdma_ok"), ("IOComp", "iocomp_ready")))
-    else:
-        clk_mhz, dma_us, isr_pct, uart_err, temp_s, vdda_s, hw_str = 550, 0.0, 0.0, 0, "--°C", "--V", "HW: offline"
+    else: clk_mhz, dma_us, isr_pct, uart_err, temp_s, vdda_s, hw_str = 550, 0.0, 0.0, 0, "--°C", "--V", "HW: offline"
     app.hw_status_var.set(f"H723 @ {clk_mhz}MHz | DMA fill: {dma_us:.1f} µs | ISR CPU: {isr_pct:.1f}% | UART: {baud_now} bps ({uart_err} err) | {temp_s} | {vdda_s} | {hw_str} | {mode_tag}")
-
 def app_record_tracking_sample(app, uptime_ms):
-    if not (isinstance(app.last_target, (tuple, list)) and isinstance(app.last_actual, (tuple, list)) and len(app.last_target) == 6 and len(app.last_actual) == 6 and all(math.isfinite(float(v)) for v in (*app.last_target, *app.last_actual))):
-        return
+    if not (isinstance(app.last_target, (tuple, list)) and isinstance(app.last_actual, (tuple, list)) and len(app.last_target) == 6 and len(app.last_actual) == 6 and all(math.isfinite(float(v)) for v in (*app.last_target, *app.last_actual))): return
     diffs = [abs(float(app.last_target[i]) - float(app.last_actual[i])) for i in range(6)]
     rms, mx, up_i = math.sqrt(sum(d * d for d in diffs) / 6.0), max(diffs), int(uptime_ms)
     app._last_tracking_rms_deg, app._last_tracking_max_deg = rms, mx
     if bool(getattr(app, "paused", False)):
-        if getattr(app, "_mcu_pause_started_ms", None) is None:
-            app._mcu_pause_started_ms = up_i
+        if getattr(app, "_mcu_pause_started_ms", None) is None: app._mcu_pause_started_ms = up_i
     else:
-        if (p0_ms := getattr(app, "_mcu_pause_started_ms", None)) is not None:
-            app._mcu_paused_total_ms, app._mcu_pause_started_ms = int(getattr(app, "_mcu_paused_total_ms", 0) or 0) + max(0, up_i - int(p0_ms)), None
+        if (p0_ms := getattr(app, "_mcu_pause_started_ms", None)) is not None: app._mcu_paused_total_ms, app._mcu_pause_started_ms = int(getattr(app, "_mcu_paused_total_ms", 0) or 0) + max(0, up_i - int(p0_ms)), None
         t_rel_mcu = max(0.0, float(up_i - (int(app._mcu_t0_ms) if app._mcu_t0_ms is not None else up_i) - int(getattr(app, "_mcu_paused_total_ms", 0) or 0)) * 1e-3)
+        active_trk = bool(app.running or app.firmware_moving or app.on)
         with suppress(Exception):
-            if (ring := app._ensure_lqr_vib_ring()) is not None:
-                ring.push_step_enc(t_rel_mcu, app.last_target, app.last_actual)
-            if (mon := app._ensure_vib_monitor()) is not None:
-                mon.push(t_rel_mcu, app.last_target, app.last_actual)
-    if not app.telemetry_csv_var.get():
-        return
+            ring = getattr(app, "_lqr_vib_ring", None)
+            if ring is None and active_trk: ring = app._ensure_lqr_vib_ring()
+            if ring is not None: ring.push_step_enc(t_rel_mcu, app.last_target, app.last_actual)
+            mon = getattr(app, "_vib_monitor", None)
+            if mon is None and active_trk: mon = app._ensure_vib_monitor()
+            if mon is not None: mon.push(t_rel_mcu, app.last_target, app.last_actual)
+    if not app.telemetry_csv_var.get(): return
     app.telemetry_rows.append((up_i, *app.last_target, *app.last_actual))
-    if len(app.telemetry_rows) > 5000:
-        del app.telemetry_rows[:1000]
+    if len(app.telemetry_rows) > 5000: del app.telemetry_rows[:1000]
     if app._ensure_telemetry_csv_file() and app._csv_writer is not None:
         dl, dv = (app._last_lqr_diag if isinstance(app._last_lqr_diag, dict) else None), (app._last_vib_diag if isinstance(app._last_vib_diag, dict) else None)
         _fnum = lambda d, k, df, cast: cast(d.get(k, df)) if (d and isinstance(d.get(k), (int, float)) and math.isfinite(float(d.get(k)))) else df
@@ -2521,32 +2120,25 @@ def app_record_tracking_sample(app, uptime_ms):
             if getattr(w_old, "cap_reached", False):
                 old_mb = getattr(w_old, "_max_bytes", None)
                 app._close_telemetry_csv_writer(fsync=False)
-                if (new_p := app._rotate_telemetry_csv_path()) is not None and app._ensure_telemetry_csv_file(max_bytes=old_mb) and app._csv_writer is not None and app._csv_writer.write_row(line):
-                    return app._log(f"Đã xoay tệp Telemetry CSV sang {new_p}", "CẤU HÌNH")
+                if (new_p := app._rotate_telemetry_csv_path()) is not None and app._ensure_telemetry_csv_file(max_bytes=old_mb) and app._csv_writer is not None and app._csv_writer.write_row(line): return app._log(f"Đã xoay tệp Telemetry CSV sang {new_p}", "CẤU HÌNH")
                 w_old = app._csv_writer or w_old
             err_s = (w_old.last_error if w_old is not None else None) or "Lỗi ghi đĩa"
             app._close_telemetry_csv_writer(fsync=False)
-            with suppress(Exception):
-                app.telemetry_csv_var.set(False)
+            with suppress(Exception): app.telemetry_csv_var.set(False)
             app._log(f"CẢNH BÁO: Tạm tắt ghi Telemetry CSV do lỗi ghi đĩa: {err_s}", "CẤU HÌNH")
-
 def _coalesce_status_events(raw_evs, is_st, st_key, init_up):
-    if sum(1 for e in raw_evs if is_st(e)) <= 64:
-        return raw_evs
+    if sum(1 for e in raw_evs if is_st(e)) <= 64: return raw_evs
     evs, prev_sig, prev_up = [], None, init_up
     for e in raw_evs:
         if is_st(e):
             sig, up = st_key(e[3])
-            if prev_sig is not None and sig == prev_sig and up + 100 >= prev_up:
-                evs[-1] = e
-            else:
-                evs.append(e)
+            if prev_sig is not None and sig == prev_sig and up + 100 >= prev_up: evs[-1] = e
+            else: evs.append(e)
             prev_sig, prev_up = (None if (prev_up >= 0 and up + 100 < prev_up) else sig), up
         else:
             evs.append(e)
             prev_sig = None
     return evs
-
 def app_poll_once(app, rg):
     app_poll_bg_jobs(app)
     cur_cid = getattr(app.link, "_conn_id", None) if app.link is not None else None
@@ -2617,7 +2209,6 @@ def app_poll_once(app, rg):
     if app._watchdog_miss_count >= 2:
         app._watchdog_miss_count = 0
         app._handle_link_drop("Quá hạn phản hồi STATUS/PING từ STM32")
-
 def _send_home_origin_cmd(app, rg, angles_deg, is_origin, tag, fmt):
     verb = "ĐẶT GỐC" if is_origin else "LƯU GÓC"
     if not _check_guards(app, tag, ((not app._is_link_open(), f"Chưa kết nối COM: không gửi lệnh {verb} xuống STM32"), (app.set_home_seq is not None, f"Đang chờ STM32 xác nhận lệnh {verb} trước đó — bỏ qua bấm lặp"), (not app.brake_released or not app.on, f"Chưa {verb}: hãy bật EN1..EN6 → mở PHANH → bật ON trước khi {'đặt gốc' if is_origin else 'đồng bộ góc'}"), (bool(_blocking_faults(app)), f"Chưa {verb}: đang có cảnh báo ALM/E-STOP chưa xử lý"))): return False
@@ -2625,16 +2216,13 @@ def _send_home_origin_cmd(app, rg, angles_deg, is_origin, tag, fmt):
     if (seq := app._send_packet(rg.HOME, rg._proto.home_payload(steps))) is None: return False
     app.set_home_seq, app._pending_home_steps, app._pending_home_angles, app._pending_home_is_origin = int(seq), steps, angles_deg, is_origin
     return _log_ok(app, f"Đã gửi {verb} ({', '.join(format(v, fmt) for v in angles_deg)})° (HOME 24-byte, seq {seq}) tới STM32", tag)
-
 def app_set_home_origin(app, rg):
     return _fail(app, "Chưa ĐẶT GỐC: robot đang chạy hoặc đang tạm dừng chuyển động", "ĐIỀU KHIỂN") if app._is_motion_busy() else _send_home_origin_cmd(app, rg, rg.HOME_ANGLE, True, "ĐIỀU KHIỂN", "g")
-
 def app_save_current_angle_as_origin(app, rg, angles_deg=None):
     if app._is_motion_busy(): return _fail(app, "Chưa LƯU GÓC: robot đang chạy, tạm dừng hoặc còn lệnh trong hàng đợi", "CHẠY TAY")
     try: q_cur = app._parse_theta_entries(angles_deg)
     except ValueError as exc: return _fail(app, f"Không thể LƯU GÓC: {exc}", "CHẠY TAY")
     return _send_home_origin_cmd(app, rg, q_cur, False, "CHẠY TAY", ".4f")
-
 def app_pause_motion(app, rg):
     if not _check_guards(app, "ĐIỀU KHIỂN", ((not app._is_link_open(), "Chưa kết nối COM: không gửi lệnh TẠM DỪNG"), (app.pause_seq is not None, "Đang chờ STM32 xác nhận lệnh TẠM DỪNG trước đó — bỏ qua bấm lặp"), (not app.on or not app.brake_released, "Chỉ TẠM DỪNG khi hệ thống đang bật ON và mở PHANH"), ((not app.running and not app.firmware_moving) or app.paused or app.pausing, "Chỉ TẠM DỪNG khi robot đang chạy quỹ đạo hoặc chạy tay"))):
         app._sync_control_buttons_ui()
@@ -2651,7 +2239,6 @@ def app_pause_motion(app, rg):
     now_t = time.monotonic()
     app.pause_seq, app.resume_seq, app.pausing, app._pause_latched_until, app._pause_sent_ts, app._resume_sent_ts = int(seq), None, True, now_t + 0.5, now_t, 0.0
     return _sync_ret(app, f"Đã gửi lệnh TẠM DỪNG chuyển động tại chỗ (PAUSE seq {seq})", "ĐIỀU KHIỂN", True)
-
 def app_resume_motion(app, rg):
     if not _check_guards(app, "ĐIỀU KHIỂN", ((not app._is_link_open(), "Chưa kết nối COM: không gửi lệnh TIẾP TỤC"), (app.resume_seq is not None, "Đang chờ STM32 xác nhận lệnh TIẾP TỤC trước đó — bỏ qua bấm lặp"), (not app.paused and not app.pausing, "Chưa có chuyển động đang tạm dừng để TIẾP TỤC"))):
         app._sync_control_buttons_ui()
@@ -2663,8 +2250,6 @@ def app_resume_motion(app, rg):
     if (seq := app._send_packet(rg.RESUME, b"")) is None: return False
     app.resume_seq, app.pause_seq, app._pause_latched_until, app._resume_sent_ts, app._pause_sent_ts = int(seq), None, 0.0, time.monotonic(), 0.0
     return _log_ok(app, f"Đã gửi lệnh TIẾP TỤC chuyển động (RESUME seq {seq})", "ĐIỀU KHIỂN")
-
 def __getattr__(name):
-    if name.startswith(("ISA_", "FONT_", "PA7_", "LQR_", "VIB_")):
-        return getattr(_hmi, name)
+    if name.startswith(("ISA_", "FONT_", "PA7_", "LQR_", "VIB_")): return getattr(_hmi, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

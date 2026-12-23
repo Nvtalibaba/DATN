@@ -2,13 +2,7 @@
 """Bounded manual-motion planning, called by a worker without Tk access."""
 import math
 from itertools import repeat as _repeat
-from .thong_so_robot import (
-    MICRO_JOG_MIN_DO, MANUAL_GRID_DT_S, MANUAL_GRID_US,
-    FIRMWARE_MAX_STEP_HZ, FIRMWARE_MAX_ACCEL_HZ_S,
-    MOTOR_PULSES_PER_REV, normalize_motor_ppr, step_scales,
-    infer_ppr_vec_from_scales, make_lazy_np, get_q_limit_arrays,
-)
-
+from .thong_so_robot import (MICRO_JOG_MIN_DO, MANUAL_GRID_DT_S, MANUAL_GRID_US, FIRMWARE_MAX_STEP_HZ, FIRMWARE_MAX_ACCEL_HZ_S, MOTOR_PULSES_PER_REV, normalize_motor_ppr, step_scales, infer_ppr_vec_from_scales, make_lazy_np, get_q_limit_arrays,)
 np = make_lazy_np(globals())
 _infer_manual_ppr_vec_from_scales = infer_ppr_vec_from_scales
 _Q_MIN_ARR = _Q_MAX_ARR = _Q_MIN_TOL_ARR = _Q_MAX_TOL_ARR = None
@@ -16,16 +10,13 @@ _DT_GRID_S = float(MANUAL_GRID_DT_S)
 _INTERVAL_US = int(MANUAL_GRID_US)
 _RAW_REJECT_TYPES = (bool, str, bytes)
 _SIX_TUPLE = (6,)
-
 def _get_manual_limit_arrays():
     global _Q_MIN_ARR, _Q_MAX_ARR, _Q_MIN_TOL_ARR, _Q_MAX_TOL_ARR
     if _Q_MIN_ARR is None:
         _Q_MIN_ARR, _Q_MAX_ARR = get_q_limit_arrays(np)
         _Q_MIN_TOL_ARR, _Q_MAX_TOL_ARR = _Q_MIN_ARR - 1e-12, _Q_MAX_ARR + 1e-12
-        for arr in (_Q_MIN_TOL_ARR, _Q_MAX_TOL_ARR):
-            arr.setflags(write=False)
+        for arr in (_Q_MIN_TOL_ARR, _Q_MAX_TOL_ARR): arr.setflags(write=False)
     return _Q_MIN_ARR, _Q_MAX_ARR, _Q_MIN_TOL_ARR, _Q_MAX_TOL_ARR
-
 def _as_vec6(val, msg, *, allow_scalar=False, positive=False):
     if val is None or isinstance(val, _RAW_REJECT_TYPES): raise ValueError(msg)
     if allow_scalar and isinstance(val, (int, float)): arr = np.full(6, float(val), dtype=np.float64)
@@ -36,7 +27,6 @@ def _as_vec6(val, msg, *, allow_scalar=False, positive=False):
         except (TypeError, ValueError) as exc: raise ValueError(msg) from exc
     if arr.shape != _SIX_TUPLE or not np.isfinite(arr).all() or (positive and np.any(arr <= 0.0)): raise ValueError(msg)
     return arr
-
 def __getattr__(name):
     if name in ("_Q_MIN_ARR", "_Q_MAX_ARR", "_Q_MIN_TOL_ARR", "_Q_MAX_TOL_ARR"):
         _get_manual_limit_arrays()
@@ -45,13 +35,11 @@ def __getattr__(name):
         from .trajectory import to_segments
         return to_segments
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 def _scurve_cruise_u(w_norm, ramp_frac=0.18):
     """Normalized C2 S-Curve with constant-speed cruise phase: u(0)=0, u(1)=1, v(0)=a(0)=v(1)=a(1)=0."""
     w_c = np.clip(np.asarray(w_norm, dtype=np.float64), 0.0, 1.0)
     r = float(np.clip(ramp_frac, 0.05, 0.5))
-    if r >= 0.499999:
-        u = w_c * w_c * w_c * (10.0 + w_c * (-15.0 + 6.0 * w_c))
+    if r >= 0.499999: u = w_c * w_c * w_c * (10.0 + w_c * (-15.0 + 6.0 * w_c))
     else:
         inv_r = 1.0 / r
         xi_a, xi_d = np.clip(w_c * inv_r, 0.0, 1.0), np.clip((1.0 - w_c) * inv_r, 0.0, 1.0)
@@ -63,44 +51,36 @@ def _scurve_cruise_u(w_norm, ramp_frac=0.18):
         if w_c[0] <= 0.0: u[0] = 0.0
         if w_c[-1] >= 1.0: u[-1] = 1.0
     return u
-
 def _adaptive_scurve_min_dur_and_ramp(delta, rate, accel, floor_dur=0.04, *, active_mask=None, _sqrt=math.sqrt):
     """Compute analytical minimum C2 S-Curve Cruise duration & optimal ramp_frac in [0.06, 0.50] across 6 axes."""
     active = (delta > 0) if active_mask is None else active_mask
-    if not np.any(active):
-        return (float(floor_dur), lambda _t: 0.50)
+    if not np.any(active): return (float(floor_dur), lambda _t: 0.50)
     d_a = delta[active].astype(np.float64)
     r_a = np.maximum(rate[active].astype(np.float64), 1e-09)
     a_a = np.maximum(accel[active].astype(np.float64), 1e-09)
     t_q = float(np.maximum(1.875 * d_a / r_a, np.sqrt(5.7735026919 * d_a / a_a)).max())
     t_c = float(np.maximum(d_a / (0.94 * r_a), d_a / r_a + 1.875 * (r_a / a_a)).max())
     t_opt = max(float(floor_dur), min(t_q, t_c))
-
     def _ramp_at(T_cur):
         t_use = max(float(T_cur), 1e-09)
         r_hi_v = min(0.50, float((1.0 - d_a / (r_a * t_use)).min()))
         c_q_a = float((5.7735026919 * d_a / (a_a * t_use * t_use)).max())
-        if r_hi_v >= 0.499999 and c_q_a <= 1.0 + 1e-09:
-            return 0.50
+        if r_hi_v >= 0.499999 and c_q_a <= 1.0 + 1e-09: return 0.50
         c_a = float((1.875 * d_a / (a_a * t_use * t_use)).max())
         if c_a <= 0.25:
             r_lo_a = max(0.06, 0.5 * (1.0 - _sqrt(max(0.0, 1.0 - 4.0 * c_a))))
             r_up = min(0.50, max(0.06, r_hi_v))
             return 0.5 * (r_lo_a + r_up) if r_lo_a <= r_up else min(0.50, r_lo_a)
         return 0.50
-
     return (t_opt, _ramp_at)
-
 def _raise_hw_cap_error(ax, val, cap, ppr, inv_ppr, allow_above_hardware, kind_vi, unit_rps, unit_step):
     desc = f'trần PVT {ppr:g} PPR ({cap * inv_ppr:.6g} {unit_rps}, {cap:.0f} {unit_step})' if allow_above_hardware else f'trần firmware {cap * inv_ppr:.6g} {unit_rps} ({cap:.0f} {unit_step})'
     raise ValueError(f'Trục {ax + 1}: giới hạn {kind_vi} nhập {val * inv_ppr:.6g} {unit_rps} ({val:.6g} {unit_step}) vượt {desc} (Firmware STM32H7 limits); không lập lịch hoặc gửi quỹ đạo. Trần này là giới hạn phần mềm, chưa phải giới hạn driver đã đo.')
-
 def _check_manual_step_limits(rates, rate_tol_2d, al_first, al_last, al_mid):
     """Kiểm tra tốc độ bước và độ nhảy gia tốc bước biên/giữa."""
     abs_r = np.abs(rates)
     if np.any(abs_r > rate_tol_2d) or np.any(abs_r[0] > al_first) or np.any(abs_r[-1] > al_last): return False
     return len(rates) <= 1 or not np.any(np.abs(np.diff(rates, axis=0)) > al_mid)
-
 def _eval_manual_grid_bounds(dt_grid, interval_us, delta, d_steps_cont, abs_step_span, scales, vmax, amax, rate_limits, accel_limits):
     inv_dt = 1000000.0 / interval_us
     allowance = accel_limits * (interval_us * 1e-6) + inv_dt
@@ -114,17 +94,14 @@ def _eval_manual_grid_bounds(dt_grid, interval_us, delta, d_steps_cont, abs_step
     t_deg, ramp_deg = _adaptive_scurve_min_dur_and_ramp(delta, v_lim_deg, a_lim_deg, min_dur, active_mask=delta > 1e-12)
     t_st, _ = _adaptive_scurve_min_dur_and_ramp(d_steps_cont, eff_d1 / dt_grid, eff_d2 / (dt_grid * dt_grid), min_dur, active_mask=active_axes)
     return inv_dt, allowance_tol, v_lim_deg, a_lim_deg, max(min_dur, t_deg, t_st), ramp_deg
-
 def _check_var_dt_step_limits(targ_m, us_arr, accel_limits, rate_tol_2d):
     inv_u = 1000000.0 / us_arr[:, None]
     al_u = accel_limits[None, :] * (us_arr[:, None] * 1e-6) + inv_u + 1e-9
     return _check_manual_step_limits(np.diff(targ_m, axis=0) * inv_u, rate_tol_2d, al_u[0], al_u[-1], al_u[1:])
-
 def _pack_manual_out(t_arr, q_arr, targets_arr, us_iter):
     q_cols = q_arr.T.tolist()
     s_cols = targets_arr[1:].T.tolist()
     return list(zip(t_arr.tolist(), *q_cols)), list(zip(us_iter, zip(*s_cols)))
-
 def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0, 60.0), amax=(120.0, 120.0, 120.0, 180.0, 180.0, 240.0), *, motor_rate_steps=50000, motor_accel_steps=20000, pulses_per_rev=None, motor_ppr=None, allow_above_hardware=False, fine_pvt_grid=False, clamp_to_hardware: bool = True, allow_recovery_from_oob: bool = False):
     """Plan bounded 6-axis manual motion on a 20 ms grid with micro-jog safety and 0 pulse drift."""
     _q_min_arr, _q_max_arr, _q_min_tol, _q_max_tol = _get_manual_limit_arrays()
@@ -133,11 +110,9 @@ def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0
     current, target, scales = (_as_vec6(v, _m6) for v in (current, target, scales))
     vmax, amax = (_as_vec6(v, _m6, allow_scalar=True) for v in (vmax, amax))
     if np.any(scales <= 0.0): raise ValueError('Tỉ số STEP/độ chạy tay phải dương cho cả 6 trục')
-    if len(bad_va := np.flatnonzero((vmax <= 0.0) | (vmax > 720.0) | (amax <= 0.0) | (amax > 2000.0))):
-        raise ValueError(f"V/A chạy tay ngoài giới hạn (Trục {', '.join(str(int(a) + 1) for a in bad_va)})")
+    if len(bad_va := np.flatnonzero((vmax <= 0.0) | (vmax > 720.0) | (amax <= 0.0) | (amax > 2000.0))): raise ValueError(f"V/A chạy tay ngoài giới hạn (Trục {', '.join(str(int(a) + 1) for a in bad_va)})")
     oob_cur_mask = (current < _q_min_tol) | (current > _q_max_tol)
-    if len(bad_q := np.flatnonzero((target < _q_min_tol) | (target > _q_max_tol) | (False if allow_recovery_from_oob else oob_cur_mask))):
-        raise ValueError(f"Vị trí chạy tay vượt giới hạn mô hình kế thừa (Trục {', '.join(str(int(a) + 1) for a in bad_q)})")
+    if len(bad_q := np.flatnonzero((target < _q_min_tol) | (target > _q_max_tol) | (False if allow_recovery_from_oob else oob_cur_mask))): raise ValueError(f"Vị trí chạy tay vượt giới hạn mô hình kế thừa (Trục {', '.join(str(int(a) + 1) for a in bad_q)})")
     oob_rec_mask = oob_cur_mask if allow_recovery_from_oob else np.zeros(6, dtype=bool)
     current, target = np.where(oob_rec_mask, current, np.clip(current, _q_min_arr, _q_max_arr)), np.clip(target, _q_min_arr, _q_max_arr)
     delta = np.abs(target - current)
@@ -150,8 +125,7 @@ def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0
     expected_total_steps = end_steps - start_steps
     abs_step_span = np.abs(expected_total_steps)
     if 0.0 < max_delta < MICRO_JOG_MIN_DO and int(abs_step_span.max()) == 0:
-        if not (max_delta <= 1e-6 or (not np.any(np.abs(current * scales - start_steps) > 1e-9) and not np.any(np.abs(target * scales - end_steps) > 1e-9))):
-            raise ValueError('Đích quá gần')
+        if not (max_delta <= 1e-6 or (not np.any(np.abs(current * scales - start_steps) > 1e-9) and not np.any(np.abs(target * scales - end_steps) > 1e-9))): raise ValueError('Đích quá gần')
     _mm = 'Giới hạn motor chạy tay phải là số dương hữu hạn'
     rate_limits, accel_limits = (_as_vec6(v, _mm, allow_scalar=True, positive=True) for v in (motor_rate_steps, motor_accel_steps))
     ppr_vec = normalize_motor_ppr(motor_ppr, name='motor_ppr chạy tay') if motor_ppr is not None else (_infer_manual_ppr_vec_from_scales(scales, MOTOR_PULSES_PER_REV) if pulses_per_rev is None else normalize_motor_ppr(pulses_per_rev, name='pulses_per_rev chạy tay'))
@@ -183,8 +157,7 @@ def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0
     elif peak_req_rate <= 45.0: dt_grid, interval_us = 0.06, 60000
     else: dt_grid, interval_us = _DT_GRID_S, _INTERVAL_US
     min_rate_for_grid = 1000000.0 / 60000.0
-    if len(low_rate := np.flatnonzero(step_active_mask & (rate_limits < min_rate_for_grid - 1e-9))):
-        raise ValueError(f"Trục {', '.join(str(int(a) + 1) for a in low_rate)}: giới hạn motor quá thấp cho lưới chạy tay 60 ms: một STEP/đoạn cần ít nhất {min_rate_for_grid:.0f} STEP/s")
+    if len(low_rate := np.flatnonzero(step_active_mask & (rate_limits < min_rate_for_grid - 1e-9))): raise ValueError(f"Trục {', '.join(str(int(a) + 1) for a in low_rate)}: giới hạn motor quá thấp cho lưới chạy tay 60 ms: một STEP/đoạn cần ít nhất {min_rate_for_grid:.0f} STEP/s")
     d_steps_cont = np.maximum(delta * scales, abs_step_span.astype(np.float64))
     _grid_bounds = lambda dg, iu: _eval_manual_grid_bounds(dg, iu, delta, d_steps_cont, abs_step_span, scales, vmax, amax, rate_limits, accel_limits)
     inv_dt, allowance_tol, v_lim_deg, a_lim_deg, duration, ramp_deg = _grid_bounds(dt_grid, interval_us)
@@ -194,14 +167,12 @@ def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0
     scales_2d, rate_tol_2d, allowance_tol_2d, has_stationary = scales[None, :], rate_tol[None, :], allowance_tol[None, :], bool(np.any(stationary_mask))
     for attempt in range(36):
         steps = max(2, round(duration * inv_dt))
-        if steps > 100000:
-            raise ValueError('Kế hoạch chạy tay vượt 100000 mẫu; chia thành hành trình nhỏ hơn')
+        if steps > 100000: raise ValueError('Kế hoạch chạy tay vượt 100000 mẫu; chia thành hành trình nhỏ hơn')
         duration = steps * dt_grid
         t = np.arange(steps + 1, dtype=np.float64) * dt_grid
         ratio = _scurve_cruise_u(t / duration, ramp_frac=ramp_deg(duration))
         q = np.clip(np.multiply((ratio - ratio[::-1])[:, None], half_delta_2d) + mid_q_2d, q_lo_eff, q_hi_eff)
-        if has_stationary:
-            q[:, stationary_mask] = q_start_quant[stationary_mask]
+        if has_stationary: q[:, stationary_mask] = q_start_quant[stationary_mask]
         q[0], q[-1] = q_start_quant, q_end_quant
         speed = np.diff(q, axis=0) * inv_dt
         next_dur = max((steps + 1) * dt_grid, duration * (1.15 if attempt < 4 else 1.25))
@@ -209,22 +180,14 @@ def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0
             duration = next_dur
             continue
         targets_f = np.rint(q * scales_2d)
-        if np.any(targets_f < -2147483648.0) or np.any(targets_f > 2147483647.0):
-            raise ValueError('STEP target outside int32')
+        if np.any(targets_f < -2147483648.0) or np.any(targets_f > 2147483647.0): raise ValueError('STEP target outside int32')
         targets = np.clip(targets_f.astype(np.int64), lo_steps_eff[None, :], hi_steps_eff[None, :])
         targets[0], targets[-1] = start_steps, end_steps
         step_deltas = np.diff(targets, axis=0)
         step_rates = step_deltas * inv_dt
         need_sub50_coalesce = bool(min_active_rate_lim < inv_dt - 1e-9 and steps > 2 and interval_us < 60000)
         fast_mask = (rate_limits >= inv_dt - 1e-9) if need_sub50_coalesce else None
-        step_ok = (
-            _check_manual_step_limits(step_rates, rate_tol_2d, allowance_tol, allowance_tol, allowance_tol_2d)
-            if fast_mask is None
-            else (not np.any(fast_mask) or _check_manual_step_limits(
-                step_rates[:, fast_mask], rate_tol_2d[:, fast_mask],
-                allowance_tol[fast_mask], allowance_tol[fast_mask], allowance_tol_2d[:, fast_mask],
-            ))
-        )
+        step_ok = (_check_manual_step_limits(step_rates, rate_tol_2d, allowance_tol, allowance_tol, allowance_tol_2d) if fast_mask is None else (not np.any(fast_mask) or _check_manual_step_limits(step_rates[:, fast_mask], rate_tol_2d[:, fast_mask], allowance_tol[fast_mask], allowance_tol[fast_mask], allowance_tol_2d[:, fast_mask],)))
         if (not step_ok) or np.any(step_deltas * expected_signs_2d < 0) or not np.array_equal(np.sum(step_deltas, axis=0), expected_total_steps):
             duration = next_dur
             continue
@@ -235,13 +198,8 @@ def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0
                 dt_cand, d_cand = acc_us + interval_us, np.abs(targets[idx_s] - last_t)
                 skip_step = False
                 if idx_s < steps and dt_cand < 60000:
-                    if need_sub50_coalesce and len(sub50_axes):
-                        skip_step = bool(
-                            np.any(d_cand[sub50_axes] * (1000000.0 / dt_cand) > rate_tol[sub50_axes])
-                            or (len(keep) >= 2 and acc_us == 0 and np.any(np.abs(targets[min(steps, idx_s + 1)] - targets[idx_s])[sub50_axes] * inv_dt > rate_tol[sub50_axes]))
-                        )
-                    else:
-                        skip_step = int(d_cand.max()) == 0
+                    if need_sub50_coalesce and len(sub50_axes): skip_step = bool(np.any(d_cand[sub50_axes] * (1000000.0 / dt_cand) > rate_tol[sub50_axes]) or (len(keep) >= 2 and acc_us == 0 and np.any(np.abs(targets[min(steps, idx_s + 1)] - targets[idx_s])[sub50_axes] * inv_dt > rate_tol[sub50_axes])))
+                    else: skip_step = int(d_cand.max()) == 0
                 if skip_step:
                     acc_us = dt_cand
                     continue
@@ -263,21 +221,17 @@ def plan_manual(current, target, scales=None, vmax=(30.0, 30.0, 30.0, 45.0, 45.0
                                     lo_u, hi_u = (u_h1, u_h2) if u_h1 <= u_h2 else (u_h2, u_h1)
                                     us_smooth[k_u - 1], us_smooth[k_u] = (lo_u, hi_u) if u_a < u_b else (hi_u, lo_u)
                                     changed_us = True
-                        if not changed_us:
-                            break
+                        if not changed_us: break
                     if _check_var_dt_step_limits(targ_m, us_smooth, accel_limits, rate_tol_2d):
                         us_m = us_smooth
                         t_m[1:] = t_m[0] + np.cumsum(us_m, dtype=np.float64) * 1e-6
-                if bool((us_m >= 2000).all() and (us_m <= 60000).all() and (us_m % 10 == 0).all()) and _check_var_dt_step_limits(targ_m, us_m, accel_limits, rate_tol_2d):
-                    return _pack_manual_out(t_m, q_m, targ_m, (int(u) for u in us_m.tolist()))
+                if bool((us_m >= 2000).all() and (us_m <= 60000).all() and (us_m % 10 == 0).all()) and _check_var_dt_step_limits(targ_m, us_m, accel_limits, rate_tol_2d): return _pack_manual_out(t_m, q_m, targ_m, (int(u) for u in us_m.tolist()))
         if need_sub50_coalesce:
             if (not use_fine_pvt) and interval_us < 60000:
                 dt_grid, interval_us = 0.06, 60000
                 inv_dt, allowance_tol, v_lim_deg, a_lim_deg, duration, ramp_deg = _grid_bounds(dt_grid, interval_us)
                 allowance_tol_2d = allowance_tol[None, :]
-            else:
-                duration = next_dur
+            else: duration = next_dur
             continue
         return _pack_manual_out(t, q, targets, _repeat(interval_us, steps))
     raise ValueError('Không tìm được lịch chạy tay trong giới hạn')
-

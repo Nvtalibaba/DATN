@@ -147,12 +147,22 @@
 #define LQR_BEMF_MIN                  (0.25f)
 #define LQR_BEMF_MAX                  (1.0f)
 #define LQR_BEMF_EPS                  (1.0e-6f)
-#define LQR_TRIM_KP_GAIN              (0.085f)
-#define LQR_TRIM_EV_GAIN              (0.15f)
-#define LQR_TRIM_ZINT_GAIN            (0.25f)
-#define LQR_TRIM_OMEGA_FRAC           (0.35f)
+#define LQR_TRIM_EP_DEADBAND_RAD      (0.0014f)
+#define LQR_INV_TRIM_EP_DEADBAND_F    (1.0f / LQR_TRIM_EP_DEADBAND_RAD)
+#define LQR_TRIM_KP_GAIN              (0.035f)
+#define LQR_TRIM_EV_GAIN              (0.06f)
+#define LQR_TRIM_EV_STOP_BOOST        (0.04f)
+#define LQR_TRIM_ZINT_GAIN            (0.05f)
+#define LQR_TRIM_INT_LIMIT            (0.02f)
+#define LQR_TRIM_INT_DECAY            (0.995f)
+#define LQR_TRIM_DOB_GAIN             (0.25f)
+#define LQR_TRIM_OMEGA_FRAC           (0.08f)
 #define LQR_TRIM_AXIS_CAP_FRAC        (0.25f)
-#define LQR_TRIM_MAX_STEP_HZ          (12000.0f)
+#define LQR_TRIM_MAX_STEP_HZ          (2000.0f)
+#define LQR_TRIM_LPF_ALPHA            (0.16f)
+#define LQR_TRIM_SLEW_ALPHA_FRAC      (0.25f)
+#define LQR_TRIM_DIR_CLAMP_FRAC       (0.92f)
+#define LQR_TRIM_IDLE_DECAY           (0.85f)
 #define LQR_PVT_PRIMARY_AXES          (3U)
 #define LQR_Q46_SHIFT_BITS            (12U)
 #define LQR_Q46_PER_STEP_S_SHIFTED_F  (42949.67296f)
@@ -314,6 +324,12 @@ typedef struct {
     uint16_t               wcet_last_us, wcet_max_us, res_guard_permille;
     float                  diag_tau_nm[LQR_ENC_VIB_AXES], diag_enc_err_deg[LQR_ENC_VIB_AXES];
     float                  diag_w_trim_deg_s[LQR_ENC_VIB_AXES];
+    float                  w_trim_lpf[LQR_ENC_VIB_AXES];
+    float                  w_trim_int[LQR_ENC_VIB_AXES];
+    float                  shaper_w_lpf[LQR_ENC_VIB_AXES];
+    float                  shaper_trim_int_steps[LQR_ENC_VIB_AXES];
+    int32_t                trim_consumed_ext[LQR_ENC_VIB_AXES];
+    bool                   trim_consumed_ext_valid;
     float                  diag_peak_freq_hz[LQR_ENC_VIB_AXES];
 
     /* Q31 Input Shaper metadata (ring hoisted to g_shaper_ring -> g_ctx stays compact < 2.7 KB) */
@@ -395,6 +411,9 @@ typedef struct {
     float           obs_al_lo[LQR_ENC_VIB_AXES], obs_al_d[LQR_ENC_VIB_AXES];
     float           obs_be_lo[LQR_ENC_VIB_AXES], obs_be_d[LQR_ENC_VIB_AXES];
     float           trim_kp_lo[LQR_ENC_VIB_AXES], trim_kp_hi[LQR_ENC_VIB_AXES];
+    float           trim_w_max[LQR_ENC_VIB_AXES], trim_dw_max[LQR_ENC_VIB_AXES];
+    float           trim_q46_scale[LQR_ENC_VIB_AXES];
+    float           trim_dir_lo[LQR_ENC_VIB_AXES], trim_dir_inv_span[LQR_ENC_VIB_AXES];
     float           inv_omega_sched[LQR_ENC_VIB_AXES], inv_omega_max[LQR_ENC_VIB_AXES];
     float           inv_alpha_max[LQR_ENC_VIB_AXES], inv_omega_safe[LQR_ENC_VIB_AXES];
     float           inv_gearbox_ks[LQR_ENC_VIB_AXES], torsion_s_hom[LQR_ENC_VIB_AXES];
@@ -1113,10 +1132,12 @@ static LQR_NOINLINE void shaper_build_mode_taps(lqr_shaper_taps_t *dst, uint8_t 
     shaper_finalize_taps(dst, delays, weights, count);
 }
 
+#define LQR_SHAPER_ONLY_KP_F       (35.0f)
+#define LQR_SHAPER_ONLY_LPF_ALPHA  (0.35f)
+
 static inline bool shaper_is_enabled_now(void) {
-    return (g_ctx.mode == LQR_MODE_LQR_ENC_VIB) &&
-           ((g_ctx.lqr_flags & LQR_FLAG_ZVD) != 0U) &&
-           ((g_ctx.vib_flags & VIB_FLAG_SHAPER) != 0U) &&
+    /* v522: Shaper runs 100% independently of LQR mode (works in both (0,1) and (1,1)). */
+    return ((g_ctx.vib_flags & VIB_FLAG_SHAPER) != 0U) &&
            (g_ctx.shaper_mode >= VIB_MODE_ZV) &&
            (g_ctx.shaper_mode <= VIB_MODE_2MODE);
 }
@@ -1219,7 +1240,7 @@ static void vib_diag_reset(void) {
     g_ctx.vib_hpf_primed = false; g_ctx.vib_goertzel_ready = false; g_ctx.vib_sample_count = 0U;
 }
 
-static LQR_ITCM_OS LQR_NOINLINE void vib_goertzel_finalize_itcm_os(uint32_t ax, bool full_window_ready) {
+static LQR_NOINLINE void vib_goertzel_finalize_itcm_os(uint32_t ax, bool full_window_ready) {
     float *const q1r = g_ctx.goertzel_q1[ax];
     float *const q2r = g_ctx.goertzel_q2[ax];
     const float *const gc = g_ctx.goertzel_coeff;
@@ -1242,7 +1263,7 @@ static LQR_ITCM_OS LQR_NOINLINE void vib_goertzel_finalize_itcm_os(uint32_t ax, 
     g_ctx.goertzel_n[ax] = 0U;
 }
 
-static LQR_ITCM_OS LQR_NOINLINE void vib_diag_update(const float enc_err_deg[LQR_ENC_VIB_AXES]) {
+static LQR_NOINLINE void vib_diag_update(const float enc_err_deg[LQR_ENC_VIB_AXES]) {
     float y_hp_arr[LQR_ENC_VIB_AXES];
     uint8_t nz_mask = 0U;
 
@@ -1355,14 +1376,21 @@ static inline LQR_ALWAYS_INLINE uint16_t campbell_band_mask(float base, float lo
     return m;
 }
 
-/* F31A-02 + F41A-06: Shared band scanner -> -O2 hot ITCM, O(1) full-block fast-path, 0 ULP exact fallback */
-static LQR_HOT_ITCM_O2 LQR_NOINLINE uint16_t campbell_scan_itcm_os(
+static inline void campbell_accum_margin(float base, float mid, float inv_hw, float *min_margin) {
+    const float *const af = g_dtcm_ctrl.campbell_alpha_f;
+    for (uint32_t c = 0U; c < LQR_CAMPBELL_CAND_COUNT; ++c) {
+        const float m = fabsf((af[c] * base) - mid) * inv_hw;
+        min_margin[c] = fminf(min_margin[c], m);
+    }
+}
+
+/* F51B-01/06 (C31A Option B): Flash .text (I-Cache warm, 0 ITCM veneers) + shared margin helper */
+static LQR_NOINLINE uint16_t campbell_scan_itcm_os(
     const float dq_ref[LQR_ENC_VIB_AXES], float *min_margin) {
     uint16_t blocked_mask = 0U;
     const float min_mlo = g_ctx.campbell_min_mode_lo, max_mhi = g_ctx.campbell_max_mode_hi;
     const float *const mode_f  = g_ctx.campbell_mode_f,  *const mode_ib = g_ctx.campbell_mode_inv_bw;
     const float *const mode_lo = g_ctx.campbell_mode_lo, *const mode_hi = g_ctx.campbell_mode_hi;
-    const float *const af = g_dtcm_ctrl.campbell_alpha_f;
 
     for (uint32_t ax = 0U; ax < LQR_CAMPBELL_STRUCT_AXES; ++ax) {
         const float w_abs = fabsf(dq_ref[ax]);
@@ -1382,13 +1410,7 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE uint16_t campbell_scan_itcm_os(
                     blocked_mask |= campbell_band_mask(vd, lo, hi);
                     if (blocked_mask == 0x3FFFU) { return 0x3FFFU; }
                 } else {
-                    const float mid = g_dtcm_ctrl.avoid_band_mid[ax][bi];
-                    for (uint32_t c = 0U; c < LQR_CAMPBELL_CAND_COUNT; c += 2U) {
-                        const float m0 = fabsf((af[c] * vd) - mid) * ih;
-                        const float m1 = fabsf((af[c + 1U] * vd) - mid) * ih;
-                        min_margin[c] = fminf(min_margin[c], m0);
-                        min_margin[c + 1U] = fminf(min_margin[c + 1U], m1);
-                    }
+                    campbell_accum_margin(vd, g_dtcm_ctrl.avoid_band_mid[ax][bi], ih, min_margin);
                 }
             }
         }
@@ -1404,13 +1426,7 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE uint16_t campbell_scan_itcm_os(
                         blocked_mask |= campbell_band_mask(fb, lo, hi);
                         if (blocked_mask == 0x3FFFU) { return 0x3FFFU; }
                     } else {
-                        const float mid = mode_f[mi];
-                        for (uint32_t c = 0U; c < LQR_CAMPBELL_CAND_COUNT; c += 2U) {
-                            const float m0 = fabsf((af[c] * fb) - mid) * ib;
-                            const float m1 = fabsf((af[c + 1U] * fb) - mid) * ib;
-                            min_margin[c] = fminf(min_margin[c], m0);
-                            min_margin[c + 1U] = fminf(min_margin[c + 1U], m1);
-                        }
+                        campbell_accum_margin(fb, mode_f[mi], ib, min_margin);
                     }
                 }
             }
@@ -1419,7 +1435,7 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE uint16_t campbell_scan_itcm_os(
     return blocked_mask;
 }
 
-static LQR_HOT_ITCM_O2 LQR_NOINLINE uint16_t campbell_fallback_itcm_os(const float dq_ref[LQR_ENC_VIB_AXES]) {
+static LQR_NOINLINE uint16_t campbell_fallback_itcm_os(const float dq_ref[LQR_ENC_VIB_AXES]) {
     float min_margin[LQR_CAMPBELL_CAND_COUNT];
     for (uint32_t c = 0U; c < LQR_CAMPBELL_CAND_COUNT; ++c) { min_margin[c] = 1.0e6f; }
     (void)campbell_scan_itcm_os(dq_ref, min_margin);
@@ -1434,7 +1450,7 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE uint16_t campbell_fallback_itcm_os(const flo
     return best_fallback;
 }
 
-static LQR_ITCM_OS LQR_NOINLINE uint16_t campbell_compute_permille(const float dq_ref[LQR_ENC_VIB_AXES]) {
+static LQR_NOINLINE uint16_t campbell_compute_permille(const float dq_ref[LQR_ENC_VIB_AXES]) {
     const uint16_t blocked_mask = campbell_scan_itcm_os(dq_ref, NULL);
     const uint32_t free_mask = (~(uint32_t)blocked_mask) & 0x3FFFU;
     if (free_mask != 0U) {
@@ -1525,6 +1541,14 @@ static LQR_NOINLINE void update_axis_scale_dtcm_cold(const uint16_t motor_ppr[LQ
         g_dtcm_ctrl.rad_per_step[ax] = LQR_TWO_PI_F / spr_f;
         g_dtcm_ctrl.steps_per_rad[ax] = spr_f / LQR_TWO_PI_F;
         g_dtcm_ctrl.rad_per_common[ax] = LQR_TWO_PI_F / (spr_f * (float)cpr);
+        g_dtcm_ctrl.trim_w_max[ax] = fminf(
+            LQR_TRIM_OMEGA_FRAC * LQR_OMEGA_MAX_STM32[ax],
+            fminf(LQR_TRIM_MAX_STEP_HZ, LQR_TRIM_AXIS_CAP_FRAC * LQR_STEP_LIMIT_STD_HZ) *
+                g_dtcm_ctrl.rad_per_step[ax]);
+        g_dtcm_ctrl.trim_q46_scale[ax] = g_dtcm_ctrl.steps_per_rad[ax] * LQR_Q46_PER_STEP_S_SHIFTED_F;
+        g_dtcm_ctrl.trim_dir_lo[ax] = fminf(40.0f * g_dtcm_ctrl.rad_per_step[ax], 0.003f);
+        const float dir_hi = fminf(200.0f * g_dtcm_ctrl.rad_per_step[ax], 0.015f);
+        g_dtcm_ctrl.trim_dir_inv_span[ax] = 1.0f / fmaxf(dir_hi - g_dtcm_ctrl.trim_dir_lo[ax], 1.0e-5f);
 
         const uint32_t frz_u32 = (((uint32_t)LQR_ENC_ANCHOR_MOVE_COUNTS * ppr) + (cpr >> 1U)) / cpr;
         const uint32_t frz_eff = (frz_u32 < 1U) ? 1U : frz_u32;
@@ -1758,6 +1782,7 @@ void lqr_enc_vib_init(void) {
         g_dtcm_ctrl.tau_cap_nm[ax]      = fminf(LQR_TAU_LIMIT_NM[ax], LQR_TAU_DATASHEET_TR_NM[ax]);
         g_dtcm_ctrl.dob_lim_nm[ax]      = LQR_DOB_TAU_LIMIT_FRAC * g_dtcm_ctrl.tau_cap_nm[ax];
         g_dtcm_ctrl.inv_dob_denom_cap[ax] = 1.0f / fmaxf(LQR_M_KD_CAP_KGM2[ax] * LQR_DOB_VEL_K, LQR_DOB_VEL_MIN_DENOM);
+        g_dtcm_ctrl.trim_dw_max[ax]     = (LQR_TRIM_SLEW_ALPHA_FRAC * LQR_TS_S) * LQR_ALPHA_MAX_STM32[ax];
         const float veps_scale = (ax == 0U) ? LQR_V514_J1_LUGRE_VEPS_SCALE : LQR_V508_LUGRE_VEPS_SCALE;
         lqr_fric_axis_t *const fp = &g_dtcm_ctrl.fric_ax[ax];
         fp->inv_vs = 1.0f / LQR_V505_LUGRE_VS[ax]; fp->inv_veps = 1.0f / (LQR_V505_LUGRE_VEPS[ax] * veps_scale);
@@ -1805,13 +1830,35 @@ void lqr_enc_vib_reset_tracking(const int32_t origin_steps[LQR_ENC_VIB_AXES],
     g_ctx.res_guard_permille = LQR_CAMPBELL_PERMILLE_MAX;
     g_ctx.wcet_max_us = 0U;
     for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
-        g_ctx.diag_tau_nm[ax] = 0.0f; g_ctx.diag_enc_err_deg[ax] = 0.0f; g_ctx.diag_w_trim_deg_s[ax] = 0.0f;
+        g_ctx.diag_tau_nm[ax] = 0.0f; g_ctx.diag_enc_err_deg[ax] = 0.0f;
+        g_ctx.diag_w_trim_deg_s[ax] = 0.0f; g_ctx.w_trim_lpf[ax] = 0.0f; g_ctx.w_trim_int[ax] = 0.0f;
+        g_ctx.shaper_w_lpf[ax] = 0.0f; g_ctx.shaper_trim_int_steps[ax] = 0.0f; g_ctx.trim_consumed_ext[ax] = 0;
     }
+    g_ctx.trim_consumed_ext_valid = false;
     g_ctx.last_is_moving = false;
     g_ctx.prev_trim_enabled = false;
     lqr_clear_shaper_tail_state();
     align_observer_bumpless(origin_steps, enc_rel64);
     vib_diag_reset();
+}
+
+void lqr_enc_vib_soft_stop_hold(const int32_t origin_steps[LQR_ENC_VIB_AXES],
+                                const int64_t enc_rel64[LQR_ENC_VIB_AXES]) {
+    lqr_ensure_ready();
+    /* v521 F51A-06: Preserve enc_alive_mask on healthy axes, enc_fault_mask, enc_ever_alive_mask & diag_enc_err_deg */
+    g_ctx.enc_alive_mask &= (uint8_t)(~g_ctx.enc_fault_mask);
+    g_ctx.catchup_hold_mask = 0U;
+    g_ctx.step_dt_ticks = 1U;
+    g_ctx.res_guard_permille = LQR_CAMPBELL_PERMILLE_MAX;
+    for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
+        g_ctx.diag_w_trim_deg_s[ax] = 0.0f; g_ctx.w_trim_lpf[ax] = 0.0f; g_ctx.w_trim_int[ax] = 0.0f;
+        g_ctx.shaper_w_lpf[ax] = 0.0f; g_ctx.shaper_trim_int_steps[ax] = 0.0f; g_ctx.trim_consumed_ext[ax] = 0;
+    }
+    g_ctx.trim_consumed_ext_valid = false;
+    g_ctx.last_is_moving = false;
+    g_ctx.prev_trim_enabled = false;
+    lqr_clear_shaper_tail_state();
+    align_observer_bumpless(origin_steps, enc_rel64);
 }
 
 void lqr_enc_vib_sync_origin_ex(const int32_t enc_origin_steps[LQR_ENC_VIB_AXES],
@@ -1860,14 +1907,23 @@ bool lqr_enc_vib_apply_lqr_config_ex(const lqr_config_wire_t *cfg,
     }
     lqr_recompute_eff_gains_cold();
     if (prev_mode != g_ctx.mode) { g_ctx.wcet_max_us = 0U; }
+    if ((prev_mode != g_ctx.mode) || ((g_ctx.lqr_flags & LQR_FLAG_ENC_FB) == 0U)) {
+        (void)memset(g_ctx.w_trim_lpf, 0, sizeof(g_ctx.w_trim_lpf));
+        (void)memset(g_ctx.w_trim_int, 0, sizeof(g_ctx.w_trim_int));
+    }
     if (was_shaper_en != shaper_is_enabled_now()) { shaper_update_active_bumpless(true, is_stationary); }
-    if (g_ctx.mode < LQR_MODE_LQR_ENC) { lqr_clear_shaper_tail_state(); }
+    if ((g_ctx.mode < LQR_MODE_LQR_ENC) && !shaper_is_enabled_now() && (g_ctx.shaper.xfade_rem == 0U)) {
+        lqr_clear_shaper_tail_state();
+    }
 
-    /* F41B-07 / Q41-05: Cold observer/health/shaper wipe ONLY when genuinely stationary (never mid-PAUSE) */
+    /* F41B-07 / Q41-05 / M51-02 / Q51-02: Cold wipe ONLY when stationary; NEVER silently clear enc_fault_mask */
     if (is_stationary && !g_ctx.last_is_moving) {
+        const uint8_t prev_flt = g_ctx.enc_fault_mask;
         lqr_clear_shaper_tail_state();
         const bool cl_enc = (g_ctx.mode >= LQR_MODE_LQR_ENC) && ((g_ctx.lqr_flags & LQR_FLAG_ENC_FB) != 0U);
         reset_enc_health_cold(cl_enc);
+        g_ctx.enc_fault_mask = prev_flt;
+        g_ctx.enc_alive_mask &= (uint8_t)(~prev_flt);
         align_observer_bumpless(nom_steps, enc_rel64);
     }
     return true;
@@ -1979,14 +2035,15 @@ typedef struct {
     float   q_meas[LQR_ENC_VIB_AXES], sig[LQR_ENC_VIB_AXES], dq_damp_fb[LQR_ENC_VIB_AXES];
     float   tau_nn[LQR_ENC_VIB_AXES], m6[LQR_ENC_VIB_AXES][LQR_ENC_VIB_AXES];
     float   g6[LQR_ENC_VIB_AXES], g6_ref[LQR_ENC_VIB_AXES], m_ddq_arr[LQR_ENC_VIB_AXES];
-    float   w_trim_rad_s[LQR_ENC_VIB_AXES], ref_frac[LQR_ENC_VIB_AXES];
+    float   w_trim_rad_s[LQR_ENC_VIB_AXES], ref_frac[LQR_ENC_VIB_AXES], d_ref_frac[LQR_ENC_VIB_AXES];
     int32_t nom_step_delta[LQR_ENC_VIB_AXES];
     bool    axis_enc_alive[LQR_ENC_VIB_AXES];
     bool    ddq_any_nz;
 } lqr_step_work_t;
 
 static LQR_NOINLINE void lqr_step_mode_off_cold(const float q_ref[LQR_ENC_VIB_AXES],
-                                                const float dq_ref[LQR_ENC_VIB_AXES]) {
+                                                const float dq_ref[LQR_ENC_VIB_AXES],
+                                                bool keep_shaper) {
     for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
         g_ctx.lqr_st.q_hat[ax] = q_ref[ax];  g_ctx.lqr_st.dq_hat[ax] = dq_ref[ax];
         g_ctx.lqr_st.dq_prev[ax] = dq_ref[ax]; g_ctx.lqr_st.acc_filt[ax] = 0.0f; g_ctx.lqr_st.ev_filt[ax] = 0.0f;
@@ -1995,13 +2052,81 @@ static LQR_NOINLINE void lqr_step_mode_off_cold(const float q_ref[LQR_ENC_VIB_AX
         g_ctx.lqr_st.d_hat_sag_nm[ax] = decay_to_zero_f32(g_ctx.lqr_st.d_hat_sag_nm[ax], LQR_ENC_FAULT_DECAY);
         g_ctx.lqr_st.tau_prev_nm[ax] = LQR_G_HOME_NM[ax];
         g_ctx.ekf_q_hat[ax] = q_ref[ax]; g_ctx.ekf_dq_hat[ax] = dq_ref[ax]; g_ctx.ekf_d_acc[ax] = 0.0f;
-        g_ctx.diag_tau_nm[ax] = 0.0f; g_ctx.diag_w_trim_deg_s[ax] = 0.0f;
+        g_ctx.diag_tau_nm[ax] = 0.0f;
+        g_ctx.w_trim_lpf[ax] = 0.0f; g_ctx.w_trim_int[ax] = 0.0f;
+        if (!keep_shaper) {
+            g_ctx.diag_w_trim_deg_s[ax] = 0.0f;
+            g_ctx.shaper_w_lpf[ax] = 0.0f;
+            g_ctx.shaper_trim_int_steps[ax] = 0.0f;
+        }
     }
     reset_v505_blend_states_cold();
     g_ctx.lqr_st.tick_count++;
     notch_reset_all_states();
-    lqr_clear_shaper_tail_state();
-    g_ctx.res_guard_permille = LQR_CAMPBELL_PERMILLE_MAX;
+    if (!keep_shaper) {
+        g_ctx.trim_consumed_ext_valid = false;
+        lqr_clear_shaper_tail_state();
+    }
+}
+
+/* v522: Open-loop Input-Shaper-Only velocity tracker (mode=OFF + shaper=ON, Flash .text +0 B ITCM).
+ * Tracks shaped trajectory q_sh = q_nom + ref_frac relative to q_cmd_total = q_nom + trim_consumed
+ * with zero MLP/LQR/DOB/encoder feedback so it never fights servo drivers. */
+static LQR_NOINLINE void lqr_step_shaper_only_cold(
+    const lqr_step_work_t *w,
+    bool permitted,
+    bool moving,
+    int64_t out_trim_vel_q46[LQR_ENC_VIB_AXES]) {
+    const bool active_now = permitted && (moving || g_ctx.shaper_tail_active);
+    float max_abs_err = 0.0f;
+    for (uint32_t i = 0U; i < LQR_ENC_VIB_AXES; ++i) {
+        const float trim_cons_i = g_ctx.trim_consumed_ext_valid
+            ? (float)g_ctx.trim_consumed_ext[i]
+            : g_ctx.shaper_trim_int_steps[i];
+        const float e_sh_steps = w->ref_frac[i] - trim_cons_i;
+        max_abs_err = fmaxf(max_abs_err, fabsf(e_sh_steps));
+        if (active_now) {
+            const float rps = g_dtcm_ctrl.rad_per_step[i];
+            const float max_trim = g_dtcm_ctrl.trim_w_max[i];
+            const float dq_sh_minus_nom = (w->d_ref_frac[i] * LQR_INV_TS_F) * rps;
+            const float q_err_sh = e_sh_steps * rps;
+            float w_tgt = clamp_f32(
+                sanitize_f32(dq_sh_minus_nom + (LQR_SHAPER_ONLY_KP_F * q_err_sh)),
+                -max_trim, max_trim);
+            const float dq_nom_i = ((float)w->nom_step_delta[i] * LQR_INV_TS_F) * rps;
+            const float adq = fabsf(dq_nom_i);
+            const float a_dir = clamp_f32(
+                (adq - g_dtcm_ctrl.trim_dir_lo[i]) * g_dtcm_ctrl.trim_dir_inv_span[i], 0.0f, 1.0f);
+            const float opp_lim = (max_trim * (1.0f - a_dir)) + ((LQR_TRIM_DIR_CLAMP_FRAC * adq) * a_dir);
+            if ((dq_nom_i > 0.0f) && (w_tgt < -opp_lim))     { w_tgt = -opp_lim; }
+            else if ((dq_nom_i < 0.0f) && (w_tgt > opp_lim)) { w_tgt = opp_lim; }
+            const float w_prev = g_ctx.shaper_w_lpf[i];
+            float w_out = clamp_f32(
+                sanitize_f32(w_prev + (LQR_SHAPER_ONLY_LPF_ALPHA * (w_tgt - w_prev))),
+                -max_trim, max_trim);
+            if ((fabsf(w_out) < LQR_ZERO_SNAP_EPS) &&
+                (fabsf(w->ref_frac[i]) < 0.05f) && (fabsf(e_sh_steps) < 0.05f)) {
+                w_out = 0.0f;
+            }
+            g_ctx.shaper_w_lpf[i] = w_out;
+            g_ctx.diag_w_trim_deg_s[i] = w_out * LQR_RAD_TO_DEG_F;
+            g_ctx.shaper_trim_int_steps[i] = sanitize_f32(
+                trim_cons_i + ((w_out * g_dtcm_ctrl.steps_per_rad[i]) * LQR_TS_S));
+            if (out_trim_vel_q46 != NULL) {
+                out_trim_vel_q46[i] =
+                    (int64_t)(int32_t)(w_out * g_dtcm_ctrl.trim_q46_scale[i]) * (1LL << LQR_Q46_SHIFT_BITS);
+            }
+        } else {
+            g_ctx.shaper_w_lpf[i] = 0.0f;
+            g_ctx.shaper_trim_int_steps[i] = g_ctx.trim_consumed_ext_valid ? trim_cons_i : 0.0f;
+            g_ctx.diag_w_trim_deg_s[i] = 0.0f;
+            if (out_trim_vel_q46 != NULL) { out_trim_vel_q46[i] = 0LL; }
+        }
+    }
+    g_ctx.trim_consumed_ext_valid = false;
+    if (active_now && (max_abs_err >= 1.0f)) {
+        g_ctx.shaper_tail_active = true;
+    }
 }
 
 static LQR_NOINLINE void lqr_prime_ref_cold(const int32_t nom_steps[LQR_ENC_VIB_AXES],
@@ -2142,7 +2267,9 @@ static LQR_ITCM_OS LQR_NOINLINE void lqr_step_ref_itcm(
         max_abs_rf = fmaxf(max_abs_rf, fabsf(ref_frac));
 
         const int64_t d_base = (int64_t)ref_base - (int64_t)g_ctx.prev_ref_base[ax];
-        const float d_ref_steps = i64_to_f32(d_base) + (ref_frac - g_ctx.prev_ref_frac[ax]);
+        const float d_rf = ref_frac - g_ctx.prev_ref_frac[ax];
+        w->d_ref_frac[ax] = d_rf;
+        const float d_ref_steps = i64_to_f32(d_base) + d_rf;
 
         w->nom_step_delta[ax] = clamp_i64_to_i32((int64_t)nom_steps[ax] - (int64_t)g_ctx.prev_nom_steps[ax]);
         g_ctx.prev_nom_steps[ax] = nom_steps[ax];
@@ -2325,7 +2452,11 @@ static LQR_ITCM_OS LQR_NOINLINE void lqr_step_enc_fe_itcm(
         const bool alive = (!fault_now) && ((g_ctx.enc_alive_mask & ax_bit) != 0U);
         w->axis_enc_alive[ax] = alive;
         w->q_meas[ax] = (alive && enc_fb_cfg) ? q_meas_enc_ax : w->q_ref[ax];
-        g_ctx.diag_enc_err_deg[ax] = alive ? sanitize_f32(enc_err_rad * LQR_RAD_TO_DEG_F) : 0.0f;
+        if (alive || (fault_now && err_ok && ((g_ctx.enc_ever_alive_mask & ax_bit) != 0U))) {
+            g_ctx.diag_enc_err_deg[ax] = sanitize_f32(enc_err_rad * LQR_RAD_TO_DEG_F);
+        } else if (!fault_now) {
+            g_ctx.diag_enc_err_deg[ax] = 0.0f;
+        }
     }
 }
 
@@ -2666,33 +2797,134 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE void lqr_step_dob_ctrl_itcm(
 
         if (!alive_i || !enc_fb_flag) {
             w->w_trim_rad_s[i] = 0.0f;
+            g_ctx.w_trim_int[i] = decay_to_zero_f32(g_ctx.w_trim_int[i], LQR_IDLE_INT_DECAY);
         } else {
+            /* v521 F51A-01..03 + F51B-02: Cascade LQR uses true tracking error ep_track (0 virtual offset leak),
+             * dedicated deadbanded w_trim_int, db_env-gated DOB (skips vdiv inside deadband), linear trim_kp
+             * (skips vsqrt), and C0 stop-damping boost ev_gain (0.06 -> 0.10). tau_cmd/SIL-03/17/J1-D 100% invariant. */
+            const float ep_track = w->q_ref[i] - st->q_hat[i];
+            const float ep_mag = fmaxf(fabsf(ep_track) - LQR_TRIM_EP_DEADBAND_RAD, 0.0f);
+            const float ep_trim = (ep_track < 0.0f) ? -ep_mag : ep_mag;
+            const float db_env = clamp_f32(ep_mag * LQR_INV_TRIM_EP_DEADBAND_F, 0.0f, 1.0f);
+            if (trim_enabled_global) {
+                if (ep_trim != 0.0f) {
+                    g_ctx.w_trim_int[i] = clamp_f32(
+                        sanitize_f32(g_ctx.w_trim_int[i] + (ep_trim * LQR_TS_S)),
+                        -LQR_TRIM_INT_LIMIT, LQR_TRIM_INT_LIMIT);
+                } else {
+                    g_ctx.w_trim_int[i] = decay_to_zero_f32(g_ctx.w_trim_int[i], LQR_TRIM_INT_DECAY);
+                }
+            } else {
+                g_ctx.w_trim_int[i] = decay_to_zero_f32(g_ctx.w_trim_int[i], LQR_IDLE_INT_DECAY);
+            }
             float dob_vel_comp = 0.0f;
-            if (fabsf(d_hat_i) > LQR_ZERO_SNAP_EPS) {
+            if ((db_env > 0.0f) && (fabsf(d_hat_i) > LQR_ZERO_SNAP_EPS)) {
                 dob_vel_comp = (w->m6[i][i] >= g_dtcm_ctrl.m_kp_cap[i])
                     ? (d_hat_i * g_dtcm_ctrl.inv_dob_denom_cap[i])
                     : (d_hat_i / fmaxf(m_cap_i * LQR_DOB_VEL_K, LQR_DOB_VEL_MIN_DENOM));
             }
-            const float trim_kp_i = (s_sched == 0.0f)
-                ? g_dtcm_ctrl.trim_kp_lo[i]
-                : ((s_sched >= 1.0f)
-                    ? g_dtcm_ctrl.trim_kp_hi[i]
-                    : (LQR_TRIM_KP_GAIN * sqrtf(fmaxf(kp_eff, 0.0f))));
-            const float w_trim = (trim_kp_i * ep) + (LQR_TRIM_EV_GAIN * st->ev_filt[i]) +
-                                 (LQR_TRIM_ZINT_GAIN * st->z_int[i]) + dob_vel_comp;
-            const float max_trim = LQR_TRIM_OMEGA_FRAC * g_dtcm_ctrl.omega_max[i];
+            const float trim_kp_i = g_dtcm_ctrl.trim_kp_lo[i] +
+                                    (s_sched * (g_dtcm_ctrl.trim_kp_hi[i] - g_dtcm_ctrl.trim_kp_lo[i]));
+            const float s_stop = clamp_f32((0.05f - fabsf(dq_ref_i)) * 25.0f, 0.0f, 1.0f);
+            const float ev_gain_i = LQR_TRIM_EV_GAIN + (LQR_TRIM_EV_STOP_BOOST * s_stop);
+            const float w_trim = (trim_kp_i * ep_trim) + (ev_gain_i * st->ev_filt[i]) +
+                                 (LQR_TRIM_ZINT_GAIN * g_ctx.w_trim_int[i]) +
+                                 ((LQR_TRIM_DOB_GAIN * db_env) * dob_vel_comp);
+            const float max_trim = g_dtcm_ctrl.trim_w_max[i];
             w->w_trim_rad_s[i] = clamp_f32(sanitize_f32(w_trim), -max_trim, max_trim);
         }
     }
     st->tick_count++;
 }
 
-LQR_ITCM_OS void lqr_enc_vib_step_1khz(const int32_t nom_steps[LQR_ENC_VIB_AXES],
+/* F51B-01 (C31A Option B): Single Flash->ITCM hot core per 1 ms tick (0 hot veneers, ITCM <= 45%) */
+static LQR_ITCM_OS LQR_NOINLINE bool lqr_enc_vib_step_hot_itcm(
+    const int32_t nom_steps[LQR_ENC_VIB_AXES],
+    const int64_t enc_rel64[LQR_ENC_VIB_AXES],
+    uint32_t enc_move_flags,
+    bool permitted,
+    bool moving,
+    lqr_step_work_t *w,
+    int64_t out_trim_vel_q46[LQR_ENC_VIB_AXES]) {
+    lqr_step_ref_itcm(nom_steps, moving, w);
+    if (enc_rel64 != NULL) {
+        const uint32_t enc_masks = lqr_step_enc_health_itcm(enc_rel64, enc_move_flags, w->nom_step_delta);
+        lqr_step_enc_fe_itcm(nom_steps, enc_move_flags, enc_masks, w);
+    } else {
+        g_ctx.step_dt_ticks = 1U; g_ctx.catchup_hold_mask = 0U;
+        for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
+            lqr_handle_enc_fault_itcm_os(ax, (uint8_t)(1U << ax));
+            w->axis_enc_alive[ax] = false; w->q_meas[ax] = w->q_ref[ax]; g_ctx.diag_enc_err_deg[ax] = 0.0f;
+        }
+    }
+
+    if (g_ctx.mode < LQR_MODE_LQR_ENC) { return false; }
+
+    /* Deep-LQR v6 Control Law (Observer, MLP, M6/G6, DOB, Torsion, LQR) */
+    const bool is_vib_mode   = (g_ctx.mode == LQR_MODE_LQR_ENC_VIB);
+    const bool en_ekf_vel    = is_vib_mode && ((g_ctx.vib_flags & VIB_FLAG_EKF_VEL) != 0U);
+    const bool en_compliance = is_vib_mode && ((g_ctx.vib_flags & VIB_FLAG_COMPLIANCE) != 0U);
+    const bool en_lugre_fric = is_vib_mode && ((g_ctx.vib_flags & VIB_FLAG_LUGRE_FRIC) != 0U);
+    const bool ekf_rising    = en_ekf_vel && (!g_ctx.prev_en_ekf);
+    g_ctx.prev_en_ekf = en_ekf_vel;
+    g_ctx.v505_comp_blend  = blend_ramp_f32(g_ctx.v505_comp_blend,  en_compliance, LQR_V505_COMP_LPF_ALPHA);
+    g_ctx.v505_lugre_blend = blend_ramp_f32(g_ctx.v505_lugre_blend, en_lugre_fric, LQR_V505_LUGRE_BLEND_ALPHA);
+
+    lqr_step_dyn_model_itcm(w, (enc_rel64 != NULL), en_ekf_vel, ekf_rising);
+    const bool trim_enabled_global = permitted && moving;
+    lqr_step_dob_ctrl_itcm(w, en_lugre_fric, permitted, trim_enabled_global);
+
+    /* Biquad Notch Filters on K1 / K2 / K3 (v522: independent of LQR mode/flags, controlled by vib_flags) */
+    const bool notch_active = ((g_ctx.vib_flags & VIB_FLAG_NOTCH) != 0U);
+    if (notch_active && trim_enabled_global) {
+        w->w_trim_rad_s[0] = sanitize_f32(biquad_step(&g_ctx.notch_k1, w->w_trim_rad_s[0]));
+        w->w_trim_rad_s[1] = sanitize_f32(biquad_step(&g_ctx.notch_k2_s1, w->w_trim_rad_s[1]));
+        w->w_trim_rad_s[2] = sanitize_f32(biquad_step(&g_ctx.notch_k3_s3,
+                                          biquad_step(&g_ctx.notch_k3_s2, biquad_step(&g_ctx.notch_k3_s1, w->w_trim_rad_s[2]))));
+    } else {
+        notch_reset_all_states();
+    }
+
+    /* v521 M51-04 + F51A-04/09: C0 Anti-DIR BEFORE LPF (0.16) + Slew-Rate Limiter -> 0 step jump, 0 DIR flip */
+    const bool enc_fb_on = ((g_ctx.lqr_flags & LQR_FLAG_ENC_FB) != 0U);
+    LQR_NO_UNROLL
+    for (uint32_t i = 0U; i < LQR_ENC_VIB_AXES; ++i) {
+        if (trim_enabled_global && w->axis_enc_alive[i] && enc_fb_on && isfinite(w->w_trim_rad_s[i])) {
+            const float w_prev = g_ctx.w_trim_lpf[i];
+            const float max_trim = g_dtcm_ctrl.trim_w_max[i];
+            const float dq_i = w->dq_ref[i];
+            const float adq = fabsf(dq_i);
+            const float a_dir = clamp_f32((adq - g_dtcm_ctrl.trim_dir_lo[i]) * g_dtcm_ctrl.trim_dir_inv_span[i], 0.0f, 1.0f);
+            const float opp_lim = (max_trim * (1.0f - a_dir)) + ((LQR_TRIM_DIR_CLAMP_FRAC * adq) * a_dir);
+            float w_tgt = clamp_f32(w->w_trim_rad_s[i], -max_trim, max_trim);
+            if ((dq_i > 0.0f) && (w_tgt < -opp_lim))     { w_tgt = -opp_lim; }
+            else if ((dq_i < 0.0f) && (w_tgt > opp_lim)) { w_tgt = opp_lim; }
+            const float dw = clamp_f32(LQR_TRIM_LPF_ALPHA * (w_tgt - w_prev),
+                                       -g_dtcm_ctrl.trim_dw_max[i], g_dtcm_ctrl.trim_dw_max[i]);
+            const float w_out = clamp_f32(sanitize_f32(w_prev + dw), -max_trim, max_trim);
+            g_ctx.w_trim_lpf[i] = w_out;
+            g_ctx.diag_w_trim_deg_s[i] = w_out * LQR_RAD_TO_DEG_F;
+            if (out_trim_vel_q46 != NULL) {
+                out_trim_vel_q46[i] =
+                    (int64_t)(int32_t)(w_out * g_dtcm_ctrl.trim_q46_scale[i]) * (1LL << LQR_Q46_SHIFT_BITS);
+            }
+        } else {
+            g_ctx.w_trim_lpf[i] = (permitted && w->axis_enc_alive[i] && enc_fb_on)
+                ? decay_to_zero_f32(g_ctx.w_trim_lpf[i], LQR_TRIM_IDLE_DECAY) : 0.0f;
+            g_ctx.diag_w_trim_deg_s[i] = 0.0f;
+            if (out_trim_vel_q46 != NULL) { out_trim_vel_q46[i] = 0LL; }
+        }
+    }
+    return true;
+}
+
+void lqr_enc_vib_step_1khz(const int32_t nom_steps[LQR_ENC_VIB_AXES],
                            const int64_t enc_rel64[LQR_ENC_VIB_AXES],
                            uint8_t enc_overrange, uint8_t motion_permitted,
                            uint8_t is_moving, uint8_t dma_pvt_mode,
                            int64_t out_trim_vel_q46[LQR_ENC_VIB_AXES],
                            uint16_t *out_res_guard_permille) {
+    (void)dma_pvt_mode;
     lqr_ensure_ready();
     if (out_trim_vel_q46 != NULL) {
         for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) { out_trim_vel_q46[ax] = 0LL; }
@@ -2710,79 +2942,25 @@ LQR_ITCM_OS void lqr_enc_vib_step_1khz(const int32_t nom_steps[LQR_ENC_VIB_AXES]
 
     lqr_step_work_t w;
     const uint32_t enc_move_flags = ((enc_overrange != 0U) ? 1U : 0U) | (moving ? 2U : 0U);
-    lqr_step_ref_itcm(nom_steps, moving, &w);
-    if (enc_rel64 != NULL) {
-        const uint32_t enc_masks = lqr_step_enc_health_itcm(enc_rel64, enc_move_flags, w.nom_step_delta);
-        lqr_step_enc_fe_itcm(nom_steps, enc_move_flags, enc_masks, &w);
-    } else {
-        g_ctx.step_dt_ticks = 1U; g_ctx.catchup_hold_mask = 0U;
-        for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
-            lqr_handle_enc_fault_itcm_os(ax, (uint8_t)(1U << ax));
-            w.axis_enc_alive[ax] = false; w.q_meas[ax] = w.q_ref[ax]; g_ctx.diag_enc_err_deg[ax] = 0.0f;
-        }
-    }
+    const bool cl_ran = lqr_enc_vib_step_hot_itcm(
+        nom_steps, enc_rel64, enc_move_flags, permitted, moving, &w, out_trim_vel_q46);
+
     vib_diag_update(g_ctx.diag_enc_err_deg);
-
-    /* M41-09: Non-Closed-Loop Fast Bypass (Modes 0/1/2: Diagnostics + tick_count++ Live) */
-    if (g_ctx.mode < LQR_MODE_LQR_ENC) { lqr_step_mode_off_cold(w.q_ref, w.dq_ref); return; }
-
-    /* Deep-LQR v6 Control Law (Observer, MLP, M6/G6, DOB, Torsion, LQR) */
-    const bool is_vib_mode   = (g_ctx.mode == LQR_MODE_LQR_ENC_VIB);
-    const bool en_ekf_vel    = is_vib_mode && ((g_ctx.vib_flags & VIB_FLAG_EKF_VEL) != 0U);
-    const bool en_compliance = is_vib_mode && ((g_ctx.vib_flags & VIB_FLAG_COMPLIANCE) != 0U);
-    const bool en_lugre_fric = is_vib_mode && ((g_ctx.vib_flags & VIB_FLAG_LUGRE_FRIC) != 0U);
-    const bool ekf_rising    = en_ekf_vel && (!g_ctx.prev_en_ekf);
-    g_ctx.prev_en_ekf = en_ekf_vel;
-    g_ctx.v505_comp_blend  = blend_ramp_f32(g_ctx.v505_comp_blend,  en_compliance, LQR_V505_COMP_LPF_ALPHA);
-    g_ctx.v505_lugre_blend = blend_ramp_f32(g_ctx.v505_lugre_blend, en_lugre_fric, LQR_V505_LUGRE_BLEND_ALPHA);
-
-    lqr_step_dyn_model_itcm(&w, (enc_rel64 != NULL), en_ekf_vel, ekf_rising);
-    const bool trim_enabled_global = permitted && moving;
-    lqr_step_dob_ctrl_itcm(&w, en_lugre_fric, permitted, trim_enabled_global);
-
-    /* Biquad Notch Filters on K1 / K2 / K3 */
-    const bool notch_active = is_vib_mode &&
-        (((g_ctx.lqr_flags & LQR_FLAG_NOTCH) != 0U) || (g_ctx.shaper_mode == VIB_MODE_NOTCH)) &&
-        ((g_ctx.vib_flags & VIB_FLAG_NOTCH) != 0U);
-    if (notch_active && trim_enabled_global) {
-        w.w_trim_rad_s[0] = biquad_step(&g_ctx.notch_k1, w.w_trim_rad_s[0]);
-        w.w_trim_rad_s[1] = biquad_step(&g_ctx.notch_k2_s1, w.w_trim_rad_s[1]);
-        w.w_trim_rad_s[2] = biquad_step(&g_ctx.notch_k3_s3,
-                                        biquad_step(&g_ctx.notch_k3_s2, biquad_step(&g_ctx.notch_k3_s1, w.w_trim_rad_s[2])));
-        for (uint32_t i = 0U; i < LQR_CAMPBELL_STRUCT_AXES; ++i) {
-            const float max_trim = LQR_TRIM_OMEGA_FRAC * g_dtcm_ctrl.omega_max[i];
-            w.w_trim_rad_s[i] = clamp_f32(sanitize_f32(w.w_trim_rad_s[i]), -max_trim, max_trim);
+    if (!cl_ran) {
+        const bool shaper_only_en = shaper_is_enabled_now() || (g_ctx.shaper.xfade_rem > 0U);
+        lqr_step_mode_off_cold(w.q_ref, w.dq_ref, shaper_only_en);
+        if (shaper_only_en) {
+            lqr_step_shaper_only_cold(&w, permitted, moving, out_trim_vel_q46);
         }
     } else {
-        notch_reset_all_states();
+        g_ctx.trim_consumed_ext_valid = false;
     }
 
-    /* Campbell Anti-Resonance Speed Guard */
-    const bool res_guard_active = is_vib_mode && ((g_ctx.lqr_flags & LQR_FLAG_RES_GUARD) != 0U) &&
-                                  ((g_ctx.vib_flags & VIB_FLAG_RES_GUARD) != 0U) && moving && permitted;
+    /* Campbell Anti-Resonance Speed Guard (v522: independent of LQR mode, Flash->Flash, 0 ITCM veneers) */
+    const bool res_guard_active = ((g_ctx.vib_flags & VIB_FLAG_RES_GUARD) != 0U) && moving && permitted;
     const uint16_t res_permille = res_guard_active ? campbell_compute_permille(w.dq_ref) : LQR_CAMPBELL_PERMILLE_MAX;
     g_ctx.res_guard_permille = res_permille;
     if (out_res_guard_permille != NULL) { *out_res_guard_permille = res_permille; }
-
-    /* Safe Q46 Velocity Trim Output & Telemetry Update */
-    for (uint32_t i = 0U; i < LQR_ENC_VIB_AXES; ++i) {
-        if (trim_enabled_global && w.axis_enc_alive[i] &&
-            ((g_ctx.lqr_flags & LQR_FLAG_ENC_FB) != 0U) && isfinite(w.w_trim_rad_s[i])) {
-            const float axis_cap_hz = ((dma_pvt_mode != 0U) && (i < LQR_PVT_PRIMARY_AXES))
-                ? LQR_STEP_LIMIT_PVT_HZ : LQR_STEP_LIMIT_STD_HZ;
-            const float trim_cap_hz = fminf(LQR_TRIM_AXIS_CAP_FRAC * axis_cap_hz, LQR_TRIM_MAX_STEP_HZ);
-            const float w_steps_s = clamp_f32(sanitize_f32(w.w_trim_rad_s[i] * g_dtcm_ctrl.steps_per_rad[i]),
-                                              -trim_cap_hz, trim_cap_hz);
-            g_ctx.diag_w_trim_deg_s[i] = sanitize_f32((w_steps_s * g_dtcm_ctrl.rad_per_step[i]) * LQR_RAD_TO_DEG_F);
-            if (out_trim_vel_q46 != NULL) {
-                out_trim_vel_q46[i] =
-                    (int64_t)(int32_t)(w_steps_s * LQR_Q46_PER_STEP_S_SHIFTED_F) * (1LL << LQR_Q46_SHIFT_BITS);
-            }
-        } else {
-            g_ctx.diag_w_trim_deg_s[i] = 0.0f;
-            if (out_trim_vel_q46 != NULL) { out_trim_vel_q46[i] = 0LL; }
-        }
-    }
 }
 
 void lqr_enc_vib_set_wcet_us(uint16_t wcet_us) {
@@ -2846,11 +3024,29 @@ uint8_t lqr_enc_vib_get_flags(void) { lqr_ensure_ready(); return g_ctx.lqr_flags
 uint8_t lqr_enc_vib_get_vib_flags(void) { lqr_ensure_ready(); return g_ctx.vib_flags; }
 uint8_t lqr_enc_vib_get_enc_fault_mask(void) { lqr_ensure_ready(); return g_ctx.enc_fault_mask; }
 uint8_t lqr_enc_vib_get_enc_ever_alive_mask(void) { lqr_ensure_ready(); return g_ctx.enc_ever_alive_mask; }
-void lqr_enc_vib_sync_idle(void) { lqr_ensure_ready(); g_ctx.last_is_moving = false; }
+void lqr_enc_vib_sync_idle(void) {
+    lqr_ensure_ready();
+    g_ctx.last_is_moving = false;
+    (void)memset(g_ctx.w_trim_lpf, 0, sizeof(g_ctx.w_trim_lpf));
+    (void)memset(g_ctx.w_trim_int, 0, sizeof(g_ctx.w_trim_int));
+    (void)memset(g_ctx.shaper_w_lpf, 0, sizeof(g_ctx.shaper_w_lpf));
+    (void)memset(g_ctx.shaper_trim_int_steps, 0, sizeof(g_ctx.shaper_trim_int_steps));
+    g_ctx.trim_consumed_ext_valid = false;
+}
 void lqr_enc_vib_clear_enc_fault_idle(void) {
     if (lqr_ctx_is_ready() && !g_ctx.last_is_moving) { reset_enc_health_cold(false); }
 }
 bool lqr_enc_vib_shaper_tail_active(void) { lqr_ensure_ready(); return g_ctx.shaper_tail_active; }
+bool lqr_enc_vib_is_shaper_enabled(void) { lqr_ensure_ready(); return shaper_is_enabled_now(); }
+void lqr_enc_vib_set_trim_consumed(const int32_t trim_consumed[LQR_ENC_VIB_AXES]) {
+    lqr_ensure_ready();
+    if (trim_consumed == NULL) {
+        g_ctx.trim_consumed_ext_valid = false;
+        return;
+    }
+    for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) { g_ctx.trim_consumed_ext[ax] = trim_consumed[ax]; }
+    g_ctx.trim_consumed_ext_valid = true;
+}
 float lqr_enc_vib_get_max_abs_ref_frac(void) { lqr_ensure_ready(); return g_ctx.max_abs_ref_frac; }
 void lqr_enc_vib_set_catchup_hold_mask(uint8_t mask) {
     lqr_ensure_ready(); g_ctx.catchup_hold_mask = (uint8_t)(mask & LQR_ALL_AXES_MASK);

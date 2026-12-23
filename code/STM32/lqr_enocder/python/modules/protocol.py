@@ -1,4 +1,4 @@
-# v518
+# v521
 from binascii import crc_hqx as _ch
 from _struct import Struct as _S
 from _thread import allocate_lock as _allocate_lock
@@ -220,7 +220,6 @@ def set_baud_payload(baud):
     if b not in SUPPORTED_BAUDS: raise ValueError("SET_BAUD")
     return _st("<I").pack(b)
 def pack_set_baud(baud, seq=0): return frame(SET_BAUD, _seq(seq), set_baud_payload(baud))
-def pack_resume(seq=0): return frame(RESUME, _seq(seq), b"")
 def feed_override_payload(permille: int) -> bytes:
     fp = _nb_f(permille, "FEED_OVERRIDE")
     if not _isf(fp): raise ValueError("FEED_OVERRIDE")
@@ -674,8 +673,7 @@ def _q46_fit_check(np, dp_a, vq_a, aq_a, jq_a):
 def pack_pvt_q46_frames(q46_or_pvt_segs, *, start_seq=0, as_bytes=False, return_counts=False, return_spans=False, strict_caps: bool = False):
     seq, want_raw = _seq(start_seq), bool(as_bytes or return_spans)
     if q46_or_pvt_segs is None: return _batch_ret(b"" if want_raw else [], [], [], return_counts, return_spans)
-    np = _gnp()
-    from itertools import repeat as _rep
+    np = _gnp(); from itertools import repeat as _rep
     fits = v0_arr = None
     if isinstance(q46_or_pvt_segs, dict) and "dt_slots" in q46_or_pvt_segs:
         d = q46_or_pvt_segs; dt_arr = _as_i64(np, d["dt_slots"])
@@ -683,59 +681,47 @@ def pack_pvt_q46_frames(q46_or_pvt_segs, *, start_seq=0, as_bytes=False, return_
         m = int(len(dt_arr))
         if not m: return _batch_ret(b"" if want_raw else [], [], [], return_counts, return_spans)
         if int(dt_arr.min()) < 800 or int(dt_arr.max()) > 24000: raise ValueError("pvt_q46 dt_slots must be in [800, 24000]")
-        dp_arr = _as_i64(np, d["dp"])
-        if dp_arr.ndim != 2 or dp_arr.shape != (m, 6): raise ValueError("pvt_q46 dp shape")
+        def _q2d(v, lbl):
+            a = _as_i64(np, v)
+            if a.ndim != 2 or a.shape != (m, 6): raise ValueError(f"pvt_q46 {lbl} shape")
+            return a
+        dp_arr = _q2d(d["dp"], "dp")
         if int(dp_arr.min()) < -2147483648 or int(dp_arr.max()) > 2147483647: raise ValueError("pvt dp exceeds int32 range")
         if "safe_feed_permille" in d:
             spm_arr = _as_i64(np, d["safe_feed_permille"])
             if spm_arr.ndim != 1 or spm_arr.shape != (m,): raise ValueError("pvt_q46 safe_feed_permille shape")
             if int(spm_arr.min()) < 50 or int(spm_arr.max()) > 1500: spm_arr = np.clip(spm_arr, 50, 1500)
         else: spm_arr = np.full(m, 1500, dtype="<u2")
-        v0_in = d.get("v0_raw"); v0_i64 = _as_i64(np, v0_in) if v0_in is not None else None
-        if v0_i64 is not None and (v0_i64.ndim != 2 or v0_i64.shape != (m, 6)): raise ValueError("pvt_q46 v0_raw shape")
-        v1_in = d["v1_raw"]; v1_arr = _as_i64(np, v1_in)
-        if v1_arr.ndim != 2 or v1_arr.shape != (m, 6): raise ValueError("pvt_q46 v1_raw shape")
+        v0_in = d.get("v0_raw"); v0_i64 = _q2d(v0_in, "v0_raw") if v0_in is not None else None
+        v1_in = d["v1_raw"]; v1_arr = _q2d(v1_in, "v1_raw")
         if strict_caps: _check_pvt_strict_caps(np, dt_arr, dp_arr, v0_in, v1_in, vel_is_raw=True)
         if int(v1_arr.min()) < -32000 or int(v1_arr.max()) > 32000: v1_arr = np.clip(v1_arr, -32000, 32000).astype("<i2")
         elif v1_arr.dtype != np.dtype("<i2"): v1_arr = v1_arr.astype("<i2")
-        jq_arr = _as_i64(np, d["jrk_q46"])
-        if jq_arr.ndim != 2 or jq_arr.shape != (m, 6): raise ValueError("pvt_q46 jrk_q46 shape")
-        vq_arr = d.get("vel_q46"); aq_arr = d.get("acc_q46")
+        jq_arr, vq_arr, aq_arr = _q2d(d["jrk_q46"], "jrk_q46"), d.get("vel_q46"), d.get("acc_q46")
         has_split = all(k in d for k in ("vel_lo", "vel_hi", "acc_lo", "acc_hi"))
         if has_split:
-            vlo_a, vhi_a = _as_i64(np, d["vel_lo"]), _as_i64(np, d["vel_hi"])
-            alo_a, ahi_a = _as_i64(np, d["acc_lo"]), _as_i64(np, d["acc_hi"])
-            if any(a.ndim != 2 or a.shape != (m, 6) for a in (vlo_a, vhi_a, alo_a, ahi_a)): raise ValueError("pvt_q46 split shape")
+            vlo_a, vhi_a, alo_a, ahi_a = (_q2d(d[k], "split") for k in ("vel_lo", "vel_hi", "acc_lo", "acc_hi"))
             if int(vlo_a.min()) < 0 or int(vlo_a.max()) > 0xFFFFFFFF or int(alo_a.min()) < 0 or int(alo_a.max()) > 0xFFFFFFFF: raise ValueError("pvt_q46 lo u32")
             if int(vhi_a.min()) < -32768 or int(vhi_a.max()) > 32767 or int(ahi_a.min()) < -32768 or int(ahi_a.max()) > 32767: raise ValueError("pvt_q46 hi i16")
-            vlo_arr, vhi_arr = vlo_a.astype("<u4"), vhi_a.astype("<i2")
-            alo_arr, ahi_arr = alo_a.astype("<u4"), ahi_a.astype("<i2")
-            if vq_arr is not None:
-                vq_arr = _as_i64(np, vq_arr)
-                if vq_arr.ndim != 2 or vq_arr.shape != (m, 6): raise ValueError("pvt_q46 vel_q46 shape")
-            if aq_arr is not None:
-                aq_arr = _as_i64(np, aq_arr)
-                if aq_arr.ndim != 2 or aq_arr.shape != (m, 6): raise ValueError("pvt_q46 acc_q46 shape")
+            vlo_arr, vhi_arr, alo_arr, ahi_arr = vlo_a.astype("<u4"), vhi_a.astype("<i2"), alo_a.astype("<u4"), ahi_a.astype("<i2")
+            if vq_arr is not None: vq_arr = _q2d(vq_arr, "vel_q46")
+            if aq_arr is not None: aq_arr = _q2d(aq_arr, "acc_q46")
         else:
             if vq_arr is None or aq_arr is None: raise ValueError("pvt_q46 missing vel_q46/acc_q46")
-            vq_arr, aq_arr = _as_i64(np, vq_arr), _as_i64(np, aq_arr)
-            if vq_arr.ndim != 2 or vq_arr.shape != (m, 6) or aq_arr.ndim != 2 or aq_arr.shape != (m, 6): raise ValueError("pvt_q46 vel/acc shape")
+            vq_arr, aq_arr = _q2d(vq_arr, "vel/acc"), _q2d(aq_arr, "vel/acc")
             vlo_arr, vhi_arr = _q46_split_u4i2(np, vq_arr); alo_arr, ahi_arr = _q46_split_u4i2(np, aq_arr)
         vq_chk = ((vhi_arr.astype(np.int64) << 32) | vlo_arr.astype(np.int64)) if has_split else np.asarray(vq_arr, dtype=np.int64)
         aq_chk = ((ahi_arr.astype(np.int64) << 32) | alo_arr.astype(np.int64)) if has_split else np.asarray(aq_arr, dtype=np.int64)
         if strict_caps:
             cap_q46 = np.array((((1 << 46) * 201) // 400,) * 3 + (((1 << 46) * 202) // 1600,) * 3, dtype=np.int64)
-            if bool(np.any((vq_chk < -cap_q46) | (vq_chk > cap_q46))):
-                raise ValueError("pvt strict_caps: |vel_q46| exceeds axis cap (K1..K3<=200kHz, K4..K6<=50kHz)")
+            if bool(np.any((vq_chk < -cap_q46) | (vq_chk > cap_q46))): raise ValueError("pvt strict_caps: |vel_q46| exceeds axis cap (K1..K3<=200kHz, K4..K6<=50kHz)")
         all_fit, fits = _q46_fit_check(np, dp_arr, vq_chk, aq_chk, jq_arr)
         fw_in = d.get("fits_q46_wire")
         if isinstance(fw_in, np.ndarray) and fw_in.dtype == np.bool_ and fw_in.ndim == 1 and len(fw_in) == m:
             if all_fit:
                 if not bool(fw_in.all()): all_fit, fits = False, fw_in
-            else:
-                fits = fits & fw_in; all_fit = bool(fits.all())
-        if not all_fit and v0_i64 is not None:
-            v0_arr = np.clip(v0_i64, -32000, 32000).astype("<i2")
+            else: fits = fits & fw_in; all_fit = bool(fits.all())
+        if not all_fit and v0_i64 is not None: v0_arr = np.clip(v0_i64, -32000, 32000).astype("<i2")
     else:
         m, dt_arr, dp_arr, v0_arr, v1_arr, _ = _parse_pvt_segs_arrays(q46_or_pvt_segs, strict_caps=strict_caps)
         if not m: return _batch_ret(b"" if want_raw else [], [], [], return_counts, return_spans)
@@ -744,19 +730,17 @@ def pack_pvt_q46_frames(q46_or_pvt_segs, *, start_seq=0, as_bytes=False, return_
         all_fit, fits = _q46_fit_check(np, dp_arr, vq_arr, aq_arr, jq_arr)
     counts = [1] * m if return_counts else None
     if all_fit:
-        seq_u16 = (np.arange(m, dtype=np.uint16) + seq) & 0xFF
-        fr = _build_q46_frame_array(np, m, seq_u16, dt_arr, spm_arr, dp_arr, v1_arr, vlo_arr, vhi_arr, alo_arr, ahi_arr, jq_arr)
+        fr = _build_q46_frame_array(np, m, (np.arange(m, dtype=np.uint16) + seq) & 0xFF, dt_arr, spm_arr, dp_arr, v1_arr, vlo_arr, vhi_arr, alo_arr, ahi_arr, jq_arr)
         fl = 132; raw = fr.tobytes()
         spans = list(zip(range(0, m * fl, fl), _rep(fl, m), _rep(1, m), dt_arr.tolist())) if return_spans else None
         res = raw if want_raw else [raw[i * fl : (i + 1) * fl] for i in range(m)]
     else:
         s52 = _st("<I6i6h6h"); fit_idx = np.flatnonzero(fits); n_fit = int(len(fit_idx))
         fit_raw = _build_q46_frame_array(np, n_fit, (fit_idx.astype(np.uint16) + seq) & 0xFF, dt_arr[fit_idx], spm_arr[fit_idx], dp_arr[fit_idx], v1_arr[fit_idx], vlo_arr[fit_idx], vhi_arr[fit_idx], alo_arr[fit_idx], ahi_arr[fit_idx], jq_arr[fit_idx]).tobytes() if n_fit > 0 else b""
-        dt_l, dp_l, v1_l, fit_l = dt_arr.tolist(), dp_arr.tolist(), v1_arr.tolist(), fits.tolist()
+        dt_l, dp_l, v1_l, fit_l, jq_l = dt_arr.tolist(), dp_arr.tolist(), v1_arr.tolist(), fits.tolist(), jq_arr.tolist()
         v0_l = v0_arr.tolist() if v0_arr is not None else None
         vq_l = (np.asarray(vq_arr, dtype=np.int64) if vq_arr is not None else ((vhi_arr.astype(np.int64) << 32) | vlo_arr.astype(np.int64))).tolist()
         aq_l = (np.asarray(aq_arr, dtype=np.int64) if aq_arr is not None else ((ahi_arr.astype(np.int64) << 32) | alo_arr.astype(np.int64))).tolist()
-        jq_l = jq_arr.tolist()
         slab_ba, spans, frames = bytearray(), ([] if return_spans else None), ([] if not want_raw else None)
         off = k_fit = 0
         for i in range(m):
@@ -805,31 +789,23 @@ def unpack_rx_diagnostics_from(buf, off=0, *, strict_magic=False):
     r = _st("<10I16s16I").unpack_from(buf, off); p1, p2 = (r[13] == PFR1_MAGIC), (r[21] == PFR2_MAGIC)
     if strict_magic and not (p1 and p2): raise ValueError("magic")
     d = dict(zip(_DIAG_KEYS, r))
-    brr_raw = r[6]
-    d["usart1_brr"] = brr_raw & 0xFFFF
-    d["cordic_ok"] = bool(brr_raw & 0x80000000) if (brr_raw & 0xC0000000) else None
-    d["fmac_ok"] = bool(brr_raw & 0x20000000) if (brr_raw & 0xC0000000) else None
-    d["iocomp_ready"] = bool(brr_raw & 0x10000000) if (brr_raw & 0xC0000000) else None
-    d["mcu_temp_c"] = (int((brr_raw >> 20) & 0xFF) - 40) if ((brr_raw >> 20) & 0xFF) else None
-    d["vdda_mv"] = (2750 + 50 * int((brr_raw >> 16) & 0x0F)) if ((brr_raw >> 16) & 0x0F) else None
-    cr3_raw = r[8]
-    d["usart1_cr3"] = cr3_raw & 0x3FFFFFFF
-    d["mdma_ok"] = bool(cr3_raw & 0x40000000) if (cr3_raw & 0xC0000000) else None
-    sup_raw = r[20]
-    sup_cur_hz = sup_raw & 0xFFFF
-    sup_max_hz = (sup_raw >> 16) & 0xFFFF
-    d["supervisor_hz"] = sup_cur_hz or 1000
-    sys_clk = float(r[19] or 550000000)
-    sup_hz = float(sup_max_hz or sup_cur_hz or 1000)
-    d["supervisor_max_hz"] = int(sup_max_hz) if sup_max_hz else int(sup_hz)
-    dma_fill_pct = 100.0 * float(r[18]) / max(1.0, sys_clk * 0.000320)
-    sup_pct = 100.0 * float(r[17]) / max(1.0, sys_clk / sup_hz)
-    d["dma_route_result"] = r[11] & 0xFFFF
-    d["dma_engine_result"] = r[12] & 0xFFFF
-    d["wcet_last_us"] = d["lqr_wcet_last_us"] = (r[11] >> 16) & 0xFFFF
-    d["wcet_max_us"] = d["lqr_wcet_max_us"] = (r[12] >> 16) & 0xFFFF
-    d["tick_ms"], d["system_core_clock_hz"], d["pfr1_valid"], d["pfr2_valid"], d["dma_qualified"], d["run_aborted"], d["run_clean_completion"] = r[14], r[19], p1, p2, (d["dma_route_result"] == 1 and d["dma_engine_result"] == 1), (r[26] == 0xFFFFFFFF), (r[25] > 0 and r[26] == 1)
-    d["dma_fill_cpu_pct"], d["supervisor_cpu_pct"], d["isr_cpu_pct"] = dma_fill_pct, sup_pct, min(100.0, dma_fill_pct + sup_pct)
+    brr_raw, cr3_raw, sup_raw = r[6], r[8], r[20]
+    bc, cc = bool(brr_raw & 0xC0000000), bool(cr3_raw & 0xC0000000)
+    sup_cur_hz, sup_max_hz = sup_raw & 0xFFFF, (sup_raw >> 16) & 0xFFFF
+    sys_clk, sup_hz = float(r[19] or 550000000), float(sup_max_hz or sup_cur_hz or 1000)
+    dma_fill_pct, sup_pct = 100.0 * float(r[18]) / max(1.0, sys_clk * 0.000320), 100.0 * float(r[17]) / max(1.0, sys_clk / sup_hz)
+    dr, de, wl, wm = r[11] & 0xFFFF, r[12] & 0xFFFF, (r[11] >> 16) & 0xFFFF, (r[12] >> 16) & 0xFFFF
+    d.update(
+        usart1_brr=brr_raw & 0xFFFF, cordic_ok=(bool(brr_raw & 0x80000000) if bc else None), fmac_ok=(bool(brr_raw & 0x20000000) if bc else None),
+        iocomp_ready=(bool(brr_raw & 0x10000000) if bc else None), mcu_temp_c=((int((brr_raw >> 20) & 0xFF) - 40) if ((brr_raw >> 20) & 0xFF) else None),
+        vdda_mv=((2750 + 50 * int((brr_raw >> 16) & 0x0F)) if ((brr_raw >> 16) & 0x0F) else None),
+        usart1_cr3=cr3_raw & 0x3FFFFFFF, mdma_ok=(bool(cr3_raw & 0x40000000) if cc else None),
+        supervisor_hz=sup_cur_hz or 1000, supervisor_max_hz=(int(sup_max_hz) if sup_max_hz else int(sup_hz)),
+        dma_route_result=dr, dma_engine_result=de, wcet_last_us=wl, lqr_wcet_last_us=wl, wcet_max_us=wm, lqr_wcet_max_us=wm,
+        tick_ms=r[14], system_core_clock_hz=r[19], pfr1_valid=p1, pfr2_valid=p2, dma_qualified=(dr == 1 and de == 1),
+        run_aborted=(r[26] == 0xFFFFFFFF), run_clean_completion=(r[25] > 0 and r[26] == 1),
+        dma_fill_cpu_pct=dma_fill_pct, supervisor_cpu_pct=sup_pct, isr_cpu_pct=min(100.0, dma_fill_pct + sup_pct),
+    )
     return d
 def parse_rx_diagnostics(p, *, strict_magic=False):
     if len(p) != 120: raise ValueError("diag")
@@ -888,31 +864,23 @@ def parse_status_batch(buf, offset=0, count=None, as_arrays=False, out=None, rec
     if isinstance(out, list): out.extend(res); return out
     return res
 
-STM32_USB_VID = 0x0483
-STM32_USB_PIDS = (0x374B, 0x374E, 0x374F, 0x3752, 0x3753, 0x3754, 0x5740)
-
+STM32_USB_VID, STM32_USB_PIDS = 0x0483, (0x374B, 0x374E, 0x374F, 0x3752, 0x3753, 0x3754, 0x5740)
 def scan_com_ports(*, include_details=False, comports_fn=None):
     if comports_fn is None:
-        from serial.tools import list_ports as _lp
-        comports_fn = _lp.comports
+        from serial.tools import list_ports as _lp; comports_fn = _lp.comports
     ports, details, descriptions, preferred, best_score = [], [], {}, None, -1
     for p in comports_fn():
-        dev = str(getattr(p, "device", p))
-        vid, pid = getattr(p, "vid", None), getattr(p, "pid", None)
-        desc = getattr(p, "description", "") or ""
+        dev, vid, pid, desc = str(getattr(p, "device", p)), getattr(p, "vid", None), getattr(p, "pid", None), (getattr(p, "description", "") or "")
         ports.append(dev); descriptions[dev] = desc; dl = desc.lower()
-        if vid == STM32_USB_VID: score = 100 if pid in STM32_USB_PIDS else 80
-        elif any(t in dl for t in ("stm32", "stlink", "st-link", "virtual com")): score = 70
-        elif any(t in dl for t in ("cp210", "ch340", "ftdi", "uart", "serial")): score = 50
-        elif desc and desc != "n/a": score = 10
-        else: score = 0
+        score = (100 if pid in STM32_USB_PIDS else 80) if vid == STM32_USB_VID else (70 if any(t in dl for t in ("stm32", "stlink", "st-link", "virtual com")) else (50 if any(t in dl for t in ("cp210", "ch340", "ftdi", "uart", "serial")) else (10 if desc and desc != "n/a" else 0)))
         if score > best_score: best_score, preferred = score, dev
         details.append(f"{dev} ({desc})" if (desc and desc != dev and desc != "n/a") else dev)
     return {"ports": ports, "preferred": preferred, "details": details, "descriptions": descriptions} if include_details else ports
-
-def pack_ping(seq=0): return frame(PING, _seq(seq), b"")
-def pack_app_version_query(seq=0): return frame(APP_VERSION_QUERY, _seq(seq), b"")
-def pack_stop(seq=0): return frame(STOP, _seq(seq), b"")
+def _c0(k): return lambda seq=0: frame(k, _seq(seq), b"")
+pack_ping, pack_app_version_query, pack_stop, pack_resume = _c0(PING), _c0(APP_VERSION_QUERY), _c0(STOP), _c0(RESUME)
+pack_get_disconnect_pose, pack_clear_disconnect_pose, pack_lqr_diag, pack_vib_diag = _c0(GET_DISCONNECT_POSE), _c0(CLEAR_DISCONNECT_POSE), _c0(CMD_LQR_DIAG), _c0(CMD_VIB_DIAG)
+pack_axis_scale_query, pack_soft_limits_query = _c0(0x35), _c0(0x37)
+del _c0
 def arm_payload(enabled=True): return b"\x01" if enabled else b"\x00"
 def pack_arm(enabled=True, seq=0): return frame(ARM, _seq(seq), arm_payload(enabled))
 def brake_payload(release=False): return b"\x01" if release else b"\x00"
@@ -932,10 +900,7 @@ def driver_states_to_mask(states):
     try: seq_st = tuple(states)
     except TypeError as e: raise ValueError("driver_mask") from e
     if len(seq_st) != 6: raise ValueError(f"Cần đủ 6 trạng thái EN1..EN6 (nhận {len(seq_st)})")
-    mask = 0
-    for i, st in enumerate(seq_st):
-        if bool(st): mask |= (1 << i)
-    return mask
+    return sum((1 << i) for i, st in enumerate(seq_st) if bool(st))
 def driver_mask_to_states(mask): m = _nb_i(mask, "driver_mask") & ALL_DRIVERS_MASK; return tuple(bool((m >> i) & 1) for i in range(6))
 def toggle_driver_mask_bit(current_mask, axis_idx, enabled=None):
     idx = _nb_i(axis_idx, "axis_idx")
@@ -945,33 +910,16 @@ def toggle_driver_mask_bit(current_mask, axis_idx, enabled=None):
 def enable_payload(driver_mask=ALL_DRIVERS_MASK): return bytes((driver_states_to_mask(driver_mask),))
 def pack_enable(driver_mask=ALL_DRIVERS_MASK, seq=0): return frame(ENABLE, _seq(seq), enable_payload(driver_mask))
 def pack_enable_axis(axis_idx, enabled=None, current_mask=0, *, seq=0):
-    nm = toggle_driver_mask_bit(current_mask, axis_idx, enabled=enabled)
-    return pack_enable(nm, seq=seq), nm
+    nm = toggle_driver_mask_bit(current_mask, axis_idx, enabled=enabled); return pack_enable(nm, seq=seq), nm
 def decode_axis_alarms(status_or_faults, *, bypassed=None):
-    if isinstance(status_or_faults, (bytes, bytearray, memoryview)):
-        st = parse_status(status_or_faults)
-        raw_flt = int(st.get("faults", 0))
-        eff_byp = bool(st.get("alarm_bypassed", False)) if bypassed is None else bool(bypassed)
-    elif isinstance(status_or_faults, dict):
-        if "faults" in status_or_faults: raw_flt = int(status_or_faults["faults"])
-        else:
-            raw_flt = int(status_or_faults.get("alarm_mask", 0)) & 0x3F
-            if status_or_faults.get("estop_tripped"): raw_flt |= FAULT_ESTOP_BIT
-            if status_or_faults.get("enc_fault_latched"): raw_flt |= FAULT_ENC_BIT
-        eff_byp = bool(status_or_faults.get("alarm_bypassed", False)) if bypassed is None else bool(bypassed)
-    else:
-        raw_flt = int(status_or_faults or 0) & 0xFF
-        eff_byp = bool(bypassed) if bypassed is not None else False
-    mask6 = raw_flt & 0x3F
-    raw_6 = tuple(bool((mask6 >> i) & 1) for i in range(6))
-    eff_6 = (False,) * 6 if eff_byp else raw_6
-    axes = tuple(i + 1 for i in range(6) if raw_6[i])
-    return {
-        "faults": raw_flt, "alarm_mask": mask6, "joint_alarms": raw_6, "effective_alarms": eff_6,
-        "alarmed_axes": axes, "alarm_labels": tuple(f"K{i}" for i in axes),
-        "estop_tripped": bool(raw_flt & FAULT_ESTOP_BIT), "enc_fault_latched": bool(raw_flt & FAULT_ENC_BIT),
-        "bypassed": eff_byp, "has_blocking_fault": bool((raw_flt & ~0x3F) if eff_byp else raw_flt),
-    }
+    if isinstance(status_or_faults, (bytes, bytearray, memoryview)): status_or_faults = parse_status(status_or_faults)
+    if isinstance(status_or_faults, dict):
+        d = status_or_faults
+        raw_flt = int(d["faults"]) if "faults" in d else ((int(d.get("alarm_mask", 0)) & 0x3F) | (FAULT_ESTOP_BIT if d.get("estop_tripped") else 0) | (FAULT_ENC_BIT if d.get("enc_fault_latched") else 0))
+        eff_byp = bool(d.get("alarm_bypassed", False)) if bypassed is None else bool(bypassed)
+    else: raw_flt, eff_byp = int(status_or_faults or 0) & 0xFF, (bool(bypassed) if bypassed is not None else False)
+    mask6 = raw_flt & 0x3F; raw_6 = tuple(bool((mask6 >> i) & 1) for i in range(6)); axes = tuple(i + 1 for i in range(6) if raw_6[i])
+    return {"faults": raw_flt, "alarm_mask": mask6, "joint_alarms": raw_6, "effective_alarms": ((False,) * 6 if eff_byp else raw_6), "alarmed_axes": axes, "alarm_labels": tuple(f"K{i}" for i in axes), "estop_tripped": bool(raw_flt & FAULT_ESTOP_BIT), "enc_fault_latched": bool(raw_flt & FAULT_ENC_BIT), "bypassed": eff_byp, "has_blocking_fault": bool((raw_flt & ~0x3F) if eff_byp else raw_flt)}
 def _pos_f(v, lbl):
     if _is_bool(v): raise ValueError(lbl)
     try: fv = float(v)
@@ -1018,88 +966,63 @@ def _coerce_6_deg(seq_vals, label, limits=None):
         out.append(vf)
     return tuple(out)
 
-def validate_joint_angles_deg(angles_deg, *, check_limits=True):
-    limits = _resolve_joint_limits_and_scales()[:2] if check_limits else None
-    return _coerce_6_deg(angles_deg, "Góc", limits=limits)
-
+def validate_joint_angles_deg(angles_deg, *, check_limits=True): return _coerce_6_deg(angles_deg, "Góc", limits=(_resolve_joint_limits_and_scales()[:2] if check_limits else None))
 def angles_to_origin_steps(angles_deg, scales=None, *, ppr=None, k6_ppr=None, validate_limits=True):
     q_cur = validate_joint_angles_deg(angles_deg, check_limits=validate_limits)
     _, _, sc, _ = _resolve_joint_limits_and_scales(scales, ppr=ppr, k6_ppr=k6_ppr)
-    steps = tuple(int(round(q_cur[i] * sc[i])) for i in range(6))
-    return q_cur, steps
-
+    return q_cur, tuple(int(round(q_cur[i] * sc[i])) for i in range(6))
 def pack_home_angles(angles_deg, *, seq=0, scales=None, ppr=None, k6_ppr=None, validate_limits=True):
-    q_cur, origin_steps = angles_to_origin_steps(
-        angles_deg, scales=scales, ppr=ppr, k6_ppr=k6_ppr, validate_limits=validate_limits
-    )
+    q_cur, origin_steps = angles_to_origin_steps(angles_deg, scales=scales, ppr=ppr, k6_ppr=k6_ppr, validate_limits=validate_limits)
     return pack_home(seq=_seq(seq), origin_steps=origin_steps), origin_steps, q_cur
-
 def _unwrap_and_unpack(payload, expected_kind, expected_len, fmt, label):
     with memoryview(payload) as mv:
-        n = len(mv); off = 0
+        n, off = len(mv), 0
         if n == expected_len + 8 and mv[0] == 0xA5 and mv[1] == 0x5A and mv[2] == expected_kind:
             hdr_len = mv[4] | (mv[5] << 8)
-            if hdr_len != expected_len:
-                raise ValueError(f"{label} header length mismatch: {hdr_len} != {expected_len}")
-            if _ch(mv[2 : 6 + expected_len], 0xFFFF) != (mv[6 + expected_len] | (mv[7 + expected_len] << 8)):
-                raise ValueError(f"{label} CRC mismatch")
-            off = 6; n = expected_len
-        if n != expected_len:
-            raise ValueError(f"{label} yêu cầu payload {expected_len} byte (nhận {n})")
+            if hdr_len != expected_len: raise ValueError(f"{label} header length mismatch: {hdr_len} != {expected_len}")
+            if _ch(mv[2 : 6 + expected_len], 0xFFFF) != (mv[6 + expected_len] | (mv[7 + expected_len] << 8)): raise ValueError(f"{label} CRC mismatch")
+            off, n = 6, expected_len
+        if n != expected_len: raise ValueError(f"{label} yêu cầu payload {expected_len} byte (nhận {n})")
         return _st(fmt).unpack_from(mv, off)
-
-def pack_get_disconnect_pose(seq=0): return frame(GET_DISCONNECT_POSE, _seq(seq), b"")
-def pack_clear_disconnect_pose(seq=0): return frame(CLEAR_DISCONNECT_POSE, _seq(seq), b"")
 def disconnect_pose_payload(valid, steps, enc): return _st("<B6i6i").pack(1 if valid else 0, *_norm_i6(steps, "DISCONNECT_POSE", -2147483648, 2147483647), *_norm_i6(enc, "DISCONNECT_POSE", -2147483648, 2147483647))
 def pack_disconnect_pose_reply(valid, steps, enc, *, seq=0): return frame(DISCONNECT_POSE, _seq(seq), disconnect_pose_payload(valid, steps, enc))
-
 def decode_disconnect_pose_payload(payload, *, scales=None, ppr=None, k6_ppr=None, origin_deg=None, enc_cpr=None):
     u = _unwrap_and_unpack(payload, DISCONNECT_POSE, DISCONNECT_POSE_PAYLOAD_SIZE, "<B6i6i", "DISCONNECT_POSE")
-    is_valid, steps_t, enc_t = bool(u[0]), tuple(int(x) for x in u[1:7]), tuple(int(x) for x in u[7:13])
+    is_valid, steps_t, enc_t = bool(u[0]), tuple(map(int, u[1:7])), tuple(map(int, u[7:13]))
     _, _, sc, _tsr = _resolve_joint_limits_and_scales(scales, ppr=ppr, k6_ppr=k6_ppr)
     step_deg = tuple(float(steps_t[i]) / sc[i] for i in range(6))
-    org = tuple(float(x) for x in (origin_deg if origin_deg is not None else getattr(_tsr, "Q_HOME_DO", (0.0, 90.0, 0.0, 0.0, -90.0, 0.0))))
-    ratios = tuple(float(x) for x in getattr(_tsr, "GEAR_RATIOS", (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)))
-    if enc_cpr is None:
-        cpr_t = (float(getattr(_tsr, "ENCODER_COUNTS_PER_REV", 4000.0)),) * 6
+    org = tuple(map(float, origin_deg if origin_deg is not None else getattr(_tsr, "Q_HOME_DO", (0.0, 90.0, 0.0, 0.0, -90.0, 0.0))))
+    ratios = tuple(map(float, getattr(_tsr, "GEAR_RATIOS", (18.0, 70.0, 100.0, 33.0, 21.0, 1.0))))
+    if enc_cpr is None: cpr_t = (float(getattr(_tsr, "ENCODER_COUNTS_PER_REV", 4000.0)),) * 6
     elif _is_bool(enc_cpr): raise ValueError("enc_cpr")
     else:
         raw_c = (enc_cpr,) * 6 if isinstance(enc_cpr, (int, float)) else tuple(enc_cpr)
         if len(raw_c) != 6 or any(_is_bool(x) or not _isf(float(x)) or float(x) <= 0.0 for x in raw_c): raise ValueError("enc_cpr")
-        cpr_t = tuple(float(x) for x in raw_c)
-    enc_deg = tuple(org[i] + float(enc_t[i]) * 360.0 / (ratios[i] * cpr_t[i]) for i in range(6))
-    return {"valid": is_valid, "steps": steps_t, "enc": enc_t, "step_deg": step_deg, "enc_deg": enc_deg}
-
+        cpr_t = tuple(map(float, raw_c))
+    return {"valid": is_valid, "steps": steps_t, "enc": enc_t, "step_deg": step_deg, "enc_deg": tuple(org[i] + float(enc_t[i]) * 360.0 / (ratios[i] * cpr_t[i]) for i in range(6))}
 parse_disconnect_pose = decode_disconnect_pose_payload
-
 def _resolve_laptop_disconnect_pose_path(path=None):
     if path is not None: return str(path)
     import os as _os_m, tempfile as _tf_m
     return _os_m.path.join(_tf_m.gettempdir(), "stm32_robot6dof_laptop_disconnect_pose.json")
-
 def save_laptop_disconnect_pose(step_deg, enc_deg=None, path=None, *, encoder_origin_deg=None):
     import json as _js_m, os as _os_m, time as _tm_m
     if step_deg is None: raise ValueError("step_deg không được là None")
-    st6 = _coerce_6_deg(step_deg, "step_deg")
-    en6 = _coerce_6_deg(enc_deg, "enc_deg") if enc_deg is not None else None
-    eo6 = _coerce_6_deg(encoder_origin_deg, "encoder_origin_deg") if encoder_origin_deg is not None else None
-    dst = _resolve_laptop_disconnect_pose_path(path)
-    parent = _os_m.path.dirname(dst)
+    st6, en6, eo6 = _coerce_6_deg(step_deg, "step_deg"), (_coerce_6_deg(enc_deg, "enc_deg") if enc_deg is not None else None), (_coerce_6_deg(encoder_origin_deg, "encoder_origin_deg") if encoder_origin_deg is not None else None)
+    dst = _resolve_laptop_disconnect_pose_path(path); parent = _os_m.path.dirname(dst)
     if parent: _os_m.makedirs(parent, exist_ok=True)
-    record = {"valid": True, "step_deg": list(st6), "enc_deg": list(en6) if en6 is not None else None, "saved_at": float(_tm_m.time())}
+    record = {"valid": True, "step_deg": list(st6), "enc_deg": (list(en6) if en6 is not None else None), "saved_at": float(_tm_m.time())}
     if eo6 is not None: record["encoder_origin_deg"] = list(eo6)
     tmp = f"{dst}.{_os_m.getpid()}.{_get_ident()}.{_os_m.urandom(4).hex()}.tmp"
     with _EXT_LOCK:
         try:
-            with open(tmp, "w", encoding="utf-8") as fh:
-                _js_m.dump(record, fh, ensure_ascii=False); fh.flush(); _os_m.fsync(fh.fileno())
+            with open(tmp, "w", encoding="utf-8") as fh: _js_m.dump(record, fh, ensure_ascii=False); fh.flush(); _os_m.fsync(fh.fileno())
             _os_m.replace(tmp, dst)
         except Exception:
             try: _os_m.remove(tmp)
             except OSError: pass
             raise
     return dst
-
 def load_laptop_disconnect_pose(path=None):
     import json as _js_m, os as _os_m
     src = _resolve_laptop_disconnect_pose_path(path)
@@ -1107,45 +1030,35 @@ def load_laptop_disconnect_pose(path=None):
     try:
         with _EXT_LOCK:
             with open(src, "r", encoding="utf-8") as fh: data = _js_m.load(fh)
-        if not isinstance(data, dict) or not data.get("valid", False): return None
-        raw_st = data.get("step_deg")
-        if raw_st is None: return None
-        st6 = _coerce_6_deg(raw_st, "step_deg")
-        raw_en = data.get("enc_deg")
-        en6 = _coerce_6_deg(raw_en, "enc_deg") if raw_en is not None else None
-        raw_eo = data.get("encoder_origin_deg")
-        eo6 = _coerce_6_deg(raw_eo, "encoder_origin_deg") if raw_eo is not None else None
+        if not isinstance(data, dict) or not data.get("valid", False) or data.get("step_deg") is None: return None
+        st6 = _coerce_6_deg(data["step_deg"], "step_deg")
+        en6 = _coerce_6_deg(data["enc_deg"], "enc_deg") if data.get("enc_deg") is not None else None
+        eo6 = _coerce_6_deg(data["encoder_origin_deg"], "encoder_origin_deg") if data.get("encoder_origin_deg") is not None else None
         out = {"valid": True, "step_deg": st6, "enc_deg": en6, "saved_at": float(data.get("saved_at", 0.0) or 0.0), "path": src}
         if eo6 is not None: out["encoder_origin_deg"] = eo6
         return out
     except Exception: return None
-
 def clear_laptop_disconnect_pose(path=None):
-    import os as _os_m
-    src = _resolve_laptop_disconnect_pose_path(path)
+    import os as _os_m; src = _resolve_laptop_disconnect_pose_path(path)
     try:
         if _os_m.path.exists(src): _os_m.remove(src); return True
     except OSError: return False
     return False
-
 def _norm_6f_lqr(vals, label="vec6"):
     if _is_bool(vals): raise ValueError(f"{label} yêu cầu 6 số thực hữu hạn")
     try: seq = tuple(_nb_f(x, label) for x in vals)
     except TypeError as e: raise ValueError(f"{label} yêu cầu 6 số thực hữu hạn") from e
     if len(seq) != 6 or any(not _isf(x) for x in seq): raise ValueError(f"{label} yêu cầu 6 số thực hữu hạn")
     return seq
-
 def _chk_rng(v, lo, hi, label, *, tlo=0.0, thi=0.0, zero_ok=False):
     fv = _nb_f(v, label)
     if zero_ok and fv == 0.0: return 0.0
     if not _isf(fv) or fv < lo - tlo or fv > hi + thi: raise ValueError(f"{label} ngoài dải [{lo}..{hi}]: {fv}")
     return lo if fv < lo else (hi if fv > hi else fv)
-
 _LQR_FLAG_BITS = (("enable_mlp", LQR_FLAG_MLP), ("enable_torsion", LQR_FLAG_TORSION), ("enable_backlash", LQR_FLAG_BACKLASH), ("enable_preview", LQR_FLAG_PREVIEW), ("enable_enc_fb", LQR_FLAG_ENC_FB), ("enable_notch", LQR_FLAG_NOTCH), ("enable_zvd", LQR_FLAG_ZVD), ("enable_res_guard", LQR_FLAG_RES_GUARD))
 _VIB_FLAG_BITS = (("enable_notch", VIB_FLAG_NOTCH), ("enable_shaper", VIB_FLAG_SHAPER), ("enable_res_guard", VIB_FLAG_RES_GUARD), ("enable_adaptive", VIB_FLAG_ADAPTIVE), ("enable_compliance", VIB_FLAG_COMPLIANCE), ("enable_lugre_fric", VIB_FLAG_LUGRE_FRIC), ("enable_ekf_vel", VIB_FLAG_EKF_VEL), ("enable_enc_strict", VIB_FLAG_ENC_STRICT))
 def _lqr_flags(fl): return {k: bool(fl & b) for k, b in _LQR_FLAG_BITS}
 def _vib_flags(fl): return {k: bool(fl & b) for k, b in _VIB_FLAG_BITS}
-
 def lqr_config_payload(mode=None, flags=None, gain_scale=1.0, axis_kp_milli=None, **kw):
     m = kw.pop("lqr_mode", LQR_MODE_LQR_ENC_VIB) if mode is None else mode
     fl = kw.pop("comp_flags", LQR_FLAGS_DEFAULT) if flags is None else flags
@@ -1155,44 +1068,30 @@ def lqr_config_payload(mode=None, flags=None, gain_scale=1.0, axis_kp_milli=None
     if not (0 <= m_i <= 4): raise ValueError(f"LQR_CONFIG mode ngoài dải [0..4]: {m_i}")
     if not (0 <= fl_i <= 0xFF): raise ValueError(f"LQR_CONFIG flags ngoài dải [0..255]: {fl_i}")
     gs = _chk_rng(gain_scale, 0.05, 4.0, "LQR_CONFIG gain_scale", tlo=1e-6, thi=1e-6)
-    if kp_src is None: kp6 = (1000,) * 6
-    else:
-        kp6 = tuple(int(round(v)) for v in _norm_6f_lqr(kp_src, "LQR_CONFIG axis_kp_milli"))
-        if any(v < 0 or v > 4000 for v in kp6): raise ValueError(f"LQR_CONFIG axis_kp_milli ngoài dải [0..4000]: {kp6}")
+    kp6 = (1000,) * 6 if kp_src is None else tuple(int(round(v)) for v in _norm_6f_lqr(kp_src, "LQR_CONFIG axis_kp_milli"))
+    if any(v < 0 or v > 4000 for v in kp6): raise ValueError(f"LQR_CONFIG axis_kp_milli ngoài dải [0..4000]: {kp6}")
     return _st("<BBf6H").pack(m_i, fl_i, gs, *kp6)
-
 def pack_lqr_config(mode=None, flags=None, gain_scale=1.0, axis_kp_milli=None, *, seq=0, **kw): return frame(CMD_LQR_CONFIG, _seq(seq), lqr_config_payload(mode, flags, gain_scale, axis_kp_milli, **kw))
 def parse_lqr_config(payload):
     u = _unwrap_and_unpack(payload, CMD_LQR_CONFIG, LQR_CONFIG_PAYLOAD_SIZE, "<BBf6H", "LQR_CONFIG")
-    m_i, fl_i, gs, kp6 = int(u[0]), int(u[1]), float(u[2]), tuple(int(x) for x in u[3:9])
+    m_i, fl_i, gs, kp6 = int(u[0]), int(u[1]), float(u[2]), tuple(map(int, u[3:9]))
     if not (0 <= m_i <= 4): raise ValueError(f"LQR_CONFIG mode ngoài dải [0..4]: {m_i}")
     if not _isf(gs): raise ValueError(f"LQR_CONFIG gain_scale không hữu hạn: {gs}")
     return {"mode": m_i, "lqr_mode": m_i, "flags": fl_i, "comp_flags": fl_i, "gain_scale": gs, "axis_kp_milli": kp6, "axis_kp_scale": tuple((v / 1000.0) if v > 0 else 1.0 for v in kp6), **_lqr_flags(fl_i)}
 unpack_lqr_config = parse_lqr_config
-def pack_lqr_diag(seq=0): return frame(CMD_LQR_DIAG, _seq(seq), b"")
 def lqr_diag_payload(*, mode=0, flags=0, wcet_us=0, tick_count=0, tau_nm=(0.0,) * 6, d_hat_nm=(0.0,) * 6, enc_err_deg=(0.0,) * 6, w_trim_deg_s=(0.0,) * 6, vib_rms_deg=(0.0,) * 6):
     wc_f = _nb_f(wcet_us, "LQR_DIAG wcet_us")
     if not _isf(wc_f): raise ValueError(f"LQR_DIAG wcet_us không hữu hạn: {wcet_us}")
-    return _st("<BBHI6f6f6f6f6f").pack(
-        _nb_i(mode, "LQR_DIAG mode") & 0xFF, _nb_i(flags, "LQR_DIAG flags") & 0xFF, max(0, min(0xFFFF, int(round(wc_f)))), _nb_i(tick_count, "LQR_DIAG tick_count") & 0xFFFFFFFF,
-        *_norm_6f_lqr(tau_nm, "tau_nm"), *_norm_6f_lqr(d_hat_nm, "d_hat_nm"), *_norm_6f_lqr(enc_err_deg, "enc_err_deg"),
-        *_norm_6f_lqr(w_trim_deg_s, "w_trim_deg_s"), *_norm_6f_lqr(vib_rms_deg, "vib_rms_deg"),
-    )
+    return _st("<BBHI6f6f6f6f6f").pack(_nb_i(mode, "LQR_DIAG mode") & 0xFF, _nb_i(flags, "LQR_DIAG flags") & 0xFF, max(0, min(0xFFFF, int(round(wc_f)))), _nb_i(tick_count, "LQR_DIAG tick_count") & 0xFFFFFFFF, *_norm_6f_lqr(tau_nm, "tau_nm"), *_norm_6f_lqr(d_hat_nm, "d_hat_nm"), *_norm_6f_lqr(enc_err_deg, "enc_err_deg"), *_norm_6f_lqr(w_trim_deg_s, "w_trim_deg_s"), *_norm_6f_lqr(vib_rms_deg, "vib_rms_deg"))
 def pack_resp_lqr_diag(seq=0, **kw): return frame(RESP_LQR_DIAG, _seq(seq), lqr_diag_payload(**kw))
 def parse_lqr_diag(payload):
     u = _unwrap_and_unpack(payload, RESP_LQR_DIAG, LQR_DIAG_PAYLOAD_SIZE, "<BBHI6f6f6f6f6f", "RESP_LQR_DIAG")
     if not all(_isf(x) for x in u[4:34]): raise ValueError("RESP_LQR_DIAG non-finite float")
-    m_i, fl_i, wc_i, tc_i = int(u[0]), int(u[1]), int(u[2]), int(u[3])
-    return {
-        "mode": m_i, "lqr_mode": m_i, "flags": fl_i, "comp_flags": fl_i, "wcet_us": wc_i, "wcet_max_us": wc_i, "tick_count": tc_i,
-        "tau_nm": tuple(float(x) for x in u[4:10]), "d_hat_nm": tuple(float(x) for x in u[10:16]),
-        "enc_err_deg": tuple(float(x) for x in u[16:22]), "w_trim_deg_s": tuple(float(x) for x in u[22:28]),
-        "vib_rms_deg": tuple(float(x) for x in u[28:34]), **_lqr_flags(fl_i),
-    }
+    m_i, fl_i, wc_i, tc_i = map(int, u[:4])
+    return {"mode": m_i, "lqr_mode": m_i, "flags": fl_i, "comp_flags": fl_i, "wcet_us": wc_i, "wcet_max_us": wc_i, "tick_count": tc_i, "tau_nm": tuple(map(float, u[4:10])), "d_hat_nm": tuple(map(float, u[10:16])), "enc_err_deg": tuple(map(float, u[16:22])), "w_trim_deg_s": tuple(map(float, u[22:28])), "vib_rms_deg": tuple(map(float, u[28:34])), **_lqr_flags(fl_i)}
 unpack_lqr_diag = parse_lqr_diag
 def vib_config_payload(shaper_mode=None, flags=VIB_FLAGS_DEFAULT, reserved=0, fn1_hz=12.252, zeta1=0.035, fn2_hz=14.539, zeta2=0.035, **kw):
-    sm = kw.pop("mode", VIB_MODE_EI) if shaper_mode is None else shaper_mode
-    notch_q, enc_strict = kw.pop("notch_q", None), kw.pop("enable_enc_strict", None)
+    sm, notch_q, enc_strict = (kw.pop("mode", VIB_MODE_EI) if shaper_mode is None else shaper_mode), kw.pop("notch_q", None), kw.pop("enable_enc_strict", None)
     if kw: raise TypeError(f"vib_config_payload() unexpected keyword argument(s): {', '.join(sorted(kw))}")
     sm_i, fl_i, res_i = _nb_i(sm, "VIB_CONFIG shaper_mode"), _nb_i(flags, "VIB_CONFIG flags"), _nb_i(reserved, "VIB_CONFIG reserved")
     if notch_q is not None:
@@ -1202,45 +1101,34 @@ def vib_config_payload(shaper_mode=None, flags=VIB_FLAGS_DEFAULT, reserved=0, fn
     if not (0 <= fl_i <= 0xFF): raise ValueError(f"VIB_CONFIG flags ngoài dải [0..255]: {fl_i}")
     if enc_strict is not None: fl_i = (fl_i | VIB_FLAG_ENC_STRICT) if enc_strict else (fl_i & ~VIB_FLAG_ENC_STRICT)
     if not (0 <= res_i <= 0xFFFF): raise ValueError(f"VIB_CONFIG reserved ngoài dải [0..65535]: {res_i}")
-    f1 = _chk_rng(fn1_hz, 1.5, 250.0, "VIB_CONFIG fn1_hz", tlo=1e-5, thi=1e-4, zero_ok=True)
-    f2 = _chk_rng(fn2_hz, 1.5, 250.0, "VIB_CONFIG fn2_hz", tlo=1e-5, thi=1e-4, zero_ok=True)
-    z1 = _chk_rng(zeta1, 0.0, 0.85, "VIB_CONFIG zeta1", thi=1e-6)
-    z2 = _chk_rng(zeta2, 0.0, 0.85, "VIB_CONFIG zeta2", thi=1e-6)
+    f1, f2 = _chk_rng(fn1_hz, 1.5, 250.0, "VIB_CONFIG fn1_hz", tlo=1e-5, thi=1e-4, zero_ok=True), _chk_rng(fn2_hz, 1.5, 250.0, "VIB_CONFIG fn2_hz", tlo=1e-5, thi=1e-4, zero_ok=True)
+    z1, z2 = _chk_rng(zeta1, 0.0, 0.85, "VIB_CONFIG zeta1", thi=1e-6), _chk_rng(zeta2, 0.0, 0.85, "VIB_CONFIG zeta2", thi=1e-6)
     if 1 <= sm_i <= 4:
         ef1, ef2 = (f1 if f1 > 0.0 else 12.252), (f2 if f2 > 0.0 else 14.539)
         td1 = 1000.0 / (ef1 * (1.0 - z1 * z1) ** 0.5)
-        if sm_i == 1: max_dly = 0.5 * td1
-        elif sm_i == 4:
-            if ef2 <= ef1: raise ValueError(f"VIB_CONFIG 2MODE eff fn2<=fn1 ({ef2}<={ef1})")
-            max_dly = td1 + (1000.0 / (ef2 * (1.0 - z2 * z2) ** 0.5))
-        else: max_dly = td1
-        if not _isf(max_dly) or max_dly > 511.0:
-            raise ValueError(f"VIB_CONFIG max_delay={max_dly:.1f}ms vượt trần 511ms (mode={sm_i}, fn1={f1}, fn2={f2})")
+        if sm_i == 4 and ef2 <= ef1: raise ValueError(f"VIB_CONFIG 2MODE eff fn2<=fn1 ({ef2}<={ef1})")
+        max_dly = (0.5 * td1) if sm_i == 1 else ((td1 + 1000.0 / (ef2 * (1.0 - z2 * z2) ** 0.5)) if sm_i == 4 else td1)
+        if not _isf(max_dly) or max_dly > 511.0: raise ValueError(f"VIB_CONFIG max_delay={max_dly:.1f}ms vượt trần 511ms (mode={sm_i}, fn1={f1}, fn2={f2})")
     return _st("<BBH4f").pack(sm_i, fl_i, res_i, f1, z1, f2, z2)
 def pack_vib_config(shaper_mode=None, flags=VIB_FLAGS_DEFAULT, reserved=0, fn1_hz=12.252, zeta1=0.035, fn2_hz=14.539, zeta2=0.035, *, seq=0, **kw):
     return frame(CMD_VIB_CONFIG, _seq(seq), vib_config_payload(shaper_mode, flags, reserved, fn1_hz, zeta1, fn2_hz, zeta2, **kw))
 def parse_vib_config(payload):
     u = _unwrap_and_unpack(payload, CMD_VIB_CONFIG, VIB_CONFIG_PAYLOAD_SIZE, "<BBH4f", "VIB_CONFIG")
-    sm_i, fl_i, res_i = int(u[0]), int(u[1]), int(u[2])
+    sm_i, fl_i, res_i = map(int, u[:3]); f1, z1, f2, z2 = map(float, u[3:7])
     if not (0 <= sm_i <= 5): raise ValueError(f"VIB_CONFIG shaper_mode ngoài dải [0..5]: {sm_i}")
-    f1, z1, f2, z2 = float(u[3]), float(u[4]), float(u[5]), float(u[6])
     if not (_isf(f1) and _isf(z1) and _isf(f2) and _isf(z2)): raise ValueError("VIB_CONFIG non-finite float")
-    nq = min(30.0, max(0.5, float(res_i) * 0.01)) if res_i > 0 else 4.5
-    return {"shaper_mode": sm_i, "mode": sm_i, "flags": fl_i, "reserved": res_i, "notch_q": nq, "fn1_hz": f1, "zeta1": z1, "fn2_hz": f2, "zeta2": z2, **_vib_flags(fl_i)}
+    return {"shaper_mode": sm_i, "mode": sm_i, "flags": fl_i, "reserved": res_i, "notch_q": (min(30.0, max(0.5, float(res_i) * 0.01)) if res_i > 0 else 4.5), "fn1_hz": f1, "zeta1": z1, "fn2_hz": f2, "zeta2": z2, **_vib_flags(fl_i)}
 unpack_vib_config = parse_vib_config
-def pack_vib_diag(seq=0): return frame(CMD_VIB_DIAG, _seq(seq), b"")
 def vib_diag_payload(*, shaper_mode=0, flags=0, reserved=1000, sample_count=0, vib_rms_deg=(0.0,) * 6, peak_freq_hz=(0.0,) * 6):
     return _st("<BBHI6f6f").pack(_nb_i(shaper_mode, "VIB_DIAG shaper_mode") & 0xFF, _nb_i(flags, "VIB_DIAG flags") & 0xFF, _nb_i(reserved, "VIB_DIAG reserved") & 0xFFFF, _nb_i(sample_count, "VIB_DIAG sample_count") & 0xFFFFFFFF, *_norm_6f_lqr(vib_rms_deg, "vib_rms_deg"), *_norm_6f_lqr(peak_freq_hz, "peak_freq_hz"))
 def pack_resp_vib_diag(seq=0, **kw): return frame(RESP_VIB_DIAG, _seq(seq), vib_diag_payload(**kw))
 def parse_vib_diag(payload):
     u = _unwrap_and_unpack(payload, RESP_VIB_DIAG, VIB_DIAG_PAYLOAD_SIZE, "<BBHI6f6f", "RESP_VIB_DIAG")
     if not all(_isf(x) for x in u[4:16]): raise ValueError("RESP_VIB_DIAG non-finite float")
-    sm_i, fl_i, res_i, sc_i = int(u[0]), int(u[1]), int(u[2]), int(u[3])
-    return {"shaper_mode": sm_i, "mode": sm_i, "flags": fl_i, "reserved": res_i, "res_guard_scale_permille": res_i, "sample_count": sc_i, "vib_rms_deg": tuple(float(x) for x in u[4:10]), "peak_freq_hz": tuple(float(x) for x in u[10:16]), **_vib_flags(fl_i)}
+    sm_i, fl_i, res_i, sc_i = map(int, u[:4])
+    return {"shaper_mode": sm_i, "mode": sm_i, "flags": fl_i, "reserved": res_i, "res_guard_scale_permille": res_i, "sample_count": sc_i, "vib_rms_deg": tuple(map(float, u[4:10])), "peak_freq_hz": tuple(map(float, u[10:16])), **_vib_flags(fl_i)}
 unpack_vib_diag = parse_vib_diag
-_GEAR_RATIOS_I = (18, 70, 100, 33, 21, 1)
-_SOFT_LIM_DEF_MIN_MDEG = (-170000, 30000, -60000, -180000, -120000, -360000)
-_SOFT_LIM_DEF_MAX_MDEG = (170000, 130000, 90000, 180000, 120000, 360000)
+_GEAR_RATIOS_I, _SOFT_LIM_DEF_MIN_MDEG, _SOFT_LIM_DEF_MAX_MDEG = (18, 70, 100, 33, 21, 1), (-170000, 30000, -60000, -180000, -120000, -360000), (170000, 130000, 90000, 180000, 120000, 360000)
 def _chk_soft_limits_hdr_bounds(v, en, am, fl, mg, r, lo, hi, *, chk_i32=False):
     if v != 1 or en not in (0, 1) or not 0 <= am <= 0x3F or (fl & ~3) or r or (mg and not 100 <= mg <= 10000): raise ValueError("SOFT_LIMITS hdr")
     if not (fl & 2):
@@ -1254,10 +1142,9 @@ def axis_scale_config_payload(motor_ppr=None, enc_cpr=None, *, flags=0, version=
     return _st("<BBH6H6H").pack(v, f, r, *mp, *ec)
 def pack_axis_scale_config(motor_ppr=None, enc_cpr=None, *, seq=0, flags=0, version=1, reserved=0, reset_default=False):
     return frame(0x34, _seq(seq), axis_scale_config_payload(motor_ppr, enc_cpr, flags=flags, version=version, reserved=reserved, reset_default=reset_default))
-def pack_axis_scale_query(seq=0): return frame(0x35, _seq(seq), b"")
 def parse_axis_scale_config(payload):
     u = _unwrap_and_unpack(payload, 0x34, 28, "<BBH6H6H", "AXIS_SCALE_CONFIG")
-    v, f, r, mp, ec = int(u[0]), int(u[1]), int(u[2]), tuple(int(x) for x in u[3:9]), tuple(int(x) for x in u[9:15])
+    v, f, r = map(int, u[:3]); mp, ec = tuple(map(int, u[3:9])), tuple(map(int, u[9:15]))
     if v != 1 or (f & ~1) or r or (not (f & 1) and (any(not 200 <= x <= 51200 for x in mp) or any(x and not 400 <= x <= 51200 for x in ec))): raise ValueError("AXIS_SCALE")
     return {"version": v, "flags": f, "reset_default": bool(f & 1), "reserved": r, "motor_ppr": mp, "enc_cpr": ec}
 unpack_axis_scale_config = parse_axis_scale_config
@@ -1268,8 +1155,7 @@ def axis_scale_resp_payload(*, version=1, flags=0, reserved=0, motor_ppr=(4000,)
 def pack_resp_axis_scale(seq=0, **kw): return frame(0xB5, _seq(seq), axis_scale_resp_payload(**kw))
 def parse_axis_scale_resp(payload):
     u = _unwrap_and_unpack(payload, 0xB5, 52, "<BBH6H6H6I", "RESP_AXIS_SCALE")
-    v, f, r = int(u[0]), int(u[1]), int(u[2])
-    mp, ec, sp = tuple(int(x) for x in u[3:9]), tuple(int(x) for x in u[9:15]), tuple(int(x) for x in u[15:21])
+    v, f, r = map(int, u[:3]); mp, ec, sp = tuple(map(int, u[3:9])), tuple(map(int, u[9:15])), tuple(map(int, u[15:21]))
     if v != 1 or (f & ~3) or r or any(not 200 <= x <= 51200 for x in mp) or any(not 400 <= x <= 51200 for x in ec) or any(x <= 0 for x in sp): raise ValueError("RESP_AXIS_SCALE")
     return {"version": v, "flags": f, "non_default_ppr": bool(f & 1), "dh_homed_valid": bool(f & 2), "reserved": r, "motor_ppr": mp, "enc_cpr": ec, "joint_steps_per_rev": sp}
 unpack_axis_scale_resp = parse_axis_scale_resp
@@ -1289,11 +1175,9 @@ def soft_limits_config_payload(enable=False, min_mdeg=None, max_mdeg=None, *, ax
     return _st("<BBBBHH6i6i").pack(v, en, am, fl, mg, r, *lo, *hi)
 def pack_soft_limits_config(enable=False, min_mdeg=None, max_mdeg=None, *, seq=0, axis_mask=0x3F, flags=0, margin_mdeg=500, version=1, reserved=0, min_deg=None, max_deg=None, margin_deg=None, clear_trip=False, reset_default=False):
     return frame(0x36, _seq(seq), soft_limits_config_payload(enable, min_mdeg, max_mdeg, axis_mask=axis_mask, flags=flags, margin_mdeg=margin_mdeg, version=version, reserved=reserved, min_deg=min_deg, max_deg=max_deg, margin_deg=margin_deg, clear_trip=clear_trip, reset_default=reset_default))
-def pack_soft_limits_query(seq=0): return frame(0x37, _seq(seq), b"")
 def parse_soft_limits_config(payload):
     u = _unwrap_and_unpack(payload, 0x36, 56, "<BBBBHH6i6i", "SOFT_LIMITS_CONFIG")
-    v, en, am, fl, mg, r = (int(u[k]) for k in range(6))
-    lo, hi = tuple(int(x) for x in u[6:12]), tuple(int(x) for x in u[12:18])
+    v, en, am, fl, mg, r = map(int, u[:6]); lo, hi = tuple(map(int, u[6:12])), tuple(map(int, u[12:18]))
     _chk_soft_limits_hdr_bounds(v, en, am, fl, mg, r, lo, hi)
     return {"version": v, "enable": bool(en), "enabled": bool(en), "axis_mask": am, "flags": fl, "clear_trip": bool(fl & 1), "reset_default": bool(fl & 2), "margin_mdeg": mg, "margin_deg": (mg or 500) * 0.001, "reserved": r, "min_mdeg": lo, "max_mdeg": hi, "min_deg": tuple(x * 0.001 for x in lo), "max_deg": tuple(x * 0.001 for x in hi)}
 unpack_soft_limits_config = parse_soft_limits_config
@@ -1302,8 +1186,7 @@ def soft_limits_resp_payload(*, version=1, enabled=False, axis_mask=0x3F, effect
 def pack_resp_soft_limits(seq=0, **kw): return frame(0xB7, _seq(seq), soft_limits_resp_payload(**kw))
 def parse_soft_limits_resp(payload):
     u = _unwrap_and_unpack(payload, 0xB7, 60, "<BBBBHHBBBB6i6i", "RESP_SOFT_LIMITS")
-    v, en, am, ea, mg, r, dh, tm, lra, br = (int(u[k]) for k in range(10))
-    lo, hi = tuple(int(x) for x in u[10:16]), tuple(int(x) for x in u[16:22])
+    v, en, am, ea, mg, r, dh, tm, lra, br = map(int, u[:10]); lo, hi = tuple(map(int, u[10:16])), tuple(map(int, u[16:22]))
     if v != 1 or en not in (0, 1) or am > 0x3F or ea not in (0, 1) or (mg and not 100 <= mg <= 10000) or r or dh not in (0, 1) or tm > 0x3F or not (lra < 6 or lra == 0xFF) or (br & ~7) or any(lo[i] < -3600000 or hi[i] > 3600000 or lo[i] >= hi[i] for i in range(6)): raise ValueError("RESP_SOFT_LIMITS")
     return {"version": v, "enabled": bool(en), "axis_mask": am, "effective_active": bool(ea), "margin_mdeg": mg, "margin_deg": mg * 0.001, "reserved": r, "dh_homed_valid": bool(dh), "tripped_mask": tm, "last_reject_axis": lra, "bypass_reason": br, "bypass_not_enabled": bool(br & 1), "bypass_bench_active": bool(br & 2), "bypass_not_homed": bool(br & 4), "min_mdeg": lo, "max_mdeg": hi, "min_deg": tuple(x * 0.001 for x in lo), "max_deg": tuple(x * 0.001 for x in hi)}
 unpack_soft_limits_resp = parse_soft_limits_resp

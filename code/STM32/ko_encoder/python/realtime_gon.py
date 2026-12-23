@@ -712,6 +712,66 @@ class CompactSerialLink:
                 break
 
 
+def _resolve_ko_encoder_fw_paths(base_dir: str | None = None) -> tuple[str, str, str]:
+    """Khóa cứng đường dẫn firmware trong chính thư mục ko_encoder (không fallback thư mục khác)."""
+    root = (
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if base_dir is None
+        else os.path.abspath(base_dir)
+    )
+    bin_path = os.path.join(root, "stm", "ENCODER", "Debug", "ENCODER.bin")
+    ver_hdr = os.path.join(root, "stm", "ENCODER", "Core", "Inc", "robot_app_version.h")
+    return root, bin_path, ver_hdr
+
+
+def _validate_ko_encoder_bin_path(base_dir: str, bin_path: str) -> tuple[bool, str, str]:
+    """Kiểm tra ranh giới cứng: tệp .bin bắt buộc nằm trong base_dir của ko_encoder."""
+    real_base = os.path.realpath(base_dir)
+    real_bin = os.path.realpath(bin_path)
+    try:
+        in_bounds = os.path.commonpath([real_base, real_bin]) == real_base
+    except ValueError:
+        in_bounds = False
+    if not in_bounds or real_bin == real_base:
+        return False, real_bin, f"TỪ CHỐI NẠP: đường dẫn nằm ngoài thư mục ko_encoder ({real_bin})"
+    if not os.path.isfile(real_bin) or os.path.getsize(real_bin) <= 0:
+        return False, real_bin, f"Không tìm thấy tệp firmware hợp lệ của bản ko_encoder: {real_bin}"
+    return True, real_bin, ""
+
+
+def _read_ko_encoder_fw_version(base_dir: str, ver_hdr: str) -> int | None:
+    """Đọc số phiên bản ROBOT_APP_VERSION trong chính ko_encoder."""
+    real_base = os.path.realpath(base_dir)
+    real_hdr = os.path.realpath(ver_hdr)
+    try:
+        if os.path.commonpath([real_base, real_hdr]) != real_base or not os.path.isfile(real_hdr):
+            return None
+        with open(real_hdr, "r", encoding="utf-8", errors="ignore") as fh:
+            m = re.search(r"#\s*define\s+ROBOT_APP_VERSION\s+(\d+)[uU]?", fh.read())
+        return int(m.group(1)) if m else None
+    except Exception:
+        return None
+
+
+def _find_stm32_programmer_cli() -> str | None:
+    """Tìm STM32_Programmer_CLI.exe trong PATH hoặc thư mục cài đặt chuẩn của ST."""
+    import glob
+    import shutil
+
+    cands = [
+        shutil.which("STM32_Programmer_CLI"),
+        shutil.which("STM32_Programmer_CLI.exe"),
+        r"C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
+        r"C:\Program Files (x86)\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
+        *sorted(glob.glob(r"C:\ST\STM32CubeCLT*\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe"), reverse=True),
+        r"C:\ST\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
+    ]
+    for cand in cands:
+        if cand and os.path.isfile(cand):
+            return cand
+    return None
+
+
 class RealtimeGonApp:
     """Ứng dụng giao diện gọn 8 khung đóng/mở linh hoạt theo mockup Book1.xlsx (Mục 21 & 21.3)."""
 
@@ -825,6 +885,16 @@ class RealtimeGonApp:
         self.conn_status_var = tk.StringVar(master=root, value="CHƯA")
         self.port_var = tk.StringVar(master=root, value="")
         self.baud_var = tk.StringVar(master=root, value=str(DEFAULT_BAUD))
+        self._closing = False
+        self._flash_in_progress = False
+        self._flash_proc = None
+        self._flash_thread: threading.Thread | None = None
+        self._ko_enc_base_dir, self._ko_enc_bin_path, self._ko_enc_ver_hdr = _resolve_ko_encoder_fw_paths()
+        self._ko_enc_fw_version = _read_ko_encoder_fw_version(self._ko_enc_base_dir, self._ko_enc_ver_hdr)
+        self._flash_fw_default_label = (
+            f"NẠP FW (v{self._ko_enc_fw_version})" if self._ko_enc_fw_version is not None else "NẠP FW"
+        )
+        self.flash_fw_btn_var = tk.StringVar(master=root, value=self._flash_fw_default_label)
         self.step_mm_var = tk.StringVar(master=root, value="2")
         self.manual_time_var = tk.BooleanVar(master=root, value=False)
         self.seg_times_var = tk.StringVar(master=root, value="")
@@ -1112,6 +1182,7 @@ class RealtimeGonApp:
         body.columnconfigure(1, weight=1)
         body.columnconfigure(2, weight=0)
         body.columnconfigure(3, weight=1)
+        body.columnconfigure(4, weight=0)
 
         self.btn_scan = ttk.Button(body, text="QUÉT", style="Gon.TButton", command=self.scan_ports)
         self.btn_scan.grid(row=0, column=0, sticky="ew", padx=(0, 3), pady=(0, 2))
@@ -1135,17 +1206,25 @@ class RealtimeGonApp:
             padx=4,
             pady=1,
         )
-        self.lbl_conn_status.grid(row=0, column=3, sticky="ew", padx=(3, 0), pady=(0, 2))
+        self.lbl_conn_status.grid(row=0, column=3, sticky="ew", padx=3, pady=(0, 2))
+
+        self.btn_flash_fw = ttk.Button(
+            body,
+            textvariable=self.flash_fw_btn_var,
+            style="Gon.TButton",
+            command=self.flash_stm32_firmware,
+        )
+        self.btn_flash_fw.grid(row=0, column=4, rowspan=2, sticky="nsew", padx=(3, 0), pady=(0, 1))
 
         ttk.Label(body, text="CỔNG", style="Card.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 3))
         # Ô (2): combobox chọn cổng COM
-        self.cmb_port = ttk.Combobox(body, textvariable=self.port_var, width=10)
+        self.cmb_port = ttk.Combobox(body, textvariable=self.port_var, width=9)
         self.cmb_port.grid(row=1, column=1, sticky="ew", padx=3)
 
         ttk.Label(body, text="BAUD", style="Card.TLabel").grid(row=1, column=2, sticky="w", padx=(4, 3))
         # Ô (3): ô nhập baud mặc định = baud đang dùng (460800)
-        self.ent_baud = ttk.Entry(body, textvariable=self.baud_var, width=8)
-        self.ent_baud.grid(row=1, column=3, sticky="ew", padx=(3, 0))
+        self.ent_baud = ttk.Entry(body, textvariable=self.baud_var, width=7)
+        self.ent_baud.grid(row=1, column=3, sticky="ew", padx=3)
 
     def _build_frame_quy_dao(self, parent: ttk.Frame) -> None:
         frm, body = self._create_collapsible_section(parent, "QUỸ ĐẠO", "btn_toggle_quy_dao")
@@ -3048,6 +3127,176 @@ class RealtimeGonApp:
             "KẾT NỐI",
         )
 
+    def _is_flash_blocked_by_motion(self) -> bool:
+        return bool(
+            self.running
+            or self.firmware_moving
+            or self.paused
+            or self.pausing
+            or self._active_motion_mode != "idle"
+            or getattr(self.link, "_stream_segments", None) is not None
+            or self.on
+            or self.brake_released
+        )
+
+    def flash_stm32_firmware(
+        self,
+        *,
+        show_dialog: bool = True,
+        bin_path_override: str | None = None,
+        cli_override: str | None = None,
+    ) -> bool:
+        """Nạp firmware STM32 khóa cứng 100% trong thư mục ko_encoder (không fallback thư mục khác)."""
+        if self._is_flash_blocked_by_motion():
+            self._log(
+                "CHẶN NẠP FW: Robot đang chạy/chạy tay hoặc đang bật ON/mở PHANH — hãy dừng hẳn, tắt ON và khóa PHANH PB14 trước khi nạp.",
+                "NẠP FW",
+            )
+            return False
+        if self._flash_in_progress or (
+            self._flash_proc is not None
+            and callable(getattr(self._flash_proc, "poll", None))
+            and self._flash_proc.poll() is None
+        ):
+            self._log("Đang có tiến trình nạp firmware STM32 đang chạy — vui lòng chờ hoàn tất.", "NẠP FW")
+            return False
+
+        ver = _read_ko_encoder_fw_version(self._ko_enc_base_dir, self._ko_enc_ver_hdr)
+        self._ko_enc_fw_version = ver
+        self._flash_fw_default_label = f"NẠP FW (v{ver})" if ver is not None else "NẠP FW"
+        self.flash_fw_btn_var.set(self._flash_fw_default_label)
+        ver_str = f"ko_encoder · v{ver}" if ver is not None else "ko_encoder"
+
+        target_bin = self._ko_enc_bin_path if bin_path_override is None else bin_path_override
+        ok_bin, real_bin, err_bin = _validate_ko_encoder_bin_path(self._ko_enc_base_dir, target_bin)
+        if not ok_bin:
+            self._log(err_bin, "NẠP FW")
+            if show_dialog:
+                try:
+                    from tkinter import messagebox
+
+                    messagebox.showerror("Không thể nạp Firmware (ko_encoder)", err_bin, parent=self.root)
+                except Exception:
+                    pass
+            return False
+
+        cli_exe = cli_override if cli_override is not None else _find_stm32_programmer_cli()
+        if not cli_exe or (cli_override is None and not os.path.isfile(cli_exe)):
+            msg_cli = (
+                "Không tìm thấy STM32_Programmer_CLI.exe trong PATH hoặc thư mục ST mặc định "
+                "(STM32CubeProgrammer / STM32CubeCLT)."
+            )
+            self._log(msg_cli, "NẠP FW")
+            if show_dialog:
+                try:
+                    from tkinter import messagebox
+
+                    messagebox.showerror("Thiếu STM32CubeProgrammer CLI", msg_cli, parent=self.root)
+                except Exception:
+                    pass
+            return False
+
+        bin_size = os.path.getsize(real_bin)
+        if show_dialog:
+            confirmed = False
+            try:
+                from tkinter import messagebox
+
+                confirmed = bool(
+                    messagebox.askyesno(
+                        "Xác nhận nạp Firmware STM32",
+                        f"Bạn có chắc muốn nạp bản firmware này xuống mạch STM32?\n\n"
+                        f"• Phiên bản: {ver_str}\n"
+                        f"• Tệp nạp: {real_bin}\n"
+                        f"• Kích thước: {bin_size:,} bytes\n\n"
+                        f"Cổng COM (nếu đang kết nối) sẽ tự động ngắt tạm trước khi nạp.\n"
+                        f"Đảm bảo robot đã dừng hẳn, tắt ON và đã khóa PHANH PB14.",
+                        parent=self.root,
+                    )
+                )
+            except Exception:
+                confirmed = False
+            if not confirmed:
+                self._log(f"Đã hủy nạp firmware {ver_str} theo xác nhận người vận hành.", "NẠP FW")
+                return False
+
+        if self._is_link_open() or self.connected:
+            self._log(f"Tự ngắt kết nối COM tạm trước khi nạp firmware {ver_str}...", "NẠP FW")
+            self.disconnect(silent=False, save_disconnect_pose=False)
+
+        self._flash_in_progress = True
+        self.flash_fw_btn_var.set("ĐANG NẠP...")
+        try:
+            self.btn_flash_fw.state(["disabled"])
+        except Exception:
+            pass
+        self._log(f"ĐANG NẠP {ver_str} ({bin_size:,} bytes): {real_bin}", "NẠP FW")
+
+        cmd = [
+            cli_exe,
+            "-c",
+            "port=SWD",
+            "mode=UR",
+            "reset=HWrst",
+            "-w",
+            real_bin,
+            "0x08000000",
+            "-v",
+            "-rst",
+        ]
+
+        def _worker() -> None:
+            import subprocess
+
+            ok_res = False
+            summary = ""
+            try:
+                cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=cflags,
+                )
+                self._flash_proc = proc
+                out_txt, _ = proc.communicate(timeout=120)
+                rc = int(proc.returncode if proc.returncode is not None else -1)
+                if rc == 0:
+                    ok_res = True
+                    summary = f"NẠP THÀNH CÔNG Firmware {ver_str} ({bin_size:,} bytes) — STM32 đã reset sẵn sàng kết nối lại."
+                else:
+                    lines_out = [ln.strip() for ln in (out_txt or "").splitlines() if ln.strip()]
+                    err_lines = [ln for ln in lines_out if any(k in ln.lower() for k in ("error", "no st-link", "unable", "failed", "cannot"))]
+                    detail = " | ".join((err_lines or lines_out)[-3:]) or "Không có phản hồi chi tiết từ ST-Link."
+                    summary = f"NẠP THẤT BẠI ({ver_str}, mã {rc}): {detail}"
+            except Exception as exc:
+                summary = f"NẠP THẤT BẠI ({ver_str}): {exc}"
+            finally:
+                self._flash_proc = None
+            if self._closing:
+                self._flash_in_progress = False
+                return
+            self.events.put(("flash_fw_done", ok_res, summary))
+
+        self._flash_thread = threading.Thread(target=_worker, daemon=True)
+        self._flash_thread.start()
+        return True
+
+    def _on_flash_fw_done(self, ok: bool, summary: str) -> None:
+        self._flash_in_progress = False
+        self._flash_proc = None
+        if self._closing:
+            return
+        try:
+            self.flash_fw_btn_var.set(self._flash_fw_default_label)
+            self.btn_flash_fw.state(["!disabled"])
+        except Exception:
+            pass
+        self._log(summary, "NẠP FW")
+
     # ------------------------------------------------------------------
     # Khung 2: QUỸ ĐẠO
     # ------------------------------------------------------------------
@@ -4687,6 +4936,8 @@ class RealtimeGonApp:
             elif tag == "packet":
                 _, kind, seq, pl, stamp = ev
                 self._handle_packet(kind, seq, pl, stamp)
+            elif tag == "flash_fw_done":
+                self._on_flash_fw_done(bool(ev[1]), str(ev[2]))
 
         if self.connected:
             if not self.link.is_open:
@@ -7746,6 +7997,7 @@ class RealtimeGonApp:
 
     def _on_close(self) -> None:
         global _MEMORY_LAPTOP_DISCONNECT_POSE
+        self._closing = True
         self._close_charts_window()
         if getattr(self, "_poll_after_id", None) is not None:
             try:

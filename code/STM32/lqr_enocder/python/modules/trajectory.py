@@ -11,10 +11,8 @@ from .thong_so_robot import (
     PVT_VEL_SCALE as _TS_PVT_VEL_SCALE, STEP_LIMIT_HZ, infer_ppr_vec_from_scales as _infer_ppr_vec_from_scales,
     make_lazy_np, normalize_motor_ppr, step_scales, get_q_limit_arrays, lru_get as _lru_get, lru_put as _lru_put,
 )
-
 np = make_lazy_np(globals())
 _Q_MIN_DO_ARR = _Q_MAX_DO_ARR = _Q_MIN_DO_TOL = _Q_MAX_DO_TOL = _MOVE_STRUCT_DTYPE = None
-
 def _get_q_limit_arrays():
  global _Q_MIN_DO_ARR, _Q_MAX_DO_ARR, _Q_MIN_DO_TOL, _Q_MAX_DO_TOL
  if _Q_MIN_DO_ARR is None:
@@ -22,31 +20,25 @@ def _get_q_limit_arrays():
   _Q_MIN_DO_TOL, _Q_MAX_DO_TOL = _Q_MIN_DO_ARR - 1e-12, _Q_MAX_DO_ARR + 1e-12
   for _a in (_Q_MIN_DO_TOL, _Q_MAX_DO_TOL): _a.setflags(write=False)
  return (_Q_MIN_DO_ARR, _Q_MAX_DO_ARR, _Q_MIN_DO_TOL, _Q_MAX_DO_TOL)
-
 def _cs0_f(a):
  out = np.empty(len(a) + 1, dtype=np.float64)
  out[0] = 0.0
  np.cumsum(a, out=out[1:])
  return out
-
 def _n3(v): return math.hypot(float(v[0]), float(v[1]), float(v[2]))
-
 def _perp_dist_3d(v1, vx, fb, eps=1e-12):
  dx_s = _n3(vx)
  return (_n3((v1[1] * vx[2] - v1[2] * vx[1], v1[2] * vx[0] - v1[0] * vx[2], v1[0] * vx[1] - v1[1] * vx[0])) / dx_s) if dx_s > eps else fb
-
 def _split_phase_seg_counts(t_col, t_p1, t_p2):
  n_seg = len(t_col) - 1
  sc1 = max(1, min(n_seg - 2, int(np.searchsorted(t_col[1:], t_p1 + 1e-09, side='right'))))
  sc2 = max(1, min(n_seg - sc1 - 1, int(np.searchsorted(t_col[1:], t_p1 + t_p2 + 1e-09, side='right')) - sc1))
  return (sc1, sc2, max(1, n_seg - sc1 - sc2))
-
 def _interp_rows_1d(x_new, x_grid, y_2d):
  """Vectorized 1-searchsorted multi-column linear interpolation on monotonic x_grid."""
  idx = np.clip(np.searchsorted(x_grid, x_new, side='right') - 1, 0, len(x_grid) - 2)
  t = np.clip((x_new - x_grid[idx]) / np.maximum(x_grid[idx + 1] - x_grid[idx], 1e-12), 0.0, 1.0)[:, None]
  return y_2d[idx] + t * (y_2d[idx + 1] - y_2d[idx])
-
 def _hermite_v_extrema_mask(v0, v1, v_avg, dp, lim_2d, *, rev_tol=1e-06):
  """Compute Hermite cubic coefficients (c2, c3), interior-extrema mask, v_ext & violation mask."""
  c2, c3 = 3.0 * v_avg - 2.0 * v0 - v1, v0 + v1 - 2.0 * v_avg
@@ -57,33 +49,24 @@ def _hermite_v_extrema_mask(v0, v1, v_avg, dp, lim_2d, *, rev_tol=1e-06):
  v_ext = np.where(in_ext, v0 - (c2 * c2) / (3.0 * sc3), v_avg)
  bad_ext = in_ext & ((np.abs(v_ext) > lim_2d) | ((dp > 0) & (v_ext < -rev_tol)) | ((dp < 0) & (v_ext > rev_tol)))
  return c2, c3, in_ext, v_ext, bad_ext
-
 def _compute_safety_metrics(pts_arr):
  """Compute manipulability & workspace clearance summary dict shared by excel_cycle & retime_phases."""
  from . import dh_nghich as _dhn, trajectory_legacy as _tl
  w_arr, wc = _dhn.compute_manipulability_batch(pts_arr[:, 1:], degrees=True), _tl.check_trajectory_workspace_clearance(pts_arr)
- return {
-  'min_manipulability': float(np.min(w_arr)) if len(w_arr) else 0.0,
-  'min_tcp_z_mm': wc['min_tcp_z_mm'], 'min_elbow_z_mm': wc['min_elbow_z_mm'],
-  'min_base_clearance_mm': wc['min_base_clearance_mm'], 'workspace_clearance_ok': wc['ok'],
- }
-
+ return {'min_manipulability': float(np.min(w_arr)) if len(w_arr) else 0.0, 'min_tcp_z_mm': wc['min_tcp_z_mm'], 'min_elbow_z_mm': wc['min_elbow_z_mm'], 'min_base_clearance_mm': wc['min_base_clearance_mm'], 'workspace_clearance_ok': wc['ok'],}
 def _q_lim_pair():
  from .thong_so_robot import Q_MIN_DO, Q_MAX_DO
  qmn_c, qmx_c, qmn_t, qmx_t = _get_q_limit_arrays()
  qmn = qmn_c if (Q_MIN_DO is _TS_Q_MIN_DO) else np.asarray(Q_MIN_DO, dtype=np.float64)
  qmx = qmx_c if (Q_MAX_DO is _TS_Q_MAX_DO) else np.asarray(Q_MAX_DO, dtype=np.float64)
  return qmn, qmx, (qmn_t if (Q_MIN_DO is _TS_Q_MIN_DO) else qmn - 1e-12), (qmx_t if (Q_MAX_DO is _TS_Q_MAX_DO) else qmx + 1e-12)
-
 def _parse_pos_float(val, msg, *, allow_zero=False):
  if val is None or isinstance(val, bool): raise ValueError(msg)
  try: fv = float(val.strip().replace(',', '.')) if isinstance(val, str) else float(val)
  except (TypeError, ValueError, OverflowError) as exc: raise ValueError(msg) from exc
  if not math.isfinite(fv) or (fv < 0.0 if allow_zero else fv <= 0.0): raise ValueError(msg)
  return fv
-
 def _arr_to_pts(t_col, q_mat): return list(zip(t_col.tolist(), *q_mat.T.tolist()))
-
 def _build_or_repair_segs(t_col, q_mat, scales, rates, accels, allow_hw, *, endpoints=None, dt_us_in=None, on_ok=None):
  """Convert (t_col, q_mat) to MOVE segments, attempting quantized DP repair once on MotionLimitError."""
  def _try_segs(q_m):
@@ -101,13 +84,10 @@ def _build_or_repair_segs(t_col, q_mat, scales, rates, accels, allow_hw, *, endp
    try: return _try_segs(rep_ang)
    except MotionLimitError: pass
   return None, None, None, exc_first
-
 def _get_move_struct_dtype():
  global _MOVE_STRUCT_DTYPE
- if _MOVE_STRUCT_DTYPE is None:
-  _MOVE_STRUCT_DTYPE = np.dtype([('interval_us', '<u4'), ('steps', '<i4', (6,))])
+ if _MOVE_STRUCT_DTYPE is None: _MOVE_STRUCT_DTYPE = np.dtype([('interval_us', '<u4'), ('steps', '<i4', (6,))])
  return _MOVE_STRUCT_DTYPE
-
 _CACHE_EXCEL_RAW_IK_OK = {}
 _IK_GEOM_LRU_CACHE = {}
 _MAX_IK_GEOM_CACHE = 8
@@ -207,7 +187,6 @@ def _check_step_rate_accel_limits(targets, intervals, pts_t, rate_limits, accel_
  if np.any(bad_e := abs_rates[-1] > allowance_tol[-1]):
   ax = int(np.where(bad_e)[0][0])
   raise MotionLimitError('acceleration', ax + 1, pts_t[-1], float(abs_rates[-1, ax]), allowance[-1, ax])
-
 def to_segments(points, steps_per_degree, max_rate=50000, max_accel=20000, *, allow_above_hardware=False, validate_only=False, _isfinite=math.isfinite):
  """Convert joint-space trajectory to firmware MOVE segments (batch .tolist() zero-overhead yield)."""
  if len(steps_per_degree) != 6 or any(not _isfinite(x) or x <= 0 for x in steps_per_degree): raise ValueError('calibration required')
@@ -233,7 +212,6 @@ def to_segments(points, steps_per_degree, max_rate=50000, max_accel=20000, *, al
  targets, intervals = targets_f.astype(np.int64), intervals_f.astype(np.int64)
  _check_step_rate_accel_limits(targets, intervals, pts[:, 0], rate_limits, accel_limits)
  if not validate_only: yield from zip(intervals.tolist(), map(tuple, targets[1:].tolist()))
-
 def _repair_quantized_targets_and_angles(angles, scales_arr, intervals_us, rate_limits, accel_limits, *, cont_steps=None, targets=None, update_angles=True, check_cont_after=False):
  """Repair quantized second-difference spikes across violating axes while preserving endpoints (0 pulse drift)."""
  cont = cont_steps if cont_steps is not None else np.asarray(angles, dtype=np.float64) * scales_arr
@@ -280,12 +258,10 @@ def _repair_quantized_targets_and_angles(angles, scales_arr, intervals_us, rate_
   cr_chk = np.diff(cont_chk, axis=0) * inv_dt[:, None]
   if np.any(np.abs(cr_chk[0]) > allow_mat[0]) or np.any(np.abs(cr_chk[-1]) > allow_mat[-1]) or (len(cr_chk) > 1 and np.any(np.abs(np.diff(cr_chk, axis=0)) > allow_mat[1:])): return (angles, targ_orig, False)
  return (ang_out, targ_rep, True)
-
 def fit_timing(points, scales=None, max_points=250000, interval_us=30000, max_duration_s=None, max_rate=50000, max_accel=PLANNING_ACCEL_LIMIT, *, allow_above_hardware=False, motor_ppr=None, pulses_per_rev=None, v_max_rps=None, a_max_rps2=None, max_step_hz=None, _ceil=math.ceil):
  """Find the first feasible uniform timing of a trajectory."""
  source = points if isinstance(points, np.ndarray) and points.dtype == np.float64 else np.asarray(points, dtype=np.float64)
- if source.ndim != 2 or source.shape[1] != 7 or len(source) < 2 or (not np.all(np.isfinite(source))) or (source[0, 0] != 0) or np.any(np.diff(source[:, 0]) <= 0):
-  raise ValueError('Quỹ đạo cần ít nhất hai điểm và thời gian tăng từ 0')
+ if source.ndim != 2 or source.shape[1] != 7 or len(source) < 2 or (not np.all(np.isfinite(source))) or (source[0, 0] != 0) or np.any(np.diff(source[:, 0]) <= 0): raise ValueError('Quỹ đạo cần ít nhất hai điểm và thời gian tăng từ 0')
  if not 2000 <= interval_us <= 60000 or interval_us % 10: raise ValueError('Bước lấy mẫu phải từ 2 đến 60 ms và chia hết cho 10 us')
  minimum_segments = max(1, _ceil(source[-1, 0] * 1000000 / interval_us))
  if scales is None: scales = step_scales(motor_ppr if motor_ppr is not None else pulses_per_rev)
@@ -336,14 +312,12 @@ def fit_timing(points, scales=None, max_points=250000, interval_us=30000, max_du
   elif smart_start > minimum_segments and checked_candidate(smart_start): upper, smart_start = smart_start, minimum_segments
  else:
   if smart_start >= max_points: smart_start = minimum_segments
-  if smart_start > minimum_segments and checked_candidate(smart_start):
-   upper, smart_start = smart_start, minimum_segments
+  if smart_start > minimum_segments and checked_candidate(smart_start): upper, smart_start = smart_start, minimum_segments
   else:
    if smart_start > minimum_segments:
     if smart_start >= max_points - 1: raise ValueError(f'Tự tính T cần quá {max_points} mẫu; kiểm tra lại đường đi hoặc tỉ số STEP/độ')
     smart_start, upper, step = smart_start + 1, min(max_points - 1, smart_start + 1), 2
-   else:
-    upper, step = smart_start, 1
+   else: upper, step = smart_start, 1
    while not checked_candidate(upper):
     if upper >= max_points - 1: raise ValueError(f'Tự tính T cần quá {max_points} mẫu; kiểm tra lại đường đi hoặc tỉ số STEP/độ')
     smart_start, upper, step = upper + 1, min(max_points - 1, upper + step), min(step * 2, 4096)
@@ -374,10 +348,8 @@ def _quintic_transition(start, target, scales, max_rate, max_accel, interval_us=
   return (points, list(to_segments(points, scales, max_rate=rate, max_accel=accel, allow_above_hardware=allow_above_hardware)))
  min_rate_for_grid = 1000000.0 / 60000.0
  low_rate = np.flatnonzero((delta_steps >= 1) & (rate < min_rate_for_grid - 1e-09))
- if len(low_rate):
-  raise ValueError(f"Trục {', '.join(str(int(a) + 1) for a in low_rate)}: giới hạn motor quá thấp cho lưới chuyển tiếp 60 ms: một STEP/đoạn cần ít nhất {min_rate_for_grid:.2f} STEP/s")
- if float(np.min(rate[delta_steps >= 1])) < 1000000.0 / interval_us - 1e-09:
-  interval_us = min(60000, max(interval_us, int(math.ceil(1000000.0 / max(float(np.min(rate[delta_steps >= 1])), 1e-09) / 10.0)) * 10))
+ if len(low_rate): raise ValueError(f"Trục {', '.join(str(int(a) + 1) for a in low_rate)}: giới hạn motor quá thấp cho lưới chuyển tiếp 60 ms: một STEP/đoạn cần ít nhất {min_rate_for_grid:.2f} STEP/s")
+ if float(np.min(rate[delta_steps >= 1])) < 1000000.0 / interval_us - 1e-09: interval_us = min(60000, max(interval_us, int(math.ceil(1000000.0 / max(float(np.min(rate[delta_steps >= 1])), 1e-09) / 10.0)) * 10))
  allowance = accel * interval_us / 1000000 + 1000000.0 / interval_us
  from .manual import _adaptive_scurve_min_dur_and_ramp, _scurve_cruise_u
  duration, _ramp_at = _adaptive_scurve_min_dur_and_ramp(delta_steps, rate, accel, floor_dur=max(0.04, 2.0 * interval_us / 1000000.0))
@@ -487,8 +459,7 @@ def _build_lookahead_arclength_u(w_norm, knot_u, q_deg, p_xyz=None, ramp_frac=0.
   v_cap = np.clip(v_smooth, 0.025, 1.0)
  w_c, r = np.clip(np.asarray(w_norm, dtype=np.float64), 0.0, 1.0), float(np.clip(ramp_frac, 0.05, 0.5))
  u_grid = np.unique(np.concatenate([np.linspace(0.0, u_span, max(512, n_knots * 16), dtype=np.float64), np.clip(np.asarray(knot_u, dtype=np.float64), 0.0, u_span)]))
- if n_knots >= 3 and np.all(np.diff(knot_u) > 0.0):
-  v_grid_raw = _resample_pchip_6ch(knot_u, v_cap[:, None], u_grid)[:, 0]
+ if n_knots >= 3 and np.all(np.diff(knot_u) > 0.0): v_grid_raw = _resample_pchip_6ch(knot_u, v_cap[:, None], u_grid)[:, 0]
  else: v_grid_raw = np.interp(u_grid, knot_u, v_cap)
  inv_v = 1.0 / np.maximum(v_grid_raw, 0.025)
  g_cum = _cs0_f(0.5 * (inv_v[:-1] + inv_v[1:]) * np.diff(u_grid))
@@ -502,7 +473,6 @@ def _quintic_bezier_basis(n_sub):
  tb = np.linspace(0.0, 1.0, n_sub, dtype=np.float64)[:, None]
  om = 1.0 - tb
  return np.hstack((om ** 5, 5.0 * (om ** 4) * tb, 10.0 * (om ** 3) * (tb ** 2), 10.0 * (om ** 2) * (tb ** 3), 5.0 * om * (tb ** 4), tb ** 5))
-
 def _subdivide_blended_stroke(p_blend, rpy_blend, rows_blend, spacing_mm, old):
  """Chia min cac doan thang > spacing_mm ma van giu nguyen cac diem cong G2."""
  p_in, r_in = np.asarray(p_blend, dtype=np.float64), np.asarray(rpy_blend, dtype=np.float64)
@@ -517,13 +487,11 @@ def _subdivide_blended_stroke(p_blend, rpy_blend, rows_blend, spacing_mm, old):
  d_se3 = np.hypot(dists, np.degrees(old._so3_segment_angles_rad(r_arr))) if len(p_arr) > 1 else np.zeros(0, dtype=np.float64)
  s_cum = _cs0_f(dists) if len(dists) else np.zeros(len(p_arr), dtype=np.float64)
  return {'P': p_arr, 'RPY': r_arr, 'distances': dists, 'distances_se3': d_se3, 's_mm': s_cum, 't': s_cum / max(float(s_cum[-1]), 1e-12), 'input_P': p_in, 'input_RPY': r_in, 'input_rows': list(rows_blend) if rows_blend is not None else list(range(2, 2 + n_in)), 'labels': [f'B{k + 1}' for k in range(len(p_arr))], 'waypoint_indices': list(range(len(p_arr))), 'remainder': 0.0, 'remainder_end': ''}
-
 def _round_corners_dual_g2_d2(pts, rpys):
  """Universal dual-regime G2 quintic Bezier corner rounding: smooth airborne arches + micro paper corner conditioning with SO(3) SLERP."""
  p_in, r_in = np.asarray(pts, dtype=np.float64), np.asarray(rpys, dtype=np.float64)
  n = len(p_in)
- if n < 3:
-  return p_in, r_in
+ if n < 3: return p_in, r_in
  from .trajectory_legacy import _unwrap_rpy_cols as _unw_rpy
  r_unw, dr_u = _unw_rpy(r_in)
  z_lo, z_hi = float(np.min(p_in[:, 2])), float(np.max(p_in[:, 2]))
@@ -570,7 +538,6 @@ def _round_corners_dual_g2_d2(pts, rpys):
   out_r.extend(arc_rpys)
  _keep_c(p_in[-1], r_unw[-1])
  return np.asarray(out_p, dtype=np.float64), np.asarray(out_r, dtype=np.float64)
-
 def _resolve_ppr_hardware_caps(rates, accels, pulses_per_rev, allow_above_hardware, *, scales=None):
  """Kiểm tra trần vận tốc/gia tốc theo pulses_per_rev (vô hướng hoặc 6 trục) và trả về (ppr_val, eff_allow_hw)."""
  ppr_vec = _infer_ppr_vec_from_scales(scales, MOTOR_STEP_PULSES_PER_REV) if pulses_per_rev is None else normalize_motor_ppr(pulses_per_rev, name='pulses_per_rev')
@@ -583,10 +550,8 @@ def _resolve_ppr_hardware_caps(rates, accels, pulses_per_rev, allow_above_hardwa
     max_hw_acc_i = PLANNING_ACCEL_LIMIT * (p_i / 400.0)
     if v_a > max_hw_acc_i: raise ValueError(f'Trục {ax_i}: gia tốc {v_a:.0f} STEP/s² vượt trần {max_hw_acc_i:.0f} STEP/s² ở {p_i:.0f} PPR')
    eff_allow_hw = True
-  else:
-   _check_firmware_caps(rates, accels)
+  else: _check_firmware_caps(rates, accels)
  return (ppr_val, eff_allow_hw)
-
 def _resolve_effective_limits_and_ppr(max_rate, max_accel, *, scales=None, pulses_per_rev=None, motor_ppr=None, allow_above_hardware=False, v_max_rps=None, a_max_rps2=None, max_step_hz=None):
  """Chuẩn hóa motor_ppr (vô hướng hoặc 6 trục) và tự động kẹp v_eff_rps[i] = min(v_max[i], max_step_hz / ppr_i)."""
  raw_rates, raw_accels = _axis_limits(max_rate, 'Giới hạn tốc độ STEP').copy(), _axis_limits(max_accel, 'Giới hạn gia tốc STEP').copy()
@@ -608,38 +573,25 @@ def _resolve_effective_limits_and_ppr(max_rate, max_accel, *, scales=None, pulse
   return (rates, accels, ppr_arr, float(np.max(ppr_arr)), True)
  ppr_val, eff_allow_hw = _resolve_ppr_hardware_caps(raw_rates, raw_accels, pulses_per_rev, allow_above_hardware, scales=scales)
  return (raw_rates, raw_accels, ppr_arr, ppr_val, eff_allow_hw)
-
 _SHAPER_ID_TO_MODE = {0: 'OFF', 1: 'ZV', 2: 'ZVD', 3: 'EI', 4: '2-MODE', 5: 'NOTCH'}
 _SHAPER_MODE_TO_ID = {'OFF': 0, 'ZV': 1, 'ZVD': 2, 'EI': 3, '2-MODE': 4, 'NOTCH': 5}
-_SHAPER_ALIAS_MAP = {
- 'OFF': 'OFF', 'NONE': 'OFF', '0': 'OFF', 'ZV': 'ZV', 'ZV_SHAPER': 'ZV', '1': 'ZV',
- 'ZVD': 'ZVD', 'ZVD_SHAPER': 'ZVD', '2': 'ZVD', 'EI': 'EI', 'EI_SHAPER': 'EI', '3': 'EI',
- '2-MODE': '2-MODE', '2MODE': '2-MODE', '2_MODE': '2-MODE', 'TWO_MODE': '2-MODE', 'TWO-MODE': '2-MODE',
- 'TWO_MODE_ZVD': '2-MODE', 'TWO-MODE-ZVD': '2-MODE', '2MODE_ZVD': '2-MODE', '2-MODE-ZVD': '2-MODE', '4': '2-MODE',
- 'NOTCH': 'NOTCH', 'NOTCH_ONLY': 'NOTCH', 'NOTCH-ONLY': 'NOTCH', 'BIQUAD': 'NOTCH', '5': 'NOTCH',
-}
-
+_SHAPER_ALIAS_MAP = {'OFF': 'OFF', 'NONE': 'OFF', '0': 'OFF', 'ZV': 'ZV', 'ZV_SHAPER': 'ZV', '1': 'ZV', 'ZVD': 'ZVD', 'ZVD_SHAPER': 'ZVD', '2': 'ZVD', 'EI': 'EI', 'EI_SHAPER': 'EI', '3': 'EI', '2-MODE': '2-MODE', '2MODE': '2-MODE', '2_MODE': '2-MODE', 'TWO_MODE': '2-MODE', 'TWO-MODE': '2-MODE', 'TWO_MODE_ZVD': '2-MODE', 'TWO-MODE-ZVD': '2-MODE', '2MODE_ZVD': '2-MODE', '2-MODE-ZVD': '2-MODE', '4': '2-MODE', 'NOTCH': 'NOTCH', 'NOTCH_ONLY': 'NOTCH', 'NOTCH-ONLY': 'NOTCH', 'BIQUAD': 'NOTCH', '5': 'NOTCH',}
 def _resolve_shaper_mode(enable_zvd, shaper_mode='ZVD'):
  """Chuẩn hóa cờ bật lọc & chế độ bộ lọc ('OFF'/'ZV'/'ZVD'/'EI'/'2-MODE'/'NOTCH' hoặc 0..5) tương thích ngược 100%."""
  is_int = isinstance(shaper_mode, int) and not isinstance(shaper_mode, bool)
  if is_int:
-  if shaper_mode not in _SHAPER_ID_TO_MODE:
-   raise ValueError(f'shaper_mode số nguyên phải nằm trong 0..5, nhận được {shaper_mode!r}')
+  if shaper_mode not in _SHAPER_ID_TO_MODE: raise ValueError(f'shaper_mode số nguyên phải nằm trong 0..5, nhận được {shaper_mode!r}')
   mode_up = _SHAPER_ID_TO_MODE[shaper_mode]
  else:
   raw_s = ('ZVD' if shaper_mode is None else str(shaper_mode).strip().upper()) or 'ZVD'
   mode_up = _SHAPER_ALIAS_MAP.get(raw_s)
-  if mode_up is None:
-   raise ValueError(f"shaper_mode phải là 'OFF', 'ZV', 'ZVD', 'EI', '2-MODE', 'NOTCH' (hoặc 0..5), nhận được {shaper_mode!r}")
- if mode_up == 'OFF':
-  return (False, 'OFF')
+  if mode_up is None: raise ValueError(f"shaper_mode phải là 'OFF', 'ZV', 'ZVD', 'EI', '2-MODE', 'NOTCH' (hoặc 0..5), nhận được {shaper_mode!r}")
+ if mode_up == 'OFF': return (False, 'OFF')
  eff_on = (is_int or mode_up in ('ZV', 'EI', '2-MODE', 'NOTCH')) if enable_zvd is None else bool(enable_zvd)
  return (eff_on, mode_up if eff_on else 'OFF')
-
 # Độ cứng xoắn tương đương tại đầu ra hộp số (Nm/rad) của 6 trục (18:70:100:33:21:1; J1..J5 đồng bộ SSOT 1/V505_K_J_INV, giữ cứng J6=1600)
 DEFAULT_TORSIONAL_STIFFNESS_NM_RAD = (6673.2, 12871.0, 8388.8, 3881.0, 3560.0, 1600.0)
 _PVT_ACC_LIMIT_HZ_S = 200000.0
-
 def compute_pvt_safe_feed_permille(pvt_segments, *, slot_us=_TS_PVT_SLOT_US, max_permille=1500, max_rate=_PVT_HW_MAX_RATE_HZ, acc_limit_hz_s=_PVT_ACC_LIMIT_HZ_S):
  """C18-F05: Tính giới hạn feed_permille (1000..max_permille) an toàn theo trần vận tốc & gia tốc Hermite PVT (200k Hz/s @ feed>1000‰)."""
  cap_pm = max(1000, int(max_permille))
@@ -654,17 +606,14 @@ def compute_pvt_safe_feed_permille(pvt_segments, *, slot_us=_TS_PVT_SLOT_US, max
  alpha = min([float(cap_pm) * 0.001] + [float(hw_r[j] / v_pk[j]) for j in range(6) if v_pk[j] > 1e-06])
  if a_pk > 1e-06 and float(acc_limit_hz_s) > 0.0: alpha = min(alpha, math.sqrt(float(acc_limit_hz_s) / a_pk))
  return max(1000, min(cap_pm, int(math.floor(alpha * 1000.0 + 1e-09))))
-
 def compute_trajectory_safe_feed_override_max_pct(pts, *, pulses_per_rev=MOTOR_STEP_PULSES_PER_REV, motor_ppr=None, max_pct=150.0, pvt_segments=None, slot_us=_TS_PVT_SLOT_US):
  """Tính ngưỡng Feed Override (%) tối đa không vượt trần vận tốc (v_cap/v_pk) lẫn trần gia tốc bậc hai sqrt(a_cap/a_pk) @ 45V + đồng bộ trần PVT Hermite (F05)."""
  arr = np.asarray(pts, dtype=np.float64)
- if arr.ndim != 2 or arr.shape[1] < 7 or len(arr) < 3:
-  pct_out = float(max_pct)
+ if arr.ndim != 2 or arr.shape[1] < 7 or len(arr) < 3: pct_out = float(max_pct)
  else:
   dt = np.diff(arr[:, 0])
   valid_dt = dt > 1e-06
-  if not np.any(valid_dt):
-   pct_out = float(max_pct)
+  if not np.any(valid_dt): pct_out = float(max_pct)
   else:
    ratios = np.asarray(_TS_GEAR_RATIOS, dtype=np.float64).reshape(6)
    ppr_arr = np.maximum(200.0, np.asarray(normalize_motor_ppr(motor_ppr if motor_ppr is not None else pulses_per_rev, name='pulses_per_rev'), dtype=np.float64))
@@ -684,7 +633,6 @@ def compute_trajectory_safe_feed_override_max_pct(pts, *, pulses_per_rev=MOTOR_S
   pvt_pct = compute_pvt_safe_feed_permille(pvt_segments, slot_us=slot_us, max_permille=int(round(pct_out * 10.0))) * 0.1
   pct_out = min(pct_out, pvt_pct)
  return float(pct_out)
-
 def _pchip_slopes(h, delta):
  """Fritsch-Carlson monotone cubic Hermite slopes for 2D (N-1, C) secants."""
  m, d0, d1 = np.zeros((len(h) + 1, delta.shape[1]), dtype=np.float64), delta[:-1], delta[1:]
@@ -696,7 +644,6 @@ def _pchip_slopes(h, delta):
   me = ((2.0 * h0 + h1) * del0 - h0 * del1) / (h0 + h1)
   m[end_i] = np.where((me * del0) <= 0.0, 0.0, np.where(((del0 * del1) <= 0.0) & (np.abs(me) > 3.0 * np.abs(del0)), 3.0 * del0, me))
  return m
-
 def _resample_pchip_6ch(t_src, q_src, t_dst):
  """Pure-NumPy vectorized Fritsch-Carlson C1 monotone cubic Hermite resampler with exact-grid fast path."""
  ts_a, qs_a, td_a = np.asarray(t_src, dtype=np.float64), np.asarray(q_src, dtype=np.float64), np.asarray(t_dst, dtype=np.float64)
@@ -718,7 +665,6 @@ def _resample_pchip_6ch(t_src, q_src, t_dst):
  if len(td_a) >= 1 and abs(float(td_a[0] - ts_a[0])) <= 1e-12: q_out[0] = qs_a[0]
  if len(td_a) >= 2 and abs(float(td_a[-1] - ts_a[-1])) <= 1e-12: q_out[-1] = qs_a[-1]
  return q_out
-
 def _has_sharp_corner_q_p(q_deg, p_xyz=None):
  """Kiểm tra góc gập sắc (< acos(0.75)) trong không gian khớp và Descartes."""
  dq = np.diff(q_deg, axis=0)
@@ -732,21 +678,17 @@ def _has_sharp_corner_q_p(q_deg, p_xyz=None):
   has_x = (dpl[:-1] > 1e-06) & (dpl[1:] > 1e-06)
   return bool(np.any(np.where(has_x, np.minimum(cth_x, cth_q), cth_q) < 0.75))
  return bool(np.any(cth_q < 0.75))
-
 def _clear_dh_dependent_caches():
  _IK_GEOM_LRU_CACHE.clear()
  _CACHE_EXCEL_RAW_IK_OK.clear()
  import sys as _sys
  _leg = _sys.modules.get(f'{__package__}.trajectory_legacy') or _sys.modules.get('modules.trajectory_legacy')
- if _leg is not None and hasattr(_leg, '_CACHE_D2_RESAMPLED'):
-  _leg._CACHE_D2_RESAMPLED.clear()
-
+ if _leg is not None and hasattr(_leg, '_CACHE_D2_RESAMPLED'): _leg._CACHE_D2_RESAMPLED.clear()
 def _load_raw_d2(path_or_raw, old_mod, *, raw_data=None):
  """Resolve CSV/XLSX path or in-RAM dict/TrajectoryPoints into normalized raw D2 dict."""
  src = raw_data if raw_data is not None else path_or_raw
  if isinstance(src, dict):
-  if 'csv_points' in src or 'points' in src:
-   return old_mod._csv_points_to_raw(src.get('csv_points', src.get('points')))
+  if 'csv_points' in src or 'points' in src: return old_mod._csv_points_to_raw(src.get('csv_points', src.get('points')))
   raw = dict(src)
   if 'input_P' not in raw and 'P' in raw: raw['input_P'] = raw['P']
   if 'input_RPY' not in raw and 'RPY' in raw: raw['input_RPY'] = raw['RPY']
@@ -754,12 +696,9 @@ def _load_raw_d2(path_or_raw, old_mod, *, raw_data=None):
   if 'input_rows' not in raw or isinstance(raw['input_rows'], (int, np.integer)): raw['input_rows'] = list(range(2, 2 + len(raw['input_P'])))
   raw.setdefault('worksheet', 'RAM_D2')
   return raw
- if (isinstance(src, (list, tuple, np.ndarray)) or hasattr(src, '__array__') or type(src).__name__ == 'TrajectoryPoints') and hasattr(src, '__len__') and len(src) > 0 and hasattr(src[0], '__len__') and len(src[0]) >= 7:
-  return old_mod._csv_points_to_raw(src)
- if src and str(src).lower().endswith('.csv'):
-  return old_mod._csv_points_to_raw(load_csv(src))
+ if (isinstance(src, (list, tuple, np.ndarray)) or hasattr(src, '__array__') or type(src).__name__ == 'TrajectoryPoints') and hasattr(src, '__len__') and len(src) > 0 and hasattr(src[0], '__len__') and len(src[0]) >= 7: return old_mod._csv_points_to_raw(src)
+ if src and str(src).lower().endswith('.csv'): return old_mod._csv_points_to_raw(load_csv(src))
  return old_mod._read_excel_d2_fast(src, old_mod)
-
 def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=None, max_rate=50000, max_accel=PLANNING_ACCEL_LIMIT, allow_above_hardware=False, raw_data=None, enable_toppra=False, enable_zvd=None, zvd_f_hz=_TS_HARMONIC_F_NOM_HZ, zvd_zeta=_TS_HARMONIC_ZETA, brush_lag_mm=0.0, pulses_per_rev=None, motor_ppr=None, v_max_rps=None, a_max_rps2=None, max_step_hz=None, corner_blend_mm=0.0, shaper_mode='ZVD', compliance_ff_scale=0.0, use_ik_cache: bool = True, shaper_fn1_hz=None, shaper_zeta1=None, shaper_fn2_hz=None, shaper_zeta2=None, notch_enable: bool = False, notch_q: float = 4.5, lqr_mode=None, lqr_flags: int = 0xFF, lqr_gain_scale: float = 1.0, lqr_axis_kp_scale=None, preprocess_calligraphy: bool = False, _isfinite=math.isfinite):
  """Plan home→Excel path→home; supports scalar & per-axis motor_ppr with automatic STEP_LIMIT_HZ velocity clamping."""
  from . import trajectory_legacy as old
@@ -770,36 +709,29 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=
  eff_fn2_hz = 14.539 if shaper_fn2_hz is None else max(1.5, min(250.0, float(shaper_fn2_hz)))
  eff_zeta2 = 0.035 if shaper_zeta2 is None else max(0.0, min(0.85, float(shaper_zeta2)))
  eff_notch_en, eff_notch_q = bool(notch_enable) or (eff_shaper_mode == 'NOTCH'), max(1.0, min(20.0, float(notch_q)))
- if (not eff_zvd_on) and eff_notch_en:
-  eff_zvd_on, eff_shaper_mode = True, 'NOTCH'
+ if (not eff_zvd_on) and eff_notch_en: eff_zvd_on, eff_shaper_mode = True, 'NOTCH'
  blend_val = _parse_pos_float(corner_blend_mm, f'corner_blend_mm phải >= 0, nhận được {corner_blend_mm!r}', allow_zero=True)
  lag_val = _parse_pos_float(brush_lag_mm, f'brush_lag_mm phải >= 0, nhận được {brush_lag_mm!r}', allow_zero=True)
  dt_s = _parse_pos_float(dt_s, 'Chu kỳ lấy mẫu phải từ 2 đến 60 ms, theo lưới 10 µs')
- if not 0.002 <= dt_s <= 0.06 or abs(dt_s * 1000000 % 10) > 1e-06:
-  raise ValueError('Chu kỳ lấy mẫu phải từ 2 đến 60 ms, theo lưới 10 µs')
+ if not 0.002 <= dt_s <= 0.06 or abs(dt_s * 1000000 % 10) > 1e-06: raise ValueError('Chu kỳ lấy mẫu phải từ 2 đến 60 ms, theo lưới 10 µs')
  spacing_mm = _parse_pos_float(spacing_mm, 'Bước d1 phải là số mm dương')
- if steps_per_degree is None:
-  steps_per_degree = step_scales(motor_ppr if motor_ppr is not None else pulses_per_rev)
+ if steps_per_degree is None: steps_per_degree = step_scales(motor_ppr if motor_ppr is not None else pulses_per_rev)
  rates, accels, ppr_arr, ppr_val, eff_allow_hw = _resolve_effective_limits_and_ppr(max_rate, max_accel, scales=steps_per_degree, pulses_per_rev=pulses_per_rev, motor_ppr=motor_ppr, allow_above_hardware=allow_above_hardware, v_max_rps=v_max_rps, a_max_rps2=a_max_rps2, max_step_hz=max_step_hz)
  eff_v_rps_max = max(max(normalize_motor_ppr(v_max_rps, name='v_max_rps')) if v_max_rps is not None else 0.0, float(np.max(rates / ppr_arr)))
  eff_a_rps2_max = max(max(normalize_motor_ppr(a_max_rps2, name='a_max_rps2')) if a_max_rps2 is not None else 0.0, float(np.max(accels / ppr_arr)))
  use_comfort_c23 = (not bool(enable_toppra)) and (eff_v_rps_max <= 60.0 + 1e-06) and (eff_a_rps2_max <= 20.0 + 1e-06)
  raw = _load_raw_d2(path, old, raw_data=raw_data)
- if info is not None:
-  info.update(worksheet=raw.get('worksheet', 'RAM_D2'), xyz_columns=raw.get('xyz_columns', (0, 1, 2)), removed_duplicate_rows=raw.get('removed_duplicate_rows', []), input_points=len(raw['input_P']))
+ if info is not None: info.update(worksheet=raw.get('worksheet', 'RAM_D2'), xyz_columns=raw.get('xyz_columns', (0, 1, 2)), removed_duplicate_rows=raw.get('removed_duplicate_rows', []), input_points=len(raw['input_P']))
  raw_p_arr, raw_rpy_arr = np.ascontiguousarray(raw['input_P'], dtype=np.float64), np.ascontiguousarray(raw['input_RPY'], dtype=np.float64)
  if preprocess_calligraphy and len(raw_p_arr) >= 2:
   _prep = preprocess_calligraphy_d2(raw_p_arr, raw_rpy_arr)
   raw_p_arr, raw_rpy_arr = np.ascontiguousarray(_prep['P'], dtype=np.float64), np.ascontiguousarray(_prep['RPY'], dtype=np.float64)
   raw = {**raw, 'input_P': raw_p_arr, 'input_RPY': raw_rpy_arr, 'input_rows': list(range(2, 2 + len(raw_p_arr)))}
-  if info is not None:
-   info.update(input_points=len(raw_p_arr), preprocess_report=_prep['report'])
+  if info is not None: info.update(input_points=len(raw_p_arr), preprocess_report=_prep['report'])
  _rri = raw.get('input_rows')
  raw_rows_arr = np.arange(2, 2 + len(raw_p_arr), dtype=np.int64) if (isinstance(_rri, (int, np.integer)) or _rri is None) else np.ascontiguousarray(_rri, dtype=np.int64)
- if raw_p_arr.ndim != 2 or raw_p_arr.shape[1] != 3 or raw_rpy_arr.shape != raw_p_arr.shape or len(raw_p_arr) < 2:
-  raise old.LoiNhap('Quỹ đạo D2 cần ít nhất 2 điểm XYZ/RPY phân biệt hợp lệ')
- if not np.all(np.isfinite(raw_p_arr)) or not np.all(np.isfinite(raw_rpy_arr)):
-  raise old.LoiNhap('Dữ liệu quỹ đạo D2 chứa giá trị NaN hoặc Inf không hợp lệ')
+ if raw_p_arr.ndim != 2 or raw_p_arr.shape[1] != 3 or raw_rpy_arr.shape != raw_p_arr.shape or len(raw_p_arr) < 2: raise old.LoiNhap('Quỹ đạo D2 cần ít nhất 2 điểm XYZ/RPY phân biệt hợp lệ')
+ if not np.all(np.isfinite(raw_p_arr)) or not np.all(np.isfinite(raw_rpy_arr)): raise old.LoiNhap('Dữ liệu quỹ đạo D2 chứa giá trị NaN hoặc Inf không hợp lệ')
  _keep_idx, _dup_idx = old._dedup_pose_rows(raw_p_arr, raw_rpy_arr, _np=np)
  if _keep_idx is not None:
   _dri = raw.get('removed_duplicate_rows', [])
@@ -834,8 +766,7 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=
  _dh_sig_k = (tuple(float(v) for v in _ts_dh_k.A_MM), tuple(float(v) for v in _ts_dh_k.D_MM))
  geom_key = (_digest_arrays_blake2b(raw_p_arr, raw_rpy_arr, raw_rows_arr), float(spacing_mm), float(round(lag_val, 9)), float(round(blend_val, 9)), q_nha_tuple, bool_is_6d_orient, q_lim_sig, _dh_sig_k)
  ik_cache_hit = False
- if use_ik_cache and (_ro_hit := _lru_get(_IK_GEOM_LRU_CACHE, geom_key)) is not None:
-  data, q_deg, dense_u, smooth_q, q_geom, ik_cache_hit = {'P': _ro_hit[0].copy()}, _ro_hit[1].copy(), _ro_hit[2].copy(), _ro_hit[3].copy(), _ro_hit[4].copy(), True
+ if use_ik_cache and (_ro_hit := _lru_get(_IK_GEOM_LRU_CACHE, geom_key)) is not None: data, q_deg, dense_u, smooth_q, q_geom, ik_cache_hit = {'P': _ro_hit[0].copy()}, _ro_hit[1].copy(), _ro_hit[2].copy(), _ro_hit[3].copy(), _ro_hit[4].copy(), True
  else:
   raw_ik_key = _digest_arrays_blake2b(raw_p_arr, raw_rpy_arr, extra=(q_nha_tuple, _dh_sig_k))
   if not (use_ik_cache and _lru_get(_CACHE_EXCEL_RAW_IK_OK, raw_ik_key) is not None):
@@ -896,8 +827,7 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=
  if scales.shape != (6,) or not np.all(np.isfinite(scales)) or np.any(scales <= 0): raise ValueError('Cần hệ số STEP/độ của 6 trục để lập lịch')
  dt_us = round(dt_s * 1000000)
  dt_min_q_us = min(60000, max(10000, int(math.ceil(100000.0 / math.sqrt(max(1.0, float(np.min(accels)))))) * 10))
- if dt_us >= 20000 and float(np.min(rates)) >= 15000.0 and float(np.min(accels)) >= 3000.0 and len(q_deg) >= 3 and _has_sharp_corner_q_p(q_deg, data.get('P')):
-  dt_us = min(dt_us, dt_min_q_us)
+ if dt_us >= 20000 and float(np.min(rates)) >= 15000.0 and float(np.min(accels)) >= 3000.0 and len(q_deg) >= 3 and _has_sharp_corner_q_p(q_deg, data.get('P')): dt_us = min(dt_us, dt_min_q_us)
  d_acc_cap = np.minimum(accels, 34.0 * scales) if (use_comfort_c23 and len(raw_p_arr) >= 12) else accels
  d_points, d_segments = _quintic_transition(home, q_deg[0], scales, rates, d_acc_cap, dt_us, allow_above_hardware=eff_allow_hw)
  def _fit_d1_checked(src_d1, dt_d1_us):
@@ -925,8 +855,7 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=
   if d1_dt_us < 60000 and blend_val <= 0.0:
    q_ptp_steps = np.ptp(smooth_q, axis=0) * scales
    slow_mask = (q_ptp_steps > 0.5) & (q_ptp_steps <= 6.0)
-   if np.any(slow_mask) and (float(np.max(q_ptp_steps[~slow_mask])) if np.any(~slow_mask) else 0.0) <= 40.0:
-    d1_dt_us = min(60000, max(dt_us, ((dt_us * 2 + 9) // 10) * 10))
+   if np.any(slow_mask) and (float(np.max(q_ptp_steps[~slow_mask])) if np.any(~slow_mask) else 0.0) <= 40.0: d1_dt_us = min(60000, max(dt_us, ((dt_us * 2 + 9) // 10) * 10))
   d1_points, d1_segments, d1_dt_us = _fit_d1_checked(d1_source, d1_dt_us)
  d2_points, d2_segments = _quintic_transition(q_deg[-1], home, scales, rates, d_acc_cap, dt_us, allow_above_hardware=eff_allow_hw)
  accel_quant_floor, d1_accel_quant_floor = (1000000.0 / dt_us) ** 2 + 1.0, (1000000.0 / (dt_us if enable_toppra else d1_dt_us)) ** 2 + 1.0
@@ -941,14 +870,12 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=
   all_pts_arr = np.vstack([d_arr, d1_shift, d2_shift])
   all_pts_arr[:, 0] = np.rint(all_pts_arr[:, 0] * 1000000.0) * 1e-06
   all_pts_arr[0, 1:], all_pts_arr[-1, 1:] = home, home
-  if float(compliance_ff_scale or 0.0) > 0.0 and len(all_pts_arr) >= 5:
-   all_pts_arr[:, 1:] = old.apply_openloop_torsional_compliance_ff(all_pts_arr[:, 1:], dt_s=max(1e-04, float(np.median(np.diff(all_pts_arr[:, 0])))), scale=float(compliance_ff_scale), q_ref_deg=home, preserve_endpoints=True)
+  if float(compliance_ff_scale or 0.0) > 0.0 and len(all_pts_arr) >= 5: all_pts_arr[:, 1:] = old.apply_openloop_torsional_compliance_ff(all_pts_arr[:, 1:], dt_s=max(1e-04, float(np.median(np.diff(all_pts_arr[:, 0])))), scale=float(compliance_ff_scale), q_ref_deg=home, preserve_endpoints=True)
   shaper_info_out = None
   if eff_zvd_on:
    zvd_dt_us = min(int(dt_us), 10000)
    t_d_us, t_d1_us, t_d2_us, t_tot_us = round(float(d_arr[-1, 0]) * 1e6), round(float(d1_arr[-1, 0]) * 1e6), round(float(d2_arr[-1, 0]) * 1e6), round(float(all_pts_arr[-1, 0]) * 1e6)
-   if t_tot_us // zvd_dt_us > 160000:
-    zvd_dt_us = min(60000, max(zvd_dt_us, int(math.ceil((t_tot_us / 160000.0) / 10.0)) * 10))
+   if t_tot_us // zvd_dt_us > 160000: zvd_dt_us = min(60000, max(zvd_dt_us, int(math.ceil((t_tot_us / 160000.0) / 10.0)) * 10))
    pad_us = (zvd_dt_us - (t_tot_us % zvd_dt_us)) if (t_tot_us % zvd_dt_us) else 0
    t_u = np.rint(np.arange((t_tot_us + pad_us) // zvd_dt_us + 1, dtype=np.float64) * float(zvd_dt_us)) * 1e-06
    q_u = _resample_pchip_6ch(all_pts_arr[:, 0], all_pts_arr[:, 1:7], t_u)
@@ -967,8 +894,7 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=
      dt_g = min(zvd_dt_us, 5000)
      tz = np.rint(np.arange(max(2, int(math.ceil(float(ts_a[-1] - ts_a[0]) * 1e6 / dt_g))) + 1, dtype=np.float64) * float(dt_g)) * 1e-06
      qz = _resample_pchip_6ch(ts_a - float(ts_a[0]), qs_a, np.clip(tz, 0.0, float(ts_a[-1] - ts_a[0])))
-    else:
-     tz, qz = t_rel_us.astype(np.float64) * 1e-06, qs_a
+    else: tz, qz = t_rel_us.astype(np.float64) * 1e-06, qs_a
     return tz, qz, si, tp1, tp2
    t_zvd, q_zvd, sh_inf, _t_p1, _t_p2 = _run_shaper_3ph(eff_notch_en)
    if bool(np.any((q_zvd < q_min_do_arr) | (q_zvd > q_max_do_arr))):
@@ -987,8 +913,7 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=
   else:
    eff_opt_durations = (d_points[-1][0], d1_points[-1][0], d2_points[-1][0])
    eff_phase_segs, eff_phase_pts, zvd_applied = (len(d_segments), len(d1_segments), len(d2_segments)), (len(d_points), len(d1_points), len(d2_points)), False
-  if not np.all(np.isfinite(all_pts_arr)) or (len(all_pts_arr) > 1 and not np.all(np.diff(all_pts_arr[:, 0]) > 0.0)):
-   raise ValueError('Quỹ đạo sau lập lịch chứa mốc thời gian không tăng nghiêm ngặt hoặc giá trị không hữu hạn')
+  if not np.all(np.isfinite(all_pts_arr)) or (len(all_pts_arr) > 1 and not np.all(np.diff(all_pts_arr[:, 0]) > 0.0)): raise ValueError('Quỹ đạo sau lập lịch chứa mốc thời gian không tăng nghiêm ngặt hoặc giá trị không hữu hạn')
   pts_ok, segs_ok, q_ok, exc_s = _build_or_repair_segs(all_pts_arr[:, 0], all_pts_arr[:, 1:], scales, rates, accels, eff_allow_hw, endpoints=(home, home))
   if pts_ok is not None:
    all_pts_arr[:, 1:], points, segments = q_ok, pts_ok, segs_ok
@@ -1037,8 +962,7 @@ def excel_cycle(path, spacing_mm=2.0, dt_s=0.03, *, steps_per_degree=None, info=
   })
   for k_opt, v_opt in (('lqr_mode', int(lqr_mode) if lqr_mode is not None else None), ('shaper_info', shaper_info_out), ('lqr_precomp', lqr_precomp_info), ('toppra_profile', toppra_info)):
    if v_opt is not None: info[k_opt] = v_opt
-  if zvd_applied and pre_zvd_arr is not None:
-   info.update(pre_zvd_points=pre_zvd_arr, pre_zvd_durations=(float(d_arr[-1, 0]), float(d1_arr[-1, 0]), float(d2_arr[-1, 0])), q_raw=pre_zvd_arr[:, 1:].copy())
+  if zvd_applied and pre_zvd_arr is not None: info.update(pre_zvd_points=pre_zvd_arr, pre_zvd_durations=(float(d_arr[-1, 0]), float(d1_arr[-1, 0]), float(d2_arr[-1, 0])), q_raw=pre_zvd_arr[:, 1:].copy())
   try:
    from . import vibration_shaper as _vs_res
    info['resonance_check'] = _vs_res.analyze_velocity_resonance(np.diff(all_pts_arr[:, 1:7], axis=0) / np.maximum(np.diff(all_pts_arr[:, 0]), 1e-06)[:, None], fn1_hz=float(eff_fn1_hz), fn2_hz=float(eff_fn2_hz), zeta=float(eff_zeta1), ppr=ppr_arr, gear_ratios=_TS_GEAR_RATIOS)
@@ -1081,8 +1005,7 @@ def _enrich_retime_limit_error(exc, pts_arr, counts, scales, max_rate, max_accel
   phase_violations[pname] = {'axes': tuple(ax_union), 'joint_labels': tuple(f'J{a}' for a in ax_union), 'rate_axes': tuple(r_ax), 'accel_axes': tuple(a_ax), 'rate_exceeded': rate_exceeded, 'accel_exceeded': accel_exceeded}
   parts = []
   for ax_l, exc_d, unit_s, tag_s in ((r_ax, rate_exceeded, 'STEP/s', 'vượt V max'), (a_ax, accel_exceeded, 'STEP/s²', 'vượt A max')):
-   if ax_l:
-    parts.append(', '.join(f"Trục {a} (J{a}: {exc_d[f'J{a}'][0]:.0f}/{exc_d[f'J{a}'][1]:.0f} {unit_s}, +{exc_d[f'J{a}'][2]:.1f}%)" if f'J{a}' in exc_d else f'Trục {a} (J{a})' for a in ax_l) + f' {tag_s}')
+   if ax_l: parts.append(', '.join(f"Trục {a} (J{a}: {exc_d[f'J{a}'][0]:.0f}/{exc_d[f'J{a}'][1]:.0f} {unit_s}, +{exc_d[f'J{a}'][2]:.1f}%)" if f'J{a}' in exc_d else f'Trục {a} (J{a})' for a in ax_l) + f' {tag_s}')
   phase_notes.append(f"{pname} ({'; '.join(parts)})")
  violated_axes = sorted(violated_axes_set) if violated_axes_set else [exc.axis]
  if not violated_phases: violated_phases = [exc.phase or 'd1']
@@ -1097,8 +1020,7 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
   _im = info.get('shaper_mode', 'ZVD') if isinstance(info, dict) else 'ZVD'
   _mode_use = 'ZVD' if (enable_zvd is True and str(_im).strip().upper() in ('OFF', 'NONE')) else _im
   _enable_use = info.get('zvd_enabled') if (enable_zvd is None and isinstance(info, dict) and 'zvd_enabled' in info) else enable_zvd
- else:
-  _mode_use, _enable_use = shaper_mode, enable_zvd
+ else: _mode_use, _enable_use = shaper_mode, enable_zvd
  eff_zvd_on, eff_shaper_mode = _resolve_shaper_mode(_enable_use, _mode_use)
  eff_ne_r = bool(notch_enable) or (eff_shaper_mode == 'NOTCH')
  if (not eff_zvd_on) and eff_ne_r: eff_zvd_on, eff_shaper_mode = True, 'NOTCH'
@@ -1126,16 +1048,14 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
  for k in range(3):
   i0, i1 = int(np.searchsorted(src_t, starts[k] - 1e-09, side='left')), int(np.searchsorted(src_t, float(ends[k]) + 1e-09, side='right')) - 1
   orig_c, tk = max(0, i1 - i0), ticks_list[k]
-  if orig_c > 0 and abs(req_vals[k] - orig_vals[k]) <= 1e-06 and (min_counts[k] <= orig_c <= max_counts[k]):
-   base_counts.append(orig_c)
+  if orig_c > 0 and abs(req_vals[k] - orig_vals[k]) <= 1e-06 and (min_counts[k] <= orig_c <= max_counts[k]): base_counts.append(orig_c)
   else:
    step_tk = min(6000, max(200, int(round(float(np.median(dt_src[i0:i1])) * 100000.0)) if (orig_c > 0 and i1 > i0) else (round(orig_vals[k] * 100000.0 / orig_c) if orig_c > 0 else global_med_ticks)))
    base_counts.append(min(max_counts[k], max(min_counts[k], max(1, round(tk / step_tk)))))
  if sum(base_counts) > 100000:
   if sum(min_counts) > 100000: raise ValueError('Lịch cần quá 100000 đoạn MOVE')
   excess, slack = sum(base_counts) - 100000, [b - m for b, m in zip(base_counts, min_counts)]
-  if (tot_slack := sum(slack)) > 0:
-   base_counts = [base_counts[k] - min(slack[k], int(_ceil(excess * slack[k] / tot_slack))) for k in range(3)]
+  if (tot_slack := sum(slack)) > 0: base_counts = [base_counts[k] - min(slack[k], int(_ceil(excess * slack[k] / tot_slack))) for k in range(3)]
  for idx_m, (ticks, count) in enumerate(zip(ticks_list, base_counts), 1):
   base, extra = divmod(ticks, count)
   if base < 200 or base + (1 if extra else 0) > 6000: raise ValueError(f'd{idx_m}: không chia được thời gian thành đoạn MOVE 2–60 ms')
@@ -1225,12 +1145,10 @@ def retime_phases(points, original_durations, requested_durations, scales, max_r
         sh_out = {**(sh_inf_r if isinstance(sh_inf_r, dict) else {'mode': eff_shaper_mode}), 't_out_s': float(t_col_z[-1]), 'n_out': int(len(pts_mat)), 'engine': 'vibration_shaper'}
         info.update(pre_zvd_points=np.column_stack((t_col_z, pre_q)), zvd_enabled=True, shaper_mode=eff_shaper_mode, zvd_f_hz=f_hz_val, zvd_zeta=z_val, shaper_fn1_hz=f_hz_val, shaper_zeta1=z_val, shaper_fn2_hz=eff_fn2_r, shaper_zeta2=eff_z2_r, notch_enable=bool(ne_used), notch_q=eff_nq_r, shaper_info=sh_out)
       out_z, segs_z, _, _ = _build_or_repair_segs(t_col_z, q_shaped_z, scales, rate_limits_arr, accel_limits_arr, eff_allow_hw, endpoints=_ep, dt_us_in=dz_tk * 10, on_ok=_commit_zvd_info)
-      if out_z is not None:
-       return _finish_retime(out_z, segs_z, counts_z)
+      if out_z is not None: return _finish_retime(out_z, segs_z, counts_z)
  all_out = _build_retimed(base_counts)
  out_0, segs_0, _, first_exc = _build_or_repair_segs(all_out[:, 0], all_out[:, 1:], scales, rate_limits_arr, accel_limits_arr, eff_allow_hw, endpoints=_ep)
- if out_0 is not None:
-  return _finish_retime(out_0, segs_0, tuple(base_counts))
+ if out_0 is not None: return _finish_retime(out_0, segs_0, tuple(base_counts))
  enriched_first = _enrich_retime_limit_error(first_exc, all_out, base_counts, scales, rate_limits_arr, accel_limits_arr)
  phase_map = {'d1': 0, 'd2': 1, 'd3': 2}
  viol_indices = [phase_map[p] for p in getattr(enriched_first, 'violated_phases', ()) if p in phase_map] or [0, 1, 2]
@@ -1259,20 +1177,17 @@ def segments_array_to_move_payloads(segments_array):
  if raw.dtype == np.dtype('<i4') and np.all(raw[:, 0] >= 0): return np.ascontiguousarray(raw, dtype='<i4').tobytes()
  if not np.all(np.isfinite(raw)): raise ValueError('segments_array chứa giá trị không hữu hạn')
  us_col, st_col = raw[:, 0], raw[:, 1:7]
- if np.any(us_col < 0) or np.any(us_col > 4294967295) or np.any(st_col < -2147483648) or np.any(st_col > 2147483647):
-  raise ValueError('STEP target hoặc interval_us vượt biên gói 28B MOVE (<I6i)')
+ if np.any(us_col < 0) or np.any(us_col > 4294967295) or np.any(st_col < -2147483648) or np.any(st_col > 2147483647): raise ValueError('STEP target hoặc interval_us vượt biên gói 28B MOVE (<I6i)')
  is_flt = np.issubdtype(raw.dtype, np.floating)
  if np.all(us_col <= 2147483647): return np.ascontiguousarray(np.rint(raw) if is_flt else raw, dtype='<i4').tobytes()
  move_arr = np.empty(M, dtype=_get_move_struct_dtype())
  move_arr['interval_us'] = (np.rint(us_col) if is_flt else us_col).astype('<u4')
  move_arr['steps'] = (np.rint(st_col) if is_flt else st_col).astype('<i4')
  return move_arr.tobytes()
-
 class TrajectoryPoints:
  """Wrapper dữ liệu quỹ đạo (N, 7) [t, q1..q6] chỉ đọc."""
  def __init__(self, data, metadata=None):
-  if isinstance(data, TrajectoryPoints):
-   self._data, self.metadata = data._data, (metadata if metadata is not None else dict(data.metadata))
+  if isinstance(data, TrajectoryPoints): self._data, self.metadata = data._data, (metadata if metadata is not None else dict(data.metadata))
   else:
    arr = np.asarray(data, dtype=np.float64)
    if arr.ndim != 2: raise ValueError(f'Dữ liệu quỹ đạo phải là ma trận 2D, nhận được shape: {arr.shape}')
@@ -1299,7 +1214,6 @@ class TrajectoryPoints:
   return sub
  def __array__(self, dtype=None): return self._data if dtype is None else self._data.astype(dtype, copy=False)
  def __repr__(self): return f'<TrajectoryPoints shape={self._data.shape} dtype={self._data.dtype} read_only=True>'
-
 def estimate_phase_bottleneck_bounds_fast(points, scales=None, max_rate=50000, max_accel=PLANNING_ACCEL_LIMIT, interval_us=30000, safety_factor=0.8, *, v_max=None, a_max=None, _isfinite=math.isfinite, _floor=math.floor):
  """Ước lượng cận dưới thời gian pha và trục nghẽn cổ chai (vận tốc / gia tốc STEP)."""
  src = points.data if isinstance(points, TrajectoryPoints) else np.asarray(points, dtype=np.float64)
@@ -1338,7 +1252,6 @@ def _rotmat_to_quat(R):
   s = 2.0 * math.sqrt(max(1e-18, 1.0 + r22 - r00 - r11))
   q = ((R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s)
  return np.array(_norm_quat_4(q), dtype=np.float64)
-
 def _slerp_pair_seq(ori0, ori1, fracs, is_rotmat, old_mod):
  """Nội suy SLERP geodesic SO(3) thuần NumPy (0 SciPy, Bernardes-Viollet + 2*atan2) cho cặp hướng (RPY độ hoặc 3x3)."""
  m = len(fracs)
@@ -1355,7 +1268,6 @@ def _slerp_pair_seq(ori0, ori1, fracs, is_rotmat, old_mod):
   return out_r
  if np.max(np.abs(a1 - a0)) > 180.0 and np.max(np.abs(((a1 - a0 + 180.0) % 360.0) - 180.0)) < 1e-06: return np.repeat(a0[None, :], m, axis=0)
  return _slerp_rpy_pair_fast(a0, a1, fracs)
-
 def blend_corners_g2_bounded(P_mm, R_or_rpy=None, max_dev_mm=0.0, *, protect_vertical_z=True, samples_per_corner=9):
  """Bo góc liên tục độ cong G2 bằng cung Bézier bậc 5 đối xứng (k(0)=k(1)=0), khóa sai số hình học <= max_dev_mm và đồng bộ SLERP SO(3)."""
  P_arr, dev_val, has_ori, is_rotmat, ori_arr = np.asarray(P_mm, dtype=np.float64), float(max_dev_mm), R_or_rpy is not None, False, None
@@ -1423,7 +1335,6 @@ def blend_corners_g2_bounded(P_mm, R_or_rpy=None, max_dev_mm=0.0, *, protect_ver
  if const_ori: return (p_out, np.repeat(ori_arr[0:1], len(p_out), axis=0))
  ori_chunks.append(ori_arr[-1:])
  return (p_out, np.ascontiguousarray(np.vstack(ori_chunks), dtype=np.float64))
-
 def toppra_time_parameterize(q_deg, *, steps_per_degree=None, t_hold=2.20, max_motor_rps=None, max_motor_accel_rps2=None, gear_ratios=None, ref_inertia_kgm2=None, dt_s=0.01, pulses_per_rev=None, gravity_comp: bool = True):
  """V5b TOPP-RA time parameterization bounded by NEMA 23 @ 45V speed-torque, posture M_diag(q), T_R, 50 kHz step ceiling & smooth PCHIP curvature."""
  from . import trajectory_legacy as _tl_tp
@@ -1437,11 +1348,9 @@ def toppra_time_parameterize(q_deg, *, steps_per_degree=None, t_hold=2.20, max_m
  tau_gb_lim, safe_rps = np.asarray(_TS_GEARBOX_RATED_TR_NM, dtype=np.float64), np.asarray(_TS_SAFE_MOTOR_RPS_45V, dtype=np.float64)
  ppr_src = pulses_per_rev if pulses_per_rev is not None else (_infer_ppr_vec_from_scales(steps_per_degree) if steps_per_degree is not None else MOTOR_STEP_PULSES_PER_REV)
  hz_rps_cap = float(STEP_LIMIT_HZ) / np.maximum(np.asarray(normalize_motor_ppr(ppr_src, name='pulses_per_rev'), dtype=np.float64), 1.0)
- if steps_per_degree is not None:
-  hz_rps_cap = np.minimum(hz_rps_cap, (float(STEP_LIMIT_HZ) / np.maximum(_axis_limits(steps_per_degree, 'steps_per_degree'), 1e-09)) * ratios / 360.0)
+ if steps_per_degree is not None: hz_rps_cap = np.minimum(hz_rps_cap, (float(STEP_LIMIT_HZ) / np.maximum(_axis_limits(steps_per_degree, 'steps_per_degree'), 1e-09)) * ratios / 360.0)
  rps_cap = np.minimum(safe_rps, hz_rps_cap)
- if max_motor_rps is not None:
-  rps_cap = np.minimum(rps_cap, _axis_limits(max_motor_rps, 'max_motor_rps'))
+ if max_motor_rps is not None: rps_cap = np.minimum(rps_cap, _axis_limits(max_motor_rps, 'max_motor_rps'))
  acc_rps2_cap = _axis_limits(max_motor_accel_rps2, 'max_motor_accel_rps2') if max_motor_accel_rps2 is not None else np.asarray(_TS_SAFE_MOTOR_ACCEL_RPS2_45V, dtype=np.float64)
  rps_to_rad_s, ratios_2pi = (2.0 * math.pi) / ratios, ratios / (2.0 * math.pi)
  q_dot_max, q_ddot_kin_max, q_rad_in = rps_cap * rps_to_rad_s, acc_rps2_cap * rps_to_rad_s, np.radians(q_arr)
@@ -1683,8 +1592,7 @@ def _pvt_segment_class(vscale):
  cls = _PVT_SEG_CLASSES.get(key)
  if cls is None:
   cls = type('PvtSegmentCustom', (PvtSegment,), {'__slots__': (), '_vel_scale': float(vscale)})
-  if len(_PVT_SEG_CLASSES) >= 16:
-   del _PVT_SEG_CLASSES[next(k for k in _PVT_SEG_CLASSES if k != _TS_PVT_VEL_SCALE)]
+  if len(_PVT_SEG_CLASSES) >= 16: del _PVT_SEG_CLASSES[next(k for k in _PVT_SEG_CLASSES if k != _TS_PVT_VEL_SCALE)]
   _PVT_SEG_CLASSES[key] = cls
  return cls
 def _solve_tridiagonal_6ch(tri_a, tri_b, tri_c, tri_rhs, *, use_thomas: bool = False):
@@ -1732,7 +1640,6 @@ def _solve_tridiagonal_6ch(tri_a, tri_b, tri_c, tri_rhs, *, use_thomas: bool = F
   x_full[0::2] = xe
   x_cur = x_full
  return x_cur
-
 def _compute_pvt_arrays(points, steps_per_degree, *, max_rate=_PVT_HW_MAX_RATE_HZ, slot_us=_TS_PVT_SLOT_US, vel_scale=_TS_PVT_VEL_SCALE, rest_endpoints=True):
  """Chuẩn hóa mảng NumPy PVT (dt_slots, dp, v0_raw, v1_raw) dùng chung cho to_pvt_segments & encode_pvt_stream."""
  pts = np.asarray(points, dtype=np.float64)
@@ -1833,19 +1740,15 @@ def _compute_pvt_arrays(points, steps_per_degree, *, max_rate=_PVT_HW_MAX_RATE_H
  v0_chk, v1_chk = v0_wire.astype(np.float64) / ws, v1_wire.astype(np.float64) / ws
  v_avg_q = dp.astype(np.float64) / (np.maximum(dt_slots, 1).astype(np.float64)[:, None] * (sl_us * 1e-06))
  _, _, _, _, bad_ext_q = _hermite_v_extrema_mask(v0_chk, v1_chk, v_avg_q, dp, lim_2d)
- bad_q = (((dp == 0) & ((v0_wire != 0) | (v1_wire != 0))) | ((dp > 0) & ((v0_wire < 0) | (v1_wire < 0))) | ((dp < 0) & ((v0_wire > 0) | (v1_wire > 0)))
-  | (np.abs(v0_chk) > lim_2d) | (np.abs(v1_chk) > lim_2d) | (np.abs(v_avg_q) > lim_2d) | bad_ext_q)
- if np.any(bad_q):
-  v0_raw, v1_raw = np.where(zero_dp_mask, 0, np.where(bad_q, avg_fix_raw, v0_raw)), np.where(zero_dp_mask, 0, np.where(bad_q, avg_fix_raw, v1_raw))
+ bad_q = (((dp == 0) & ((v0_wire != 0) | (v1_wire != 0))) | ((dp > 0) & ((v0_wire < 0) | (v1_wire < 0))) | ((dp < 0) & ((v0_wire > 0) | (v1_wire > 0))) | (np.abs(v0_chk) > lim_2d) | (np.abs(v1_chk) > lim_2d) | (np.abs(v_avg_q) > lim_2d) | bad_ext_q)
+ if np.any(bad_q): v0_raw, v1_raw = np.where(zero_dp_mask, 0, np.where(bad_q, avg_fix_raw, v0_raw)), np.where(zero_dp_mask, 0, np.where(bad_q, avg_fix_raw, v1_raw))
  return (pts, dt_slots, dp, v0_raw, v1_raw, vscale)
-
 class _PvtSegmentList(list):
  """List con cho chuỗi PvtSegment có sẵn cache mảng gốc C-contiguous (0-copy giữa to_pvt/coalesce/q46, C03/F13b)."""
  __slots__ = ('_pvt_raw',)
  def __init__(self, items, raw_arrays=None):
   super().__init__(items)
   self._pvt_raw = raw_arrays
-
 for _m in ('__setitem__', '__delitem__', 'append', 'extend', 'insert', 'pop', 'remove', 'clear', 'reverse', 'sort', '__iadd__', '__imul__'):
  def _mk_mut(name, fn=getattr(list, _m)):
   def _mut(self, *a, **kw):
@@ -1854,16 +1757,13 @@ for _m in ('__setitem__', '__delitem__', 'append', 'extend', 'insert', 'pop', 'r
   _mut.__name__ = name
   return _mut
  setattr(_PvtSegmentList, _m, _mk_mut(_m))
-
 def _pvt_arrays_to_segments(dt_slots, dp, v0_raw, v1_raw, vscale):
  from itertools import repeat as _repeat
  seg_cls = _pvt_segment_class(vscale)
  rows = zip(dt_slots.tolist(), zip(*dp.T.tolist()), zip(*v0_raw.T.tolist()), zip(*v1_raw.T.tolist()))
  raw_t = (*(np.ascontiguousarray(a, dtype=np.int64) for a in (dt_slots, dp, v0_raw, v1_raw)), float(vscale))
  return _PvtSegmentList(map(seg_cls.__new__, _repeat(seg_cls), rows), raw_t)
-
 _COALESCE_DEFAULT_MAX_RATE_HZ = _PVT_HW_MAX_RATE_HZ
-
 def _fast_unpack_pvt_int_tuples(sl):
  """C-speed fromiter+itemgetter unpack for sequence of (int, 6-int, 6-int, 6-int) tuples."""
  from itertools import chain as _chain
@@ -1872,20 +1772,14 @@ def _fast_unpack_pvt_int_tuples(sl):
  dt_arr = np.fromiter(map(_ig(0), sl), dtype=np.int64, count=m)
  dp_arr, v0_mat, v1_mat = (np.fromiter(_chain.from_iterable(map(_ig(k), sl)), dtype=np.int64, count=m * 6).reshape(m, 6) for k in (1, 2, 3))
  return dt_arr, dp_arr, v0_mat, v1_mat
-
 def _format_pvt_coalesce_out(kind, extra_cols, dt_arr, dp_arr, v0_raw, v1_raw, v0_phys, v1_phys, vs):
  if kind == 'ndarray':
   mat = np.zeros((len(dt_arr), max(19, extra_cols)), dtype=np.float64)
   mat[:, 0], mat[:, 1:7], mat[:, 7:13], mat[:, 13:19] = dt_arr, dp_arr, v0_phys, v1_phys
   return mat
  if kind == 'dict':
-  return [{
-   'dt_slots': int(dt_arr[i]), 'dp': tuple(int(x) for x in dp_arr[i]),
-   'v0_raw': tuple(int(x) for x in v0_raw[i]), 'v1_raw': tuple(int(x) for x in v1_raw[i]),
-   'v0_step_s': tuple(round(float(x), 6) for x in v0_phys[i]), 'v1_step_s': tuple(round(float(x), 6) for x in v1_phys[i]),
-  } for i in range(len(dt_arr))]
+  return [{'dt_slots': int(dt_arr[i]), 'dp': tuple(int(x) for x in dp_arr[i]), 'v0_raw': tuple(int(x) for x in v0_raw[i]), 'v1_raw': tuple(int(x) for x in v1_raw[i]), 'v0_step_s': tuple(round(float(x), 6) for x in v0_phys[i]), 'v1_step_s': tuple(round(float(x), 6) for x in v1_phys[i]),} for i in range(len(dt_arr))]
  return _pvt_arrays_to_segments(dt_arr, dp_arr, v0_raw, v1_raw, vs)
-
 def _extract_pvt_coalesce_inputs(pvt_segs, vel_scale, slot_us):
  """Chuẩn hóa đầu vào ndarray (M,19) / tuple PvtSegment / dict PVT thành các mảng tính toán thống nhất."""
  def _scale_clip(v0_a, v1_a, vs_in, vs_out, cap_i):
@@ -1931,14 +1825,12 @@ def _extract_pvt_coalesce_inputs(pvt_segs, vel_scale, slot_us):
  vs_attr = getattr(first, '_vel_scale', None)
  vs_src = float(vs_attr) if (vs_attr is not None and float(vs_attr) > 0.0) else float(_TS_PVT_VEL_SCALE if vel_scale is None else vel_scale)
  vs = float(vel_scale if vel_scale is not None else vs_src)
- if isinstance(first, tuple) and len(first) == 4 and (hasattr(first, '_vel_scale') or (type(first[0]) is int and type(first[1][0]) is int and type(first[2][0]) is int and type(first[3][0]) is int)):
-  dt_arr, dp_arr, v0_in, v1_in = _fast_unpack_pvt_int_tuples(sl)
+ if isinstance(first, tuple) and len(first) == 4 and (hasattr(first, '_vel_scale') or (type(first[0]) is int and type(first[1][0]) is int and type(first[2][0]) is int and type(first[3][0]) is int)): dt_arr, dp_arr, v0_in, v1_in = _fast_unpack_pvt_int_tuples(sl)
  else:
   dt_c, dp_c, v0_c, v1_c = zip(*((it[0], it[1], it[2], it[3]) for it in sl))
   dt_arr, dp_arr = np.rint(np.asarray(dt_c, dtype=np.float64)).astype(np.int64), np.rint(np.asarray(dp_c, dtype=np.float64)).astype(np.int64)
   v0_in, v1_in = np.asarray(v0_c, dtype=np.float64), np.asarray(v1_c, dtype=np.float64)
  return ('tuple', 0, vs, dt_arr, dp_arr, *_scale_clip(v0_in, v1_in, vs_src, vs, int(round(200000.0 * vs))))
-
 def coalesce_collinear_pvt_segments(pvt_segs, *, max_merged_slots: int = 16000, pos_tol_steps: float = 0.35, vel_tol_step_s: float = 12.0, max_rate=None, slot_us: float = _TS_PVT_SLOT_US, vel_scale=None):
  """Gom các đoạn PVT thẳng/đều/dừng liên tiếp giữ sai số Hermite < pos_tol_steps, pvt_hermite_peak_ok & 0 drift."""
  cap_slots = int(max_merged_slots)
@@ -1961,8 +1853,7 @@ def coalesce_collinear_pvt_segments(pvt_segs, *, max_merged_slots: int = 16000, 
  if abs(vs - 1.0) <= 1e-09:
   v0_chk = np.rint(v0_raw.astype(np.float64) * _TS_PVT_VEL_SCALE) / _TS_PVT_VEL_SCALE
   v1_chk = np.rint(v1_raw.astype(np.float64) * _TS_PVT_VEL_SCALE) / _TS_PVT_VEL_SCALE
- else:
-  v0_chk, v1_chk = (v0_phys, v1_phys) if kind == 'tuple' else (v0_raw.astype(np.float64) / vs, v1_raw.astype(np.float64) / vs)
+ else: v0_chk, v1_chk = (v0_phys, v1_phys) if kind == 'tuple' else (v0_raw.astype(np.float64) / vs, v1_raw.astype(np.float64) / vs)
  is_dwell = np.all((dp_arr == 0) & (v0_raw == 0) & (v1_raw == 0), axis=1)
  stair_allow = vel_tol >= 12.0 - 1e-09
  rev_dp = np.any(((dp_arr[:-1] > 0) & (dp_arr[1:] < 0)) | ((dp_arr[:-1] < 0) & (dp_arr[1:] > 0)), axis=1)
@@ -2106,7 +1997,6 @@ def coalesce_collinear_pvt_segments(pvt_segs, *, max_merged_slots: int = 16000, 
  st_a = np.flatnonzero(~drop_mask)
  en_a = en_map[st_a]
  return _format_pvt_coalesce_out(kind, extra_cols, cdt_all[en_a + 1] - cdt_all[st_a], cdp_all[en_a + 1] - cdp_all[st_a], v0_raw[st_a], v1_raw[en_a], v0_phys[st_a], v1_phys[en_a], vs)
-
 def to_pvt_segments(points, steps_per_degree, *, dt_s=None, max_rate=_PVT_HW_MAX_RATE_HZ, slot_us=_TS_PVT_SLOT_US, vel_scale=_TS_PVT_VEL_SCALE, rest_endpoints=True, adaptive_coalesce: bool = False, auto_subdivide: bool = False):
  """Convert (t, q1..q6) or (N, 6)+dt_s trajectory to zero-drift Cubic Hermite PVT segments."""
  sl_us = _parse_pos_float(slot_us, f'slot_us phải dương hữu hạn, nhận được {slot_us!r}')
@@ -2122,8 +2012,7 @@ def to_pvt_segments(points, steps_per_degree, *, dt_s=None, max_rate=_PVT_HW_MAX
   slots_f = (dt_val * 1000000.0) / sl_us
   if abs(slots_f - round(slots_f)) > 1e-03: raise ValueError(f'dt_s={dt_s!r} phải chia hết cho slot_us={sl_us:g} µs')
   arr_p = np.asarray(points, dtype=np.float64)
-  if arr_p.ndim == 2 and arr_p.shape[1] == 6 and len(arr_p) >= 2:
-   pts_use = np.column_stack((np.rint(np.arange(len(arr_p), dtype=np.float64) * round(slots_f) * sl_us) * 1e-06, arr_p))
+  if arr_p.ndim == 2 and arr_p.shape[1] == 6 and len(arr_p) >= 2: pts_use = np.column_stack((np.rint(np.arange(len(arr_p), dtype=np.float64) * round(slots_f) * sl_us) * 1e-06, arr_p))
   elif arr_p.ndim == 2 and arr_p.shape[1] == 7 and len(arr_p) >= 2:
    dts_cur = np.diff(arr_p[:, 0])
    if np.any(dts_cur <= 0.0): raise ValueError('Thời gian points[:, 0] phải tăng nghiêm ngặt')
@@ -2146,10 +2035,8 @@ def to_pvt_segments(points, steps_per_degree, *, dt_s=None, max_rate=_PVT_HW_MAX
     pts_use = _interp_pts(arr_p, np.asarray(t_list, dtype=np.float64))
  _, dt_slots, dp, v0_raw, v1_raw, vscale = _compute_pvt_arrays(pts_use, steps_per_degree, max_rate=max_rate, slot_us=slot_us, vel_scale=vel_scale, rest_endpoints=rest_endpoints)
  segs = _pvt_arrays_to_segments(dt_slots, dp, v0_raw, v1_raw, vscale)
- if adaptive_coalesce:
-  return coalesce_collinear_pvt_segments(segs, max_rate=np.minimum(_axis_limits(max_rate, 'Giới hạn tốc độ STEP PVT'), _COALESCE_DEFAULT_MAX_RATE_HZ), slot_us=slot_us, vel_scale=vscale)
+ if adaptive_coalesce: return coalesce_collinear_pvt_segments(segs, max_rate=np.minimum(_axis_limits(max_rate, 'Giới hạn tốc độ STEP PVT'), _COALESCE_DEFAULT_MAX_RATE_HZ), slot_us=slot_us, vel_scale=vscale)
  return segs
-
 def validate_excel_trajectory(path_or_raw, spacing_mm: float = 2.0, *, q_home_deg=None, check_workspace: bool = True, check_clearance: bool = True, preprocess_calligraphy: bool = False) -> dict:
  """Kiểm tra file Excel/CSV hoặc dữ liệu D2 trong RAM: giải IK, kiểm tra giới hạn khớp & bước nội suy d (mm)."""
  from . import trajectory_legacy as old, dh_nghich as dhn, dh_thuan as dht
@@ -2187,19 +2074,16 @@ def validate_excel_trajectory(path_or_raw, spacing_mm: float = 2.0, *, q_home_de
  if check_clearance:
   try:
    wc_res = old.check_trajectory_workspace_clearance(q_deg)
-   if isinstance(wc_res, dict) and not wc_res.get('ok', True):
-    warnings.append(f"Khoảng sáng sàn/đế thấp (Z_min={wc_res.get('min_tcp_z_mm', 0.0):.1f} mm, Hở đế={wc_res.get('min_base_clearance_mm', 0.0):.1f} mm)")
+   if isinstance(wc_res, dict) and not wc_res.get('ok', True): warnings.append(f"Khoảng sáng sàn/đế thấp (Z_min={wc_res.get('min_tcp_z_mm', 0.0):.1f} mm, Hở đế={wc_res.get('min_base_clearance_mm', 0.0):.1f} mm)")
   except Exception as exc: warnings.append(f'Không thể kiểm tra khoảng sáng sàn/đế: {type(exc).__name__}: {exc}')
  checked_pts, s_mm = _arr_to_pts(np.asarray(d1_res['t'], dtype=np.float64), q_deg), d1_res.get('s_mm')
  return {'ok': True, 'points': checked_pts, 'raw_data': raw, 'worksheet': raw.get('worksheet', 'POINTS_XYZ_MM'), 'input_points': int(len(raw_p)), 'num_points': int(len(checked_pts)), 'spacing_mm': float(d_val), 'length_mm': float(s_mm[-1]) if (s_mm is not None and len(s_mm) > 0) else 0.0, 'max_jump_mm': float(np.max(np.linalg.norm(np.diff(raw_p, axis=0), axis=1))) if len(raw_p) >= 2 else 0.0, 'min_manipulability': w_min, 'clearance': wc_res, 'warnings': warnings}
-
 _UI_FLOAT_CLAMP_SPECS = (('shaper_fn1_hz', 12.252, 1.5, 250.0), ('shaper_zeta1', 0.035, 0.0, 0.85), ('shaper_fn2_hz', 14.539, 1.5, 250.0), ('shaper_zeta2', 0.035, 0.0, 0.85), ('notch_q', 4.5, 1.0, 20.0), ('lqr_gain_scale', 1.0, 0.05, 4.0))
 _UI_INT_CLAMP_SPECS = (('lqr_mode', 4, 0, 4), ('lqr_flags', 0xFF, 0, 0xFF))
 _UI_BOOL_ALIAS_SPECS = (('use_pvt_0x26', 'use_pvt', True), ('merge_pvt', 'adaptive_coalesce', True), ('precompute_q46_0x2a', 'use_host_q46', True), ('topp_ra_45v', 'enable_toppra', False))
 _UI_SHAPER_TOKEN_RULES = ((('2-mode', '2mode', 'two_mode', 'two-mode', '2_mode'), '4', '2-MODE'), (('notch', 'biquad'), '5', 'NOTCH'), (('ei', 'extra', '28%'), '3', 'EI'), (('zvd', '16.6'), '2', 'ZVD'), (('zv',), '1', 'ZV'))
 _UI_BLANK_TOK = frozenset(('', 'none', 'active', 'hiện hành', 'mặc định', 'mac dinh'))
 _UI_PVT_PRESETS = ((('250 hz', '0.004'), 0.004, '4 ms (250 Hz)'), (('200 hz', '0.005'), 0.005, '5 ms (200 Hz)'), (('100 hz', '0.01'), 0.010, '10 ms (100 Hz)'), (('50 hz', '0.02'), 0.020, '20 ms (50 Hz)'))
-
 def _parse_bounded_float(val, name, lo, hi, *, strict_lo=False, allow_none_toks=()):
  if val is None: return None
  if isinstance(val, bool): raise ValueError(f'{name} không hợp lệ: {val!r}')
@@ -2209,10 +2093,8 @@ def _parse_bounded_float(val, name, lo, hi, *, strict_lo=False, allow_none_toks=
   if s in allow_none_toks: return None
   try: fv = float(s.replace('mm', ' ').replace(',', '.').split()[0])
   except (IndexError, ValueError) as exc: raise ValueError(f'{name} phải trong [{lo}, {hi}], nhận được {val!r}') from exc
- if not math.isfinite(fv) or (fv <= lo if strict_lo else fv < lo) or fv > hi:
-  raise ValueError(f'{name} phải trong ({lo}, {hi}]' if strict_lo else f'{name} phải trong [{lo}, {hi}], nhận được {val!r}')
+ if not math.isfinite(fv) or (fv <= lo if strict_lo else fv < lo) or fv > hi: raise ValueError(f'{name} phải trong ({lo}, {hi}]' if strict_lo else f'{name} phải trong [{lo}, {hi}], nhận được {val!r}')
  return fv
-
 def normalize_advanced_ui_config(cfg=None) -> dict:
  """Chuẩn hóa dict cấu hình nâng cao UI gọn (Mục 21.3) thành từ điển tham số hợp lệ 100%."""
  if cfg is not None and not isinstance(cfg, dict): raise ValueError(f'cfg phải là dict hoặc None, nhận được {type(cfg).__name__}')
@@ -2299,8 +2181,7 @@ def normalize_advanced_ui_config(cfg=None) -> dict:
   if is_prof_key and s.startswith('custom_d6_'): s = s[10:]
   return _num_tag(float(s.replace('mm', ' ').replace(',', '.').split()[0]))
  pen_d6_mm, dh_profile, dh_prof_expl = None, None, False
- if (prof_in := raw.get('dh_profile', None)) is not None and raw.get('dh_profile_explicit') is not False:
-  pen_d6_mm, dh_profile, dh_prof_expl = _parse_d6_entry(prof_in, True)
+ if (prof_in := raw.get('dh_profile', None)) is not None and raw.get('dh_profile_explicit') is not False: pen_d6_mm, dh_profile, dh_prof_expl = _parse_d6_entry(prof_in, True)
  if (d6_in := raw.get('pen_d6_mm', None)) is not None:
   p_d6, p_prof, p_expl = _parse_d6_entry(d6_in, False)
   if p_d6 is not None: pen_d6_mm = p_d6
@@ -2316,7 +2197,6 @@ def normalize_advanced_ui_config(cfg=None) -> dict:
   **{k: _parse_num(k, d, lo, hi, as_int=False) for k, d, lo, hi in _UI_FLOAT_CLAMP_SPECS},
   **{k: _parse_num(k, d, lo, hi, as_int=True) for k, d, lo, hi in _UI_INT_CLAMP_SPECS},
  }
-
 def plan_trajectory_for_ui(path_or_raw, *, spacing_mm: float = 2.0, v_max_rps=_TS_DEFAULT_MOTOR_RPS, a_max_rps2=_TS_DEFAULT_MOTOR_ACCEL_RPS2, motor_ppr=MOTOR_STEP_PULSES_PER_REV, manual_timing: bool = False, phase_durations=None, use_pvt: bool = True, dt_s: float | None = None, shaper_mode: str = 'OFF', enable_zvd: bool | None = None, corner_blend_mm: float = 0.0, brush_lag_mm: float = 0.0, compliance_ff_scale: float = 0.0, adv_cfg=None, shaper_fn1_hz: float | None = None, shaper_zeta1: float | None = None, shaper_fn2_hz: float | None = None, shaper_zeta2: float | None = None, notch_enable: bool | None = None, notch_q: float | None = None, lqr_mode: int | None = None, lqr_flags: int | None = None, lqr_gain_scale: float | None = None, lqr_axis_kp_scale=None, pen_d6_mm: float | None = None, base_pad_mm: float | None = None, allow_below_table: bool = False) -> dict:
  """Lập lịch quỹ đạo 3 đoạn (d1, d2, d3) chuẩn cho UI gọn: tự tính T hoặc nhập tay từng đoạn (để trống = tự tính)."""
  from . import thong_so_robot as _tsr_ui
@@ -2333,8 +2213,7 @@ def plan_trajectory_for_ui(path_or_raw, *, spacing_mm: float = 2.0, v_max_rps=_T
   for k_o in opt:
    if opt[k_o] is None: opt[k_o] = adv_norm[k_o]
  eff_enable_zvd = enable_zvd
- if eff_enable_zvd is None and _resolve_shaper_mode(True, shaper_mode)[1] != 'OFF':
-  eff_enable_zvd = True
+ if eff_enable_zvd is None and _resolve_shaper_mode(True, shaper_mode)[1] != 'OFF': eff_enable_zvd = True
  v_vec, a_vec, ppr_vec = normalize_motor_ppr(v_max_rps, name='v_max_rps'), normalize_motor_ppr(a_max_rps2, name='a_max_rps2'), normalize_motor_ppr(motor_ppr, name='motor_ppr')
  scales, allow_hw = step_scales(ppr_vec), bool(use_pvt)
  rates, accels = tuple(float(v) * float(p) for v, p in zip(v_vec, ppr_vec)), tuple(float(a) * float(p) for a, p in zip(a_vec, ppr_vec))
@@ -2389,8 +2268,7 @@ def plan_trajectory_for_ui(path_or_raw, *, spacing_mm: float = 2.0, v_max_rps=_T
    wc_chk = _tl_ui.check_trajectory_workspace_clearance(final_points)
    min_tcp_z = final_info['min_tcp_z_mm'] = wc_chk['min_tcp_z_mm']
    final_info['workspace_clearance_ok'] = wc_chk['ok']
-  if (not allow_below_table) and min_tcp_z is not None and float(min_tcp_z) < -15.0:
-   raise ValueError(f'Quỹ đạo vượt quá mặt bàn an toàn (Z_min={float(min_tcp_z):.2f} mm < -15.0 mm); kiểm tra d6/đệm đế hoặc đặt allow_below_table=True')
+  if (not allow_below_table) and min_tcp_z is not None and float(min_tcp_z) < -15.0: raise ValueError(f'Quỹ đạo vượt quá mặt bàn an toàn (Z_min={float(min_tcp_z):.2f} mm < -15.0 mm); kiểm tra d6/đệm đế hoặc đặt allow_below_table=True')
   if not final_segments: final_segments = list(to_segments(final_points, scales, max_rate=rates, max_accel=accels, allow_above_hardware=allow_hw))
   pvt_segments = to_pvt_segments(final_points, scales, max_rate=rates, slot_us=_TS_PVT_SLOT_US, vel_scale=1.0, adaptive_coalesce=eff_merge_pvt) if use_pvt else None
   final_info['max_safe_feed_pct'] = final_info['safe_feed_override_max_pct'] = compute_trajectory_safe_feed_override_max_pct(final_points, pulses_per_rev=ppr_vec, pvt_segments=pvt_segments)
@@ -2402,17 +2280,14 @@ def plan_trajectory_for_ui(path_or_raw, *, spacing_mm: float = 2.0, v_max_rps=_T
    with _dh_lock:
     if _dh_saved[2] != _dh_saved[4] and _tsr_ui._ACTIVE_BASE_PROFILE != _dh_saved[4]: _tsr_ui.set_active_dh_profile(_dh_saved[4], preserve_base_pad=False)
     _tsr_ui._apply_dh_geometry(_dh_saved[0], _dh_saved[1], _dh_saved[2], base_pad_mm=_dh_saved[3])
-
 def _resolve_default_letter_dir() -> str:
  import os as _os
  if env_dir := _os.environ.get('ROBOT_LETTER_DIR', '').strip(): return env_dir
  base = _os.path.normpath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', '..', '..', '..', 'tool_ghep_ki_tu'))
  cand = _os.path.join(base, 'new')
  return cand if _os.path.isdir(cand) else _os.path.join(base, '0_full kí tự')
-
 _GLYPH_XLSX_CACHE = {}
 _TONE_MARK_FILES = {'\u0301': 'DAU_SAC', '\u0300': 'DAU_HUYEN', '\u0309': 'DAU_HOI', '\u0303': 'DAU_NGA', '\u0323': 'DAU_NANG'}
-
 def _norm_quat_4(q):
  w, x, y, z = float(q[0]), float(q[1]), float(q[2]), float(q[3])
  n = math.sqrt(w * w + x * x + y * y + z * z)
@@ -2420,17 +2295,14 @@ def _norm_quat_4(q):
  if abs(n - 1.0) <= 1e-12: return (w, x, y, z)
  inv = 1.0 / n
  return (w * inv, x * inv, y * inv, z * inv)
-
 def _rpy_deg_to_quat_scalar(rx_deg: float, ry_deg: float, rz_deg: float):
  hx, hy, hz = 0.5 * math.radians(rx_deg), 0.5 * math.radians(ry_deg), 0.5 * math.radians(rz_deg)
  cx, sx, cy, sy, cz, sz = math.cos(hx), math.sin(hx), math.cos(hy), math.sin(hy), math.cos(hz), math.sin(hz)
  return _norm_quat_4((cz * cy * cx + sz * sy * sx, cz * cy * sx - sz * sy * cx, cz * sy * cx + sz * cy * sx, sz * cy * cx - cz * sy * sx))
-
 def _rpy_deg_to_quat_batch(rpy_deg):
  """Pure-NumPy extrinsic XYZ (Rz*Ry*Rx) RPY (deg) -> sign-continuous unit quaternions (N, 4) [w,x,y,z]."""
  from . import trajectory_legacy as _tl
  return _tl._rpy_to_unit_quats(np.asarray(rpy_deg, dtype=np.float64)).copy()
-
 def _quat_to_rpy_deg_cont_scalar(w: float, x: float, y: float, z: float, ref0: float, ref1: float, ref2: float):
  """Bernardes-Viollet (2022) exact quaternion -> extrinsic XYZ RPY (deg), continuous with ref (<=1e-13 incl. pitch=+-90 deg)."""
  w, x, y, z = _norm_quat_4((w, x, y, z))
@@ -2447,11 +2319,9 @@ def _quat_to_rpy_deg_cont_scalar(w: float, x: float, y: float, z: float, ref0: f
  c1 = tuple(r + (((a - r) + 180.0) % 360.0 - 180.0) for a, r in ((a0, ref0), (a1, ref1), (a2, ref2)))
  c2 = tuple(r + (((a - r) + 180.0) % 360.0 - 180.0) for a, r in ((a0 + 180.0, ref0), (180.0 - a1, ref1), (a2 + 180.0, ref2)))
  return c1 if sum((v - r) ** 2 for v, r in zip(c1, (ref0, ref1, ref2))) <= sum((v - r) ** 2 for v, r in zip(c2, (ref0, ref1, ref2))) else c2
-
 def _quat_to_rpy_deg_cont(q, ref_rpy_deg):
  """Convert unit quaternion [w,x,y,z] -> extrinsic XYZ RPY (deg) continuous with ref_rpy_deg (Bernardes-Viollet)."""
  return np.array(_quat_to_rpy_deg_cont_scalar(float(q[0]), float(q[1]), float(q[2]), float(q[3]), float(ref_rpy_deg[0]), float(ref_rpy_deg[1]), float(ref_rpy_deg[2])), dtype=np.float64)
-
 def _q_align_angle(q0, q1):
  w0, x0, y0, z0 = _norm_quat_4(q0)
  w1, x1, y1, z1 = _norm_quat_4(q1)
@@ -2459,9 +2329,7 @@ def _q_align_angle(q0, q1):
  dm = math.sqrt((w1 - w0) ** 2 + (x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2)
  dp = math.sqrt((w1 + w0) ** 2 + (x1 + x0) ** 2 + (y1 + y0) ** 2 + (z1 + z0) ** 2)
  return (w0, x0, y0, z0, w1, x1, y1, z1, 2.0 * math.atan2(dm, dp))
-
 def _q_angle_rad(q1, q2): return 2.0 * _q_align_angle(q1, q2)[8]
-
 def _slerp_quats_core(q0, q1, fracs):
  m = len(fracs)
  if m == 0: return []
@@ -2481,9 +2349,7 @@ def _slerp_quats_core(q0, q1, fracs):
  nrm = np.sqrt(np.sum(q * q, axis=1))
  q /= np.where(nrm > 1e-15, nrm, 1.0)[:, None]
  return q
-
 def _q_slerp_one(q1, q2, t): return np.array(_slerp_quats_core(q1, q2, (float(t),))[0], dtype=np.float64)
-
 def _slerp_rpy_pair_fast(r0_deg, r1_deg, fracs):
  """Pure-NumPy geodesic SO(3) SLERP (Bernardes-Viollet + 2*atan2) between two RPY (deg) triples with zero SciPy overhead."""
  m = len(fracs)
@@ -2496,7 +2362,6 @@ def _slerp_rpy_pair_fast(r0_deg, r1_deg, fracs):
   ref = _quat_to_rpy_deg_cont_scalar(*qk, *ref)
   out[k] = ref
  return out
-
 def preprocess_calligraphy_d2(pts, rpys, *, min_seg_mm: float = 0.05, dup_mm: float = 1e-3, corner_angle_deg: float = 25.0, max_chord_err_mm: float = 0.005, z_contact_mm: float = 0.5, z_lift_floor_mm: float = 12.0, z_lift_ceil_mm: float = 16.0, max_omega_deg_per_mm: float = 3.0, max_seg_angle_deg: float = 9.0, normalize_lift: bool = True, smooth_so3: bool = True) -> dict:
  """Bộ tiền xử lý thư pháp 4 tầng v3 (thuần NumPy, idempotent): lọc vi đoạn bảo vệ đỉnh/nét chạm, chuẩn hóa bay C0-anchored, despiker+Lipschitz SO(3) O(N), cảnh báo viết nông."""
  P, RPY = np.ascontiguousarray(pts, dtype=np.float64).copy(), np.ascontiguousarray(rpys, dtype=np.float64).copy()
@@ -2520,8 +2385,7 @@ def preprocess_calligraphy_d2(pts, rpys, *, min_seg_mm: float = 0.05, dup_mm: fl
   v2 = p_nxt - p_cur
   d2, perp = _n3(v2), _perp_dist_3d(v1, p_nxt - p_prev, d1)
   if perp > max_chord_err_mm or (d1 > dup_mm and d2 > dup_mm and float(np.dot(v1, v2)) / max(d1 * d2, 1e-15) < cos_corner): keep.append(k)
- while len(keep) >= 2 and (dl_e := _n3(P[N0 - 1] - (p_last := P[keep[-1]]))) < min_seg_mm and math.degrees(_q_angle_rad(q_init[keep[-1]], q_init[N0 - 1])) <= 2.0 and (float(p_last[2]) > z_contact_mm or dl_e <= dup_mm or _perp_dist_3d(p_last - P[keep[-2]], P[N0 - 1] - P[keep[-2]], dl_e) <= max_chord_err_mm):
-  keep.pop()
+ while len(keep) >= 2 and (dl_e := _n3(P[N0 - 1] - (p_last := P[keep[-1]]))) < min_seg_mm and math.degrees(_q_angle_rad(q_init[keep[-1]], q_init[N0 - 1])) <= 2.0 and (float(p_last[2]) > z_contact_mm or dl_e <= dup_mm or _perp_dist_3d(p_last - P[keep[-2]], P[N0 - 1] - P[keep[-2]], dl_e) <= max_chord_err_mm): keep.pop()
  keep.append(N0 - 1)
  P, RPY = np.ascontiguousarray(P[keep], dtype=np.float64), np.ascontiguousarray(RPY[keep], dtype=np.float64)
  N, lifted_runs = len(P), 0
@@ -2535,8 +2399,7 @@ def preprocess_calligraphy_d2(pts, rpys, *, min_seg_mm: float = 0.05, dup_mm: fl
    while idx < N and air[idx]: idx += 1
    z_seg, z_pk = P[r0:idx, 2], float(np.max(P[r0:idx, 2]))
    if z_pk > z_contact_mm + 1e-09:
-    if z_pk < z_lift_floor_mm - 1e-09:
-     P[r0:idx, 2], lifted_runs = z_contact_mm + (z_seg - z_contact_mm) * ((z_lift_floor_mm - z_contact_mm) / (z_pk - z_contact_mm)), lifted_runs + 1
+    if z_pk < z_lift_floor_mm - 1e-09: P[r0:idx, 2], lifted_runs = z_contact_mm + (z_seg - z_contact_mm) * ((z_lift_floor_mm - z_contact_mm) / (z_pk - z_contact_mm)), lifted_runs + 1
     elif z_lift_ceil_mm >= z_lift_floor_mm and z_pk > z_lift_ceil_mm + 1e-09 and bool(np.any(hi_m := z_seg > z_lift_floor_mm)):
      z_new = z_seg.copy()
      z_new[hi_m] = z_lift_floor_mm + (z_seg[hi_m] - z_lift_floor_mm) * ((z_lift_ceil_mm - z_lift_floor_mm) / (z_pk - z_lift_floor_mm))
@@ -2548,8 +2411,7 @@ def preprocess_calligraphy_d2(pts, rpys, *, min_seg_mm: float = 0.05, dup_mm: fl
   q_orig, modified = q.copy(), np.zeros(N, dtype=bool)
   for k in range(1, N - 1):
    q_mid = _q_slerp_one(q[k - 1], q[k + 1], float(ds[k - 1] / max(float(ds[k - 1] + ds[k]), 1e-12)))
-   if math.degrees(_q_angle_rad(q[k], q_mid)) > max(8.0, 2.0 * math.degrees(_q_angle_rad(q[k - 1], q[k + 1]))):
-    q[k], modified[k], despiked_cnt = q_mid, True, despiked_cnt + 1
+   if math.degrees(_q_angle_rad(q[k], q_mid)) > max(8.0, 2.0 * math.degrees(_q_angle_rad(q[k - 1], q[k + 1]))): q[k], modified[k], despiked_cnt = q_mid, True, despiked_cnt + 1
   omega_rad, seg_max_rad = math.radians(max_omega_deg_per_mm), math.radians(max_seg_angle_deg)
   th_lim = np.where((P[:-1, 2] <= z_contact_mm) | (P[1:, 2] <= z_contact_mm), np.minimum(omega_rad * ds, seg_max_rad), omega_rad * ds)
   dth_seg = 2.0 * np.arccos(np.clip(np.abs(np.sum(q[:-1] * q[1:], axis=1)), 0.0, 1.0))
@@ -2571,19 +2433,15 @@ def preprocess_calligraphy_d2(pts, rpys, *, min_seg_mm: float = 0.05, dup_mm: fl
     q_next = q.copy()
     for k in np.flatnonzero(pol_mask):
      q_cand = _q_slerp_one(q[k], _q_slerp_one(q[k - 1], q[k + 1], float(ds[k - 1] / max(float(ds[k - 1] + ds[k]), 1e-12))), 0.35)
-     if _q_angle_rad(q[k - 1], q_cand) <= float(th_lim[k - 1]) + 1e-06 and _q_angle_rad(q_cand, q[k + 1]) <= float(th_lim[k]) + 1e-06:
-      q_next[k], modified[k] = q_cand, True
+     if _q_angle_rad(q[k - 1], q_cand) <= float(th_lim[k - 1]) + 1e-06 and _q_angle_rad(q_cand, q[k + 1]) <= float(th_lim[k]) + 1e-06: q_next[k], modified[k] = q_cand, True
     q = q_next
    for k in range(N):
-    if modified[k] and (sh_deg := math.degrees(_q_angle_rad(q[k], q_orig[k]))) > 1e-05:
-     max_ori_shift_deg, RPY[k] = max(max_ori_shift_deg, sh_deg), _quat_to_rpy_deg_cont(q[k], RPY[k - 1] if k > 0 else RPY[k])
+    if modified[k] and (sh_deg := math.degrees(_q_angle_rad(q[k], q_orig[k]))) > 1e-05: max_ori_shift_deg, RPY[k] = max(max_ori_shift_deg, sh_deg), _quat_to_rpy_deg_cont(q[k], RPY[k - 1] if k > 0 else RPY[k])
  z_min_w = float(np.min(P[:, 2]))
  warnings = [f'SHALLOW_WRITE_DEPTH: Z_min={z_min_w:.2f} mm > -6.5 mm'] if z_min_w > -6.5 else []
  return {'P': P, 'RPY': RPY, 'report': {'n_in': N0, 'n_out': N, 'micro_before': micro_before, 'micro_after': micro_after, 'lifted_runs': lifted_runs, 'despiked': despiked_cnt, 'max_ori_shift_deg': max_ori_shift_deg, 'z_min_mm': z_min_w, 'warnings': warnings}, 'warnings': warnings}
-
 def _clone_glyph_entry(ent: dict) -> dict:
  return {'P': ent['P'].copy(), 'RPY': ent['RPY'].copy(), 'cx': ent['cx'], 'cy': ent['cy'], 'h': ent['h'], 'w': ent['w'], 'warnings': list(ent['warnings'])}
-
 def _load_glyph_xlsx(xlsx_path: str, *, is_diacritic: bool = False) -> dict:
  """Lazy-load a calligraphy glyph .xlsx (stdlib zipfile+XML, 0 openpyxl), strip duplicate micro-segments (<=1e-3 mm) & audit diacritic scale."""
  import os as _os
@@ -2627,12 +2485,10 @@ def _load_glyph_xlsx(xlsx_path: str, *, is_diacritic: bool = False) -> dict:
  if len(_GLYPH_XLSX_CACHE) >= 48: _GLYPH_XLSX_CACHE.clear()
  _GLYPH_XLSX_CACHE[ck] = entry
  return _clone_glyph_entry(entry)
-
 _MAX_COMPOSED_BASE_CHARS = 40
 _MAX_COMPOSED_GLYPHS, _COMPOSE_R_MAX_MM, _COMPOSE_X_MIN_MM, _COMPOSE_AUTO_SCALE_MIN, _COMPOSE_AUTO_SCALE_MAX = (48, 565.0, 220.0, 0.45, 1.0)
 _VIET_LETTER_MODS = frozenset(('\u0302', '\u0306', '\u031b'))
 _VIET_WORD_SEPS = frozenset('-–—/,.;:')
-
 def _normalize_viet_nfc(text_s: str, _ud) -> str:
  """Chuẩn hóa tổ hợp NFD phi chính tắc tiếng Việt (dấu thanh trước mũ/trăng/móc, D+\\u0335→Đ) trước NFC."""
  nfd, out, i, n = _ud.normalize('NFD', text_s), [], 0, 0
@@ -2653,7 +2509,6 @@ def _normalize_viet_nfc(text_s: str, _ud) -> str:
   out.append(base)
   if marks: out.extend(marks)
  return _ud.normalize('NFC', ''.join(out))
-
 def _count_2d_ink_crossings(char_groups) -> int:
  """Đếm số cặp chữ khác nhau có giao cắt nét mực 2D thật (Z <= 0.5 mm, tiền lọc AABB)."""
  segs_l, boxes = [], []
@@ -2680,14 +2535,12 @@ def _count_2d_ink_crossings(char_groups) -> int:
    d3, d4 = db[..., 0] * (a1[..., 1] - b1[..., 1]) - db[..., 1] * (a1[..., 0] - b1[..., 0]), db[..., 0] * (a2[..., 1] - b1[..., 1]) - db[..., 1] * (a2[..., 0] - b1[..., 0])
    if bool(np.any(((d1 * d2) < 0.0) & ((d3 * d4) < 0.0))): cnt += 1
  return cnt
-
 def compose_vietnamese_text_trajectory(text, *, letter_dir=None, spacing_mm=56.0, line_spacing_mm=78.0, scale=0.85, z_lift_mm=16.0, x_center_mm=400.0, y_center_mm=0.0, max_chars_per_line=6, preprocess_calligraphy: bool = True) -> dict:
  """Ghép nhanh chuỗi tiếng Việt có dấu thành quỹ đạo D2 (P, RPY) chuẩn RealtimeGonApp & validate_excel_trajectory."""
  import os as _os, unicodedata as _ud
  if text is None or not str(text).strip(): raise ValueError('Văn bản ghép chữ không được để trống')
  sc, sp_mm, lsp_mm, z_lift, xc, yc = (float(scale), float(spacing_mm), float(line_spacing_mm), float(z_lift_mm), float(x_center_mm), float(y_center_mm))
- if not all(math.isfinite(v) for v in (sc, sp_mm, lsp_mm, z_lift, xc, yc)) or sc <= 0.0 or sp_mm <= 0.0 or lsp_mm <= 0.0 or z_lift <= 1.0:
-  raise ValueError('Thông số ghép chữ phải hữu hạn, dương và z_lift_mm > 1.0 mm')
+ if not all(math.isfinite(v) for v in (sc, sp_mm, lsp_mm, z_lift, xc, yc)) or sc <= 0.0 or sp_mm <= 0.0 or lsp_mm <= 0.0 or z_lift <= 1.0: raise ValueError('Thông số ghép chữ phải hữu hạn, dương và z_lift_mm > 1.0 mm')
  max_cpl = 0
  if max_chars_per_line is not None:
   try:
@@ -2832,8 +2685,7 @@ def compose_vietnamese_text_trajectory(text, *, letter_dir=None, spacing_mm=56.0
    cand_fit = _fit_lines(_wrap_word_lines(cand_cpl))
    if cand_fit[0] and ((not best_fit[0]) or cand_fit[1] > best_fit[1] + 1e-6 or (abs(cand_fit[1] - best_fit[1]) <= 1e-6 and cand_fit[4] < best_fit[4])): best_fit = cand_fit
  _, eff_sc, blocks, letters_used, r_max, x_min, ink_crossings_2d = best_fit
- if r_max > _COMPOSE_R_MAX_MM or x_min < _COMPOSE_X_MIN_MM:
-  raise ValueError(f'Quỹ đạo ghép chữ vượt vùng làm việc an toàn 6-DOF (r_max={r_max:.1f} mm > {_COMPOSE_R_MAX_MM:.1f} mm hoặc x_min={x_min:.1f} mm < {_COMPOSE_X_MIN_MM:.1f} mm, scale={eff_sc:.2f}); hãy giảm số ký tự/dòng hoặc điều chỉnh scale/tâm vùng viết')
+ if r_max > _COMPOSE_R_MAX_MM or x_min < _COMPOSE_X_MIN_MM: raise ValueError(f'Quỹ đạo ghép chữ vượt vùng làm việc an toàn 6-DOF (r_max={r_max:.1f} mm > {_COMPOSE_R_MAX_MM:.1f} mm hoặc x_min={x_min:.1f} mm < {_COMPOSE_X_MIN_MM:.1f} mm, scale={eff_sc:.2f}); hãy giảm số ký tự/dòng hoặc điều chỉnh scale/tâm vùng viết')
  if ink_crossings_2d > 0: raise ValueError(f'Phát hiện {ink_crossings_2d} giao cắt nét mực 2D giữa các chữ mẫu; hãy tăng spacing_mm hoặc line_spacing_mm')
  out_p, out_r = [], []
  def _add(pt_xyz, pt_rpy):
@@ -2846,8 +2698,7 @@ def compose_vietnamese_text_trajectory(text, *, letter_dir=None, spacing_mm=56.0
  for bi, (gp, gr) in enumerate(blocks):
   if bi > 0:
    p0, r0, p1, r1 = out_p[-1], out_r[-1], gp[0], gr[0]
-   for fr, r_i in zip(_trans_fracs, _slerp_rpy_pair_fast(r0, r1, _trans_fracs)):
-    _add((p0[0] + fr * (float(p1[0]) - p0[0]), p0[1] + fr * (float(p1[1]) - p0[1]), z_lift), r_i)
+   for fr, r_i in zip(_trans_fracs, _slerp_rpy_pair_fast(r0, r1, _trans_fracs)): _add((p0[0] + fr * (float(p1[0]) - p0[0]), p0[1] + fr * (float(p1[1]) - p0[1]), z_lift), r_i)
   for px, pr in zip(gp, gr): _add(px, pr)
  if out_p[-1][2] < z_lift - 1.0: _add((out_p[-1][0], out_p[-1][1], z_lift), out_r[-1])
  p_arr, rpy_arr, prep_report = np.asarray(out_p, dtype=np.float64), np.asarray(out_r, dtype=np.float64), None
@@ -2857,10 +2708,8 @@ def compose_vietnamese_text_trajectory(text, *, letter_dir=None, spacing_mm=56.0
   p_arr, rpy_arr, prep_report = _pp_res['P'], _pp_res['RPY'], _pp_res['report']
   glyph_warnings.extend(w for w in _pp_res['warnings'] if w not in glyph_warnings)
  r_max_final, x_min_final = float(np.max(np.hypot(p_arr[:, 0], p_arr[:, 1]))), float(np.min(p_arr[:, 0]))
- if r_max_final > _COMPOSE_R_MAX_MM or x_min_final < _COMPOSE_X_MIN_MM:
-  raise ValueError(f'Quỹ đạo ghép chữ vượt vùng làm việc an toàn 6-DOF (r_max={r_max_final:.1f} mm, x_min={x_min_final:.1f} mm); hãy giảm scale hoặc số ký tự/dòng')
+ if r_max_final > _COMPOSE_R_MAX_MM or x_min_final < _COMPOSE_X_MIN_MM: raise ValueError(f'Quỹ đạo ghép chữ vượt vùng làm việc an toàn 6-DOF (r_max={r_max_final:.1f} mm, x_min={x_min_final:.1f} mm); hãy giảm scale hoặc số ký tự/dòng')
  return {'worksheet': 'QUY_DAO', 'xyz_columns': ('x (mm)', 'y (mm)', 'z (mm)'), 'P': p_arr, 'RPY': rpy_arr, 'input_P': p_arr, 'input_RPY': rpy_arr, 'input_rows': list(range(2, 2 + len(p_arr))), 'removed_duplicate_rows': [], 'composed_text': str(text), 'letters_used': letters_used, 'missing_chars': missing_chars, 'effective_scale': float(eff_sc), 'ink_crossings_2d': int(ink_crossings_2d), 'warnings': glyph_warnings, 'preprocess_report': prep_report}
-
 _LEGACY_TRAJ_EXPORTS = frozenset((
  '_repair_quantized_axis_dp', '_unwrap_rpy_cols', '_smooth_boxcar_c3_ends', '_vertex_preserving_subdivide_d2',
  '_NotAKnotCubicSpline', '_clamped_cs_1d', '_build_phase_plane_blended_d1',
@@ -2870,7 +2719,6 @@ _LEGACY_TRAJ_EXPORTS = frozenset((
  '_zv_pair', '_CACHE_EI_IMPULSES', '_compute_ei_impulses', '_apply_causal_taps', '_ei_box_k', '_shaper_tail_len', 'apply_unified_zvd_shaper', 'apply_ei_shaper',
  '_seg_cyl_min_r2', 'check_trajectory_workspace_clearance', '_M_DIAG_FIT_CACHE', '_eval_m_diag_batch_kgm2',
 ))
-
 def __getattr__(name):
  if name in _LEGACY_TRAJ_EXPORTS:
   from . import trajectory_legacy as _tl

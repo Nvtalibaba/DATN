@@ -3,35 +3,14 @@
 from contextlib import suppress
 import math
 import time
-
-from .views import (
-    FastBlitAxisCache, Figure, _LazyNumpy, _LazyTk, _LazyTtk,
-    _attach_poll_close, _bind_guarded_hotkeys, _deactivate_toolbar_mode, _embed_mpl_canvas_toolbar,
-    _ensure_mpl_vn_fonts, _ensure_views_ui_theme, _export_figure_png, _export_table_csv,
-    _is_shift_event, _make_toplevel_shell, _pack_seg, _pack_w, _set_win_attrs, _tk_alive, attach_unified_view_controls,
-)
-
+from .views import (FastBlitAxisCache, Figure, _LazyNumpy, _LazyTk, _LazyTtk, _attach_poll_close, _bind_guarded_hotkeys, _deactivate_toolbar_mode, _embed_mpl_canvas_toolbar, _ensure_mpl_vn_fonts, _ensure_views_ui_theme, _export_figure_png, _export_table_csv, _is_shift_event, _make_toplevel_shell, _pack_seg, _pack_w, _set_win_attrs, _tk_alive, attach_unified_view_controls,)
 tk, ttk, np = _LazyTk(globals()), _LazyTtk(globals()), _LazyNumpy(globals())
-
 _RATE_UNIT_MAP = {"°": "°/s", "độ": "°/s", "°/s": "°/s²", "°/s²": "°/s³", "mm": "mm/s", "mm/s": "mm/s²", "mm/s²": "mm/s³"}
 _STD_3LINES = (("plan", "Lý thuyết", "Lý thuyết", "#0284C7", 1.85, "-"), ("step", "STEP", "STEP", "#059669", 1.65, "--"), ("enc", "ENC", "ENC", "#EA580C", 1.65, ":"))
-_SERIES_GROUP_MAP = {
-    "Mô-men & Trim LQR (N·m)": ("lqr", (("plan", "τ LQR", "#1d4ed8"), ("step", "d̂ DOB", "#1d4ed8"), ("enc", "w_trim", "#1d4ed8"), ("legend", "Chú thích", "#1d4ed8"))),
-    "Sai số Encoder & DOB (°)": ("enc_dob", (("plan", None, "#1d4ed8"), ("step", "Sai số Enc", "#1d4ed8"), ("enc", "Rung RMS", "#1d4ed8"), ("legend", "Chú thích", "#1d4ed8"))),
-    "Phổ Dao động FFT (Hz)": ("fft", (("plan", "Biên độ FFT", "#1d4ed8"), ("step", None, "#1d4ed8"), ("enc", None, "#1d4ed8"), ("legend", "Chú thích", "#1d4ed8"))),
-    "Sai số bám (°)": ("tracking_err", (("plan", None, "#1d4ed8"), ("step", "Sai số STEP−ENC", "#1d4ed8"), ("enc", None, "#1d4ed8"), ("legend", "Chú thích", "#1d4ed8"))),
-}
+_SERIES_GROUP_MAP = {"Mô-men & Trim LQR (N·m)": ("lqr", (("plan", "τ LQR", "#1d4ed8"), ("step", "d̂ DOB", "#1d4ed8"), ("enc", "w_trim", "#1d4ed8"), ("legend", "Chú thích", "#1d4ed8"))), "Sai số Encoder & DOB (°)": ("enc_dob", (("plan", None, "#1d4ed8"), ("step", "Sai số Enc", "#1d4ed8"), ("enc", "Rung RMS", "#1d4ed8"), ("legend", "Chú thích", "#1d4ed8"))), "Phổ Dao động FFT (Hz)": ("fft", (("plan", "Biên độ FFT", "#1d4ed8"), ("step", None, "#1d4ed8"), ("enc", None, "#1d4ed8"), ("legend", "Chú thích", "#1d4ed8"))), "Sai số bám (°)": ("tracking_err", (("plan", None, "#1d4ed8"), ("step", "Sai số STEP−ENC", "#1d4ed8"), ("enc", None, "#1d4ed8"), ("legend", "Chú thích", "#1d4ed8"))),}
 _DEFAULT_SERIES_GROUP = ("kinematics", (("plan", "Lý thuyết", "#1d4ed8"), ("step", "STEP", "#1d4ed8"), ("enc", "ENC", "#1d4ed8"), ("legend", "Chú thích", "#1d4ed8")))
-_CTX_MODE_ITEMS = {
-    "Sai số bám (°)": ((("err", "Sai số STEP − ENC"),), "Hiện đường sai số"),
-    "Mô-men & Trim LQR (N·m)": ((("plan", "τ LQR (N·m)"), ("step", "d̂ DOB (N·m)"), ("enc", "w_trim (°/s)")), "Hiện cả 3 đường LQR"),
-    "Sai số Encoder & DOB (°)": ((("step", "Sai số Enc (°)"), ("enc", "Rung RMS (°)")), "Hiện cả 2 đường"),
-    "Phổ Dao động FFT (Hz)": ((("plan", "Biên độ FFT (°)"),), "Hiện đường FFT"),
-}
-_CART_COMPS = {
-    True: {"vi_tri": {"x": "Roll", "y": "Pitch", "z": "Yaw", "tangential": "Tổng góc"}, "van_toc": {"x": "dRoll/dt", "y": "dPitch/dt", "z": "dYaw/dt", "tangential": "|ω_rpy|"}, "gia_toc": {"x": "ddRoll", "y": "ddPitch", "z": "ddYaw", "tangential": "|α_rpy|"}},
-    False: {"vi_tri": {"x": "X", "y": "Y", "z": "Z", "tangential": "Cung s"}, "van_toc": {"x": "vx", "y": "vy", "z": "vz", "tangential": "|V_tcp|"}, "gia_toc": {"x": "ax", "y": "ay", "z": "az", "tangential": "|A_tcp|"}},
-}
+_CTX_MODE_ITEMS = {"Sai số bám (°)": ((("err", "Sai số STEP − ENC"),), "Hiện đường sai số"), "Mô-men & Trim LQR (N·m)": ((("plan", "τ LQR (N·m)"), ("step", "d̂ DOB (N·m)"), ("enc", "w_trim (°/s)")), "Hiện cả 3 đường LQR"), "Sai số Encoder & DOB (°)": ((("step", "Sai số Enc (°)"), ("enc", "Rung RMS (°)")), "Hiện cả 2 đường"), "Phổ Dao động FFT (Hz)": ((("plan", "Biên độ FFT (°)"),), "Hiện đường FFT"),}
+_CART_COMPS = {True: {"vi_tri": {"x": "Roll", "y": "Pitch", "z": "Yaw", "tangential": "Tổng góc"}, "van_toc": {"x": "dRoll/dt", "y": "dPitch/dt", "z": "dYaw/dt", "tangential": "|ω_rpy|"}, "gia_toc": {"x": "ddRoll", "y": "ddPitch", "z": "ddYaw", "tangential": "|α_rpy|"}}, False: {"vi_tri": {"x": "X", "y": "Y", "z": "Z", "tangential": "Cung s"}, "van_toc": {"x": "vx", "y": "vy", "z": "vz", "tangential": "|V_tcp|"}, "gia_toc": {"x": "ax", "y": "ay", "z": "az", "tangential": "|A_tcp|"}},}
 _CART_SUB_TITLES = {False: {"vi_tri": "Vị trí TCP", "van_toc": "Vận tốc TCP", "gia_toc": "Gia tốc TCP"}, True: {"vi_tri": "Góc hướng RPY", "van_toc": "Vận tốc góc RPY", "gia_toc": "Gia tốc góc RPY"}}
 _CHART_MODE_SPECS = {
     "Góc 6 khớp (°)": ("joint", "pos", "°"), "Vận tốc góc (°/s)": ("joint", "vel", "°/s"),
@@ -43,7 +22,6 @@ _CHART_MODE_SPECS = {
     "Mô-men & Trim LQR (N·m)": ("lqr", None, "N·m"), "Sai số Encoder & DOB (°)": ("enc_dob", None, "°"),
     "Phổ Dao động FFT (Hz)": ("fft", None, "°"), "Quỹ đạo 3D": ("3d", None, "mm"),
 }
-
 def _capture_leg_bboxes(axes_iter, get_legend=None):
     lb = {}
     for ax in axes_iter:
@@ -52,7 +30,6 @@ def _capture_leg_bboxes(axes_iter, get_legend=None):
         if leg is not None and leg.get_visible():
             with suppress(Exception): lb[ax] = leg.get_window_extent()
     return lb
-
 def _resolve_plan_tcp(pts, st_c, d6_now: float, pd_mod, np_mod, fk_fn=None):
     pc = st_c.get("plan_cache") if isinstance(st_c.get("plan_cache"), dict) else {}
     t_p, xyz_p, rpy_p = pc.get("t"), pc.get("xyz"), pc.get("rpy")
@@ -60,39 +37,31 @@ def _resolve_plan_tcp(pts, st_c, d6_now: float, pd_mod, np_mod, fk_fn=None):
         from modules import thong_so_robot as _tsr
         t_p, (xyz_p, rpy_p) = arr_p[:, 0], _compute_planned_tcp_fast(pts, arr_p[:, 1:7], d6_now, _tsr, pd_mod, np_mod, fk_fn=fk_fn)
     return t_p, xyz_p, rpy_p
-
 def _fmt_fft_title(j_idx: int, pks, rmss, show: bool, fallback: str, prefix: str = "K", suffix: str = "") -> str:
     if not show: return fallback
     pk = float(pks[j_idx]) if (pks is not None and len(pks) > j_idx) else 0.0
     rm = float(rmss[j_idx]) if (rmss is not None and len(rmss) > j_idx) else 0.0
     return f"{prefix}{j_idx + 1} · Peak {pk:.2f} Hz | RMS {rm:.3f}°{suffix}"
-
 def _fft_vline_specs(fn1: float, fn2: float, *, lw_main: float = 1.0, lw_j3: float = 0.9, al_j3: float = 0.70):
     return ((fn1, "#B45309", lw_main, "--", 0.85), (fn2, "#DC2626", lw_main, ":", 0.85), (16.60, "#0F766E", lw_j3, "-.", al_j3))
-
 def _popup_tk_menu(win, menu, event) -> None:
     ge = getattr(event, "guiEvent", None)
     rx, ry = (int(ge.x_root), int(ge.y_root)) if (ge is not None and hasattr(ge, "x_root") and hasattr(ge, "y_root")) else (win.winfo_pointerx(), win.winfo_pointery())
     try: menu.tk_popup(rx, ry)
     finally:
         with suppress(Exception): menu.grab_release()
-
 def _reset_empty_2d_ax(ax) -> None:
     ax.set(autoscalex_on=True, autoscaley_on=True, xlim=(0.0, 1.0), ylim=(0.0, 1.0))
-
 def _rms_max_stats(arr, np_mod) -> tuple[float, float]:
     if arr is None or len(arr) == 0: return 0.0, 0.0
     fin = arr[np_mod.isfinite(arr)]
     return (float(np_mod.sqrt(np_mod.mean(fin ** 2))), float(np_mod.max(np_mod.abs(fin)))) if len(fin) else (0.0, 0.0)
-
 def _fs_int(base: int, fs: float = 1.0) -> int: return max(9, int(round(base * fs)))
-
 def _extract_col_1d(arr, j_idx, np_mod):
     if arr is None: return None
     a = np_mod.asarray(arr, dtype=np_mod.float64)
     if j_idx is None: return a
     return a[:, j_idx] if (a.ndim == 2 and a.shape[1] > j_idx) else (a if a.ndim == 1 else None)
-
 def _set_decimated_line_xy(line_obj, x_arr, y_arr, visible: bool, pd_mod, max_points: int = 800) -> None:
     if line_obj is None: return
     line_obj.set_visible(bool(visible))
@@ -100,13 +69,11 @@ def _set_decimated_line_xy(line_obj, x_arr, y_arr, visible: bool, pd_mod, max_po
     n_m = min(len(x_arr), len(y_arr))
     xa, ya = x_arr[:n_m], y_arr[:n_m]
     line_obj.set_data(*(pd_mod.plot_samples(xa, ya, max_points=max_points) if n_m > 2 else (xa, ya)))
-
 def _accum_bounds(bmap, key, b4) -> None:
     if bmap is None or b4 is None: return
     xl, xh, yl, yh = b4
     if not (math.isfinite(xl) and math.isfinite(xh) and math.isfinite(yl) and math.isfinite(yh) and xl <= xh and yl <= yh): return
     bmap[key] = (xl, xh, yl, yh) if (prev := bmap.get(key)) is None else (min(prev[0], xl), max(prev[1], xh), min(prev[2], yl), max(prev[3], yh))
-
 def _set_batch_decimated_lines(lines_seq, active_idx, t_arr, y_mat, vis_fn, pd_mod, max_points: int = 800, *, nb=None, mm_tracker=None, want_envelope=False, bounds_out=None, axes_seq=None):
     vis_cols = [cid for cid in active_idx if vis_fn(cid)]
     if not (vis_cols and t_arr is not None and y_mat is not None and len(t_arr) > 0 and len(y_mat) > 0):
@@ -133,11 +100,9 @@ def _set_batch_decimated_lines(lines_seq, active_idx, t_arr, y_mat, vis_fn, pd_m
         lines_seq[pos_i].set_visible(vis := bool(vis_fn(cid)))
         if vis and td is not None and yd is not None and yd.ndim == 2 and cid < yd.shape[1]:
             lines_seq[pos_i].set_data(td, yc := yd[:, cid])
-            if axes_seq is not None and len(td) > 0 and len(tf := td[np.isfinite(td)]) and len(yf := yc[np.isfinite(yc)]):
-                _accum_bounds(bounds_out, axes_seq[pos_i], (float(tf[0]), float(tf[-1]), float(np.min(yf)), float(np.max(yf))))
+            if axes_seq is not None and len(td) > 0 and len(tf := td[np.isfinite(td)]) and len(yf := yc[np.isfinite(yc)]): _accum_bounds(bounds_out, axes_seq[pos_i], (float(tf[0]), float(tf[-1]), float(np.min(yf)), float(np.max(yf))))
         else: lines_seq[pos_i].set_data([], [])
     return td, yd
-
 def _update_err_fill_poly(poly, xd, yd, np_mod, *, y_hi=None) -> None:
     if poly is None or xd is None or yd is None or len(xd) < 2 or len(yd) < 2:
         if poly is not None: poly.set_visible(False)
@@ -156,7 +121,6 @@ def _update_err_fill_poly(poly, xd, yd, np_mod, *, y_hi=None) -> None:
         verts[0, 0], verts[0, 1], verts[1:-1, 0], verts[1:-1, 1], verts[-1, 0], verts[-1, 1] = xf[0], 0.0, xf, yf, xf[-1], 0.0
     poly.set_xy(verts)
     poly.set_visible(True)
-
 def _compute_tcp_vel_acc(t_arr, xyz_arr, pd_mod, np_mod, *, order=None):
     if t_arr is None or xyz_arr is None or len(t_arr) < 2 or len(xyz_arr) < 2: return None, None
     n_m = min(len(t_arr), len(xyz_arr))
@@ -166,7 +130,6 @@ def _compute_tcp_vel_acc(t_arr, xyz_arr, pd_mod, np_mod, *, order=None):
     a_xyz = np_mod.asarray(pd_mod._safe_time_gradient(v_xyz, ta), dtype=np_mod.float64)
     a_mat = np_mod.hstack((a_xyz, np_mod.linalg.norm(a_xyz, axis=1, keepdims=True)))
     return (None, a_mat) if order == 2 else (np_mod.hstack((v_xyz, np_mod.linalg.norm(v_xyz, axis=1, keepdims=True))), a_mat)
-
 def _extract_fft_axis_amp(freqs, amp_m, j_idx: int, np_mod):
     """M21B-10: Unambiguously extract 1D amplitude spectrum for joint j_idx using len(freqs)."""
     f_arr, a_mat = np_mod.asarray(freqs, dtype=np_mod.float64).ravel(), np_mod.asarray(amp_m, dtype=np_mod.float64)
@@ -177,7 +140,6 @@ def _extract_fft_axis_amp(freqs, amp_m, j_idx: int, np_mod):
     else: vec = a_mat[min(j_idx, a_mat.shape[0] - 1)] if a_mat.shape[0] == 6 else a_mat[:, min(j_idx, a_mat.shape[1] - 1)]
     n_f = min(nf, len(vec))
     return f_arr[:n_f], vec[:n_f]
-
 def _compute_planned_tcp_fast(pts, q_plan, d6_now: float, tsr_mod, pd_mod, np_mod, fk_fn=None):
     """M21B-03 S2: Vectorized TCP XYZ/RPY calculation supporting d6_override_mm."""
     xyz_c = rpy_c = None
@@ -202,7 +164,6 @@ def _compute_planned_tcp_fast(pts, q_plan, d6_now: float, tsr_mod, pd_mod, np_mo
         xyz_c = np_mod.asarray([r[0] for r in res_fk], dtype=np_mod.float64) if xyz_c is None else xyz_c
         rpy_c = np_mod.asarray([r[1] for r in res_fk], dtype=np_mod.float64) if rpy_c is None else rpy_c
     return xyz_c, pd_mod._unwrap_rpy_deg_finite(rpy_c)
-
 def _cached_live_qty(hist, st: dict, key, compute_fn):
     if hist is not None and hasattr(hist, "get_cached_qty"): return hist.get_cached_qty(key, compute_fn)
     sig, cache = (id(hist), getattr(hist, "_rev", None), len(hist) if hist is not None else 0, key), st.setdefault("_live_qty_cache", {})
@@ -210,7 +171,6 @@ def _cached_live_qty(hist, st: dict, key, compute_fn):
         if len(cache) >= 8: cache.clear()
         cache[sig] = compute_fn()
     return cache[sig]
-
 def _make_chart_shell(parent, w_base: int, h_base: int, min_w: int, min_h: int, pad_w: float, pad_h: float, *, bg: str = "#f8fafc", pos_xy=None):
     from matplotlib.figure import Figure
     win = tk.Toplevel(parent)
@@ -223,9 +183,7 @@ def _make_chart_shell(parent, w_base: int, h_base: int, min_w: int, min_h: int, 
     win.configure(bg=bg)
     ui, _ = _ensure_views_ui_theme(win)
     return win, Figure(figsize=(max(5.5, (ww - pad_w) / eff_dpi), max(4.0, (wh - pad_h) / eff_dpi)), dpi=eff_dpi, facecolor="#f8fafc"), dpi_scale, eff_dpi, ui
-
 def _bbox_sig(bbox) -> tuple[float, float]: return (round(float(bbox.width), 1), round(float(bbox.height), 1))
-
 def _hide_cursor_dicts(dicts_iter) -> bool:
     changed = False
     for c_d in dicts_iter:
@@ -234,44 +192,36 @@ def _hide_cursor_dicts(dicts_iter) -> bool:
                 art.set_visible(False)
                 changed = True
     return changed
-
 def _connect_mpl(canvas, pairs, target_list=None):
     with suppress(Exception):
         new_cids = tuple(canvas.mpl_connect(en, cb) for en, cb in pairs)
         if isinstance(target_list, list): target_list.extend(new_cids)
         return new_cids
     return ()
-
 def _set_3d_line_mat(line_obj, mat_xyz, visible: bool, max_pts: int = 800) -> None:
     if line_obj is None: return
     line_obj.set_visible(bool(visible))
     if not visible or mat_xyz is None or len(mat_xyz) == 0: return line_obj.set_data_3d([], [], [])
     m_sub = mat_xyz[::(len(mat_xyz) + max_pts - 1) // max_pts] if (max_pts and len(mat_xyz) > max_pts) else mat_xyz
     line_obj.set_data_3d(m_sub[:, 0], m_sub[:, 1], m_sub[:, 2])
-
 def _unit_for_mode(mode_k: str) -> str:
     if (spec := _CHART_MODE_SPECS.get(mode_k)) is not None: return spec[2]
     return next((u for tok, u in (("(N·m)", "N·m"), ("(Hz)", "°"), ("(°/s²)", "°/s²"), ("(°/s)", "°/s"), ("(mm/s²)", "mm/s²"), ("(mm/s)", "mm/s"), ("(mm)", "mm"), ("(°)", "°")) if tok in mode_k), "")
-
 def _unit_for_series(mode_k: str, series_key: str | None) -> str:
     return "°/s" if (mode_k == "Mô-men & Trim LQR (N·m)" and series_key in ("enc", "trim")) else _unit_for_mode(mode_k)
-
 def _remove_artists(arts) -> None:
     for art in list(arts or ()):
         with suppress(Exception): art.remove()
     if isinstance(arts, list): arts.clear()
-
 def _mark_dothi_dirty(dothi) -> None:
     dothi._chrome_dirty = True
     for fc in getattr(dothi, "fast_caches", ()):
         if hasattr(fc, "mark_dirty"): fc.mark_dirty()
     if isinstance(ca := getattr(dothi, "_cursor_api", None), dict) and (ux_o := ca.get("_ux")) is not None: ux_o.invalidate_blit()
     if getattr(dothi, "canvas", None) is not None: dothi.canvas.draw_idle()
-
 def _rate_unit_2d(unit: str, x_unit: str = "s") -> str:
     u, xu = str(unit or "").strip(), str(x_unit or "s").strip()
     return _RATE_UNIT_MAP.get(u, f"{u}/s" if u else "/s") if xu == "s" else (f"{u}/{xu}" if (u and xu) else (f"{u}/x" if u else f"/{xu}"))
-
 def _apply_grid_visible(axes_iter, grid_on: bool) -> None:
     on = bool(grid_on)
     for ax in axes_iter:
@@ -280,7 +230,6 @@ def _apply_grid_visible(axes_iter, grid_on: bool) -> None:
             ax.grid(True, which="major", color="#E2E8F0", lw=0.75, alpha=0.9)
             ax.grid(True, which="minor", color="#F1F5F9", lw=0.5, alpha=0.7)
         else: ax.grid(False, which="both")
-
 def _update_legend_items(leg, keys_iter, *, pick_map=None, key_fn=None, vis_fn=None, visible=None) -> None:
     if leg is None: return
     if visible is not None: leg.set_visible(bool(visible))
@@ -293,7 +242,6 @@ def _update_legend_items(leg, keys_iter, *, pick_map=None, key_fn=None, vis_fn=N
                     pick_map[seq[idx_k]] = key_fn(item) if callable(key_fn) else item
                 if vis_fn is not None:
                     with suppress(Exception): seq[idx_k].set_alpha(1.0 if bool(vis_fn(item)) else 0.25)
-
 def _place_and_draw_2d_pin(ax, x_v: float, y_v: float, col: str, lines_txt, seq_i: int, *, fs: float = 1.0, placed_boxes=None, pad: float = 0.28, arrow_alpha: float = 0.85, zorder: int = 8):
     mk = ax.plot([x_v], [y_v], marker="o", ms=6.5, mfc=col, mec="#FFFFFF", mew=1.5, ls="none", scalex=False, scaley=False, animated=False, zorder=zorder)[0]
     bbox, (x0, x1), (y0, y1) = ax.bbox, ax.get_xlim(), ax.get_ylim()
@@ -322,11 +270,9 @@ def _place_and_draw_2d_pin(ax, x_v: float, y_v: float, col: str, lines_txt, seq_
         tx_f, ty_f = max(0.04, min(0.96, rx + (-0.05 if fx else 0.05))), max(0.06, min(0.94, ry + (-0.10 if go_down else 0.10) - ((0.06 if go_down else -0.06) if seq_i % 2 == 0 else 0.0)))
         ha, va = ("right" if fx else "left"), ("top" if go_down else "bottom")
     return mk, ax.annotate("\n".join(lines_txt), xy=(x_v, y_v), xycoords="data", xytext=(tx_f, ty_f), textcoords="axes fraction", ha=ha, va=va, fontsize=_fs_int(9, fs), color="#0F172A", family="Segoe UI", bbox=dict(boxstyle=f"round,pad={pad}", fc="#FFFBEB", ec=col, lw=1.08, alpha=0.95), arrowprops=dict(arrowstyle="-", color=col, lw=0.82, alpha=arrow_alpha), animated=False, zorder=zorder + 1)
-
 def _pan2d_delta(ps: dict, ex_v: float, ey_v: float, bbox=None):
     b, (x0, x1), (y0, y1) = (bbox if bbox is not None else ps["bbox"]), ps["xlim0"], ps["ylim0"]
     return x0, x1, y0, y1, -(ex_v - ps["x0"]) * (x1 - x0) / max(1.0, float(b.width)), -(ey_v - ps["y0"]) * (y1 - y0) / max(1.0, float(b.height))
-
 def _format_2d_pin_lines(seq_i: int, label: str, t_v: float, y_v: float, x_sym: str, x_unit: str, y_unit: str, prev_r=None, *, y_prec: int = 3, signed_y: bool = False, rate_slash: bool = False, dothi_style: bool = False):
     yv_s = f"{y_v:+.{y_prec}f}" if signed_y else f"{y_v:.{y_prec}f}"
     lines = [f"#{seq_i} {label}", f"{x_sym} = {t_v:.4f} {x_unit}  |  y = {yv_s} {y_unit}" if dothi_style else f"{x_sym}={t_v:.3f}{x_unit}  y={yv_s}{y_unit}"]
@@ -336,7 +282,6 @@ def _format_2d_pin_lines(seq_i: int, label: str, t_v: float, y_v: float, x_sym: 
         if dothi_style: lines.append(f"Δ{x_sym}={dt_p:+.3f}{x_unit}  Δy={dy_p:+.{y_prec}f}{y_unit}" + (f" ({dy_p / dt_p:+.2f} {ru})" if abs(dt_p) > 1e-9 else ""))
         else: lines.append(f"d{x_sym}={dt_p:+.3f}{x_unit} dy={dy_p:+.{y_prec}f}{y_unit}" + (f" | {dy_p / dt_p:+.2f}{ru}" if abs(dt_p) > 1e-9 else ""))
     return lines
-
 def _init_3d_tcp_ax(fig, title: str, *, fs: float = 1.0, title_fs: int = 11, lbl_fs: int = 9, lbl_weight: str = "bold"):
     ax = fig.add_subplot(111, projection="3d")
     ax.set_facecolor("#FFFFFF")
@@ -348,7 +293,6 @@ def _init_3d_tcp_ax(fig, title: str, *, fs: float = 1.0, title_fs: int = 11, lbl
     ax.tick_params(labelsize=_fs_int(9, fs), colors="#475569")
     ax.set_title(title, fontsize=_fs_int(title_fs, fs), fontweight="bold", color="#0F172A")
     return ax, lines, {"dot_3d": ax.plot([], [], [], marker="o", ms=7.0, mec="#FFFFFF", mew=1.4, mfc="#0284C7", ls="none", visible=False, zorder=12)[0]}
-
 def _update_3d_hover_dot(cursor_dict, hit: dict, state_dict: dict, key_name: str, canvas, x_key: str = "t") -> None:
     xv, yv, zv = hit[x_key], hit["y"], hit["z"]
     h3_key = (hit.get("series_key"), xv, yv, zv)
@@ -359,23 +303,19 @@ def _update_3d_hover_dot(cursor_dict, hit: dict, state_dict: dict, key_name: str
         d3.set_markerfacecolor(hit.get("color", "#0284C7"))
         d3.set_visible(True)
         if not ((fc3 := state_dict.get("fc_3d")) is not None and fc3.render_frame()): canvas.draw_idle()
-
 def _resolve_chart_points(app): return next((v for attr in ("_active_motion_points", "points", "checked_points") if (v := getattr(app, attr, None)) is not None and len(v) > 0), None)
-
 def _vib_mon_sig(app) -> tuple:
     vm, n = getattr(app, "_vib_monitor", None), 0
     if vm is not None:
         with suppress(TypeError): n = len(vm)
     tb = getattr(vm, "_t", None) if n > 0 else None
     return (n, float(tb[-1]) if (tb is not None and len(tb) > 0) else -1.0)
-
 def _live_hist_sig(hist) -> tuple:
     if (n := len(hist) if hist is not None else 0) <= 0: return (0, -1.0, 0)
     if hasattr(hist, "to_arrays"):
         t_a = hist.to_arrays()["t"]
         return (n, float(t_a[-1]) if len(t_a) > 0 else -1.0, int(getattr(hist, "_rev", 0)))
     return (n, float(hist[-1][0]), 0)
-
 def _live_hist_arrays(hist, pd_mod, np_mod, *, need_tcp: bool = False):
     if hist is None or len(hist) < 1: return (None,) * 7
     if hasattr(hist, "to_arrays"):
@@ -387,7 +327,6 @@ def _live_hist_arrays(hist, pd_mod, np_mod, *, need_tcp: bool = False):
     t_l = np_mod.asarray([h[0] for h in rows], dtype=np_mod.float64)
     if not need_tcp: return t_l, np_mod.asarray([h[1] for h in rows], dtype=np_mod.float64), np_mod.asarray([h[2] for h in rows], dtype=np_mod.float64), None, None, None, None
     return (t_l, None, None, np_mod.asarray([h[3] for h in rows], dtype=np_mod.float64), pd_mod._unwrap_rpy_deg_finite(np_mod.asarray([h[4] for h in rows], dtype=np_mod.float64)), np_mod.asarray([h[5] for h in rows], dtype=np_mod.float64), pd_mod._unwrap_rpy_deg_finite(np_mod.asarray([h[6] for h in rows], dtype=np_mod.float64)))
-
 def _draw_pin_records(records, out_artists, *, is_3d: bool, resolve_fn, x_sym: str = "t", x_unit: str = "s", unit_fn=None, fs: float = 1.0, pad: float = 0.28, arrow_alpha: float = 0.85, y_prec: int = 3, signed_y: bool = False, rate_slash: bool = False, placed_boxes=None, zorder: int = 8, dothi_style: bool = False, on_drawn=None, clear_first: bool = True, seq_fn=None):
     if clear_first: _remove_artists(out_artists)
     prev_by_ch, cnt_by_ch = {}, {}
@@ -406,7 +345,6 @@ def _draw_pin_records(records, out_artists, *, is_3d: bool, resolve_fn, x_sym: s
         out_artists.extend(arts)
         if callable(on_drawn): on_drawn(ax_p, arts)
         prev_by_ch[ch_k] = rec
-
 def _extract_enc_dob_series(snap, np_mod, *, j_idx=None, hist=None, t_live=None, q_step=None, q_enc=None):
     is_d = isinstance(snap, dict)
     t_ee, ee_v, vr_v = (snap.get("t_s") if is_d else None), (_extract_col_1d(snap.get("enc_err_deg"), j_idx, np_mod) if is_d else None), (_extract_col_1d(snap.get("vib_rms_deg"), j_idx, np_mod) if is_d else None)
@@ -424,13 +362,10 @@ def _extract_enc_dob_series(snap, np_mod, *, j_idx=None, hist=None, t_live=None,
                 n_se = min(len(t_live), len(q_step), len(q_enc))
                 t_ee, ee_v, vr_v = t_live[:n_se], q_step[:n_se] - q_enc[:n_se], None
     return t_ee, ee_v, vr_v
-
 def _set_var_safe(var, val) -> None:
     with suppress(Exception):
         if var is not None: var.set(val)
-
 def _pan2d_make(ax, ex: float, ey: float, *, xlims_all=None, extra=None) -> dict: return {"ax": ax, "x0": float(ex), "y0": float(ey), "xlim0": ax.get_xlim(), "ylim0": ax.get_ylim(), "xlims_all": xlims_all or {}, "bbox": ax.bbox, "active": False, "last_draw_ts": 0.0, "pending": False, "last_ex": float(ex), "last_ey": float(ey), **(extra or {})}
-
 def _pan2d_step(ps, ex, ey, apply_fn, *, on_activate=None) -> bool:
     if not ps or ex is None or ey is None: return False
     ex_f, ey_f = float(ex), float(ey)
@@ -445,30 +380,23 @@ def _pan2d_step(ps, ex, ey, apply_fn, *, on_activate=None) -> bool:
     ps["last_draw_ts"], ps["pending"] = now_p, False
     apply_fn(ps, ex_f, ey_f)
     return True
-
 def _pan2d_flush(ps, apply_fn) -> None:
     if ps and ps.get("active") and ps.get("pending"):
         ps["pending"] = False
         apply_fn(ps, ps["last_ex"], ps["last_ey"])
-
 def _bind_plot_tooltip(widget, text_or_fn):
     from . import hmi_lqr_vib_panels as _ui
     tip = _ui.attach_tooltip(widget, (text_or_fn() if callable(text_or_fn) else str(text_or_fn or "")).strip())
     if callable(text_or_fn):
         with suppress(Exception): widget.bind("<Enter>", lambda _e, _t=tip, _f=text_or_fn: setattr(_t, "text", str(_f() or "").strip()), add="+")
     return tip
-
 def _extract_times(payload):
     if isinstance(payload, dict): return next((payload[k] for k in ("times", "t_plan", "t_calc", "calc_times", "t_stm", "stm_times", "t_enc", "enc_times") if payload.get(k) is not None), None)
     return payload[0] if (isinstance(payload, (tuple, list)) and len(payload) > 0) else None
-
 def _dothi_sub_items(dothi, is_cartesian=False): return list(dothi.axes.items()) if (is_cartesian or isinstance(dothi.axes, dict)) else [(i, dothi.axes[i]) for i in range(len(dothi.axes))]
-
 def _dothi_is_comb(dothi, is_cartesian=False, custom_meta=None): return (custom_meta is None) and (not is_cartesian) and bool(getattr(dothi, "combine_axes", False) or getattr(dothi, "selected_joint", None) == "combined")
-
 def _bind_chart_hotkeys(win, key_groups, extra=()):
     _bind_guarded_hotkeys(win, tuple((k_ev, fn_ev) for ks, fn_ev in key_groups for k_ev in ks) + tuple(extra))
-
 def _attach_matlab_data_cursor(win, dothi, *, is_cartesian=False, status_var=None, enabled_var=None, pan_state=None, custom_axes_meta=None):
     import numpy as np
     if (canvas := getattr(dothi, "canvas", None)) is None: return None
@@ -491,7 +419,6 @@ def _attach_matlab_data_cursor(win, dothi, *, is_cartesian=False, status_var=Non
     _y_unit = lambda sk: (str(_cm(sk).get("y_unit", "")) if custom_axes_meta is not None else (({"vi_tri": "°", "van_toc": "°/s", "gia_toc": "°/s²"} if _ms()[1] == "rpy" else {"vi_tri": "mm", "van_toc": "mm/s", "gia_toc": "mm/s²"}).get(sk, "°" if _ms()[1] == "rpy" else "mm") if is_cartesian else {"vi_tri": "°", "van_toc": "°/s", "gia_toc": "°/s²"}.get(_ms()[0], "°")))
     _prev_pin = lambda sk, recs: next((r for r in reversed(recs) if r.get("sub_key") == sk and (r.get("mode", _ms()[0]), r.get("space", _ms()[1])) == _ms()), None)
     _pin_vis = lambda rec: (False if ((ln_r := rec.get("line")) is not None and not ln_r.get_visible()) else (bool(dothi.get_single_line_visible(rec["sub_key"], sk_r)) if ((sk_r := rec.get("series_key")) is not None and hasattr(dothi, "get_single_line_visible")) else True))
-
     def _find_nearest_point(ax, event, max_px=28.0):
         sk, ex, ey = ax_to_key.get(ax), getattr(event, "x", None), getattr(event, "y", None)
         if sk is None or not ax.get_visible() or ex is None or ey is None: return None
@@ -507,7 +434,6 @@ def _attach_matlab_data_cursor(win, dothi, *, is_cartesian=False, status_var=Non
         rsk, _lbl, ln, ser_k = rows[hit["series_key"]]
         cm = _cm(rsk)
         return {"sub_key": rsk, "ax": ax, "label": hit["label"], "series_key": ser_k, "line": ln, "color": hit["color"], "x": hit["t"], "t": hit["t"], "y": hit["y"], "px": hit["px"], "py": hit["py"], "unit": _y_unit(rsk), "x_name": str(cm.get("x_name", "t")), "x_unit": str(cm.get("x_unit", "s"))}
-
     def _resolve_pin_ax(rec):
         cur_m, cur_sp = _ms()
         if rec.get("mode", cur_m) != cur_m or rec.get("space", cur_sp) != cur_sp: return None
@@ -517,17 +443,14 @@ def _attach_matlab_data_cursor(win, dothi, *, is_cartesian=False, status_var=Non
         sk = rec["sub_key"]
         ax = (dothi.axes.get(sk) if isinstance(dothi.axes, dict) else (dothi.axes[sk] if 0 <= sk < len(dothi.axes) else None)) if (custom_axes_meta is not None or is_cartesian or not _comb()) else dothi.axes[dothi._primary_visible_axis_index()]
         return (ax, sk) if (ax is not None and ax.get_visible()) else None
-
     def _clear_pin_art():
         _remove_artists(pinned_artists)
         placed_pin_boxes.clear()
         for _, ax_p in sub_items: ax_p._pinned_cursor_artists = []
-
     def _rebuild_pinned_tips():
         _clear_pin_art()
         _draw_pin_records(pinned_records, pinned_artists, is_3d=False, resolve_fn=_resolve_pin_ax, placed_boxes=placed_pin_boxes, pad=0.30, zorder=18, dothi_style=True, clear_first=False, seq_fn=lambda i, _k: i, on_drawn=lambda ax_p, arts: ax_p._pinned_cursor_artists.extend(arts))
         _mark_dothi_dirty(dothi)
-
     def _pin_point(snap):
         if snap is None: return None
         cur_m, cur_sp = _ms()
@@ -542,24 +465,19 @@ def _attach_matlab_data_cursor(win, dothi, *, is_cartesian=False, status_var=Non
             if status_var is not None: _set_var_safe(status_var, f"[GHIM #{len(pinned_records)}] {rec['label']}  |  " + "  |  ".join(lns_p[1:]))
         _mark_dothi_dirty(dothi)
         return rec
-
     clear_pinned_cursors = lambda: (pinned_records.clear(), _clear_pin_art(), _set_var_safe(status_var, hint_default), _mark_dothi_dirty(dothi))
-
     def _fmt_dothi_hover(_ax, _cid, s):
         lns_h = _format_2d_pin_lines(0, s["label"], s["x"], s["y"], s.get("x_name", "t"), s.get("x_unit", "s"), s["unit"], _prev_pin(s["sub_key"], pinned_records) if status_var is not None else None, dothi_style=True)
         return f"{s['label']}\n{s.get('x_name', 't')} = {s['x']:.4f} {s.get('x_unit', 's')}\ny = {s['y']:.3f} {s['unit']}", f"{s['label']}  |  " + "  |  ".join(lns_h[1:]) + "   [Shift+Click: Ghim]"
-
     def _is_en():
         with suppress(Exception): return True if enabled_var is None else bool(enabled_var.get())
         return True
-
     def _on_draw_overlay(_e):
         ux_st["leg_bboxes"] = _capture_leg_bboxes(vis_ax := [ax_h for ax_h in hover_pool if ax_h.get_visible()])
         for ax_h in vis_ax:
             for ha in hover_pool[ax_h]:
                 if getattr(ha, "get_visible", lambda: False)():
                     with suppress(Exception): ax_h.draw_artist(ha)
-
     _dothi_blit = lambda active_ax=None: False if ((not is_cartesian) and _comb()) else (bool(hb(active_ax)) if callable(hb := getattr(dothi, "_render_hover_blit", None)) else bool(getattr(dothi, "_render_fast_blit_3axes" if is_cartesian else "_render_fast_blit_6axes", lambda: False)()))
     ux = _InteractiveChartUX(getattr(dothi, "fig", None), canvas, None, lambda: ux_st, dpi_scale=(float(dothi.fig.get_dpi() or 100.0) / 100.0 if getattr(dothi, "fig", None) is not None else 1.0), hint_default=hint_default, status_var=status_var, np_mod=np, is_dothi=True, dothi_blit_cb=_dothi_blit, get_toolbar=lambda: getattr(dothi, "toolbar", None), ext_pan_state=pan_state, resolve_ax=lambda a: (dothi.axes[dothi._primary_visible_axis_index()] if _comb() else a), get_ax_chid=lambda a: ax_to_key.get(a), get_cursor_dict=lambda a: hover_dicts.get(a), get_all_cursors=lambda: hover_pool.values(), get_legend=lambda a: a.get_legend() if a is not None else None, is_cursor_enabled=_is_en, snap_ev_cb=_find_nearest_point, on_pin=_pin_point, format_hover=_fmt_dothi_hover)
     _hide_hover, _on_leave = (lambda redraw=False: ux.hide_hover(blit_now=redraw)), (lambda _e: ux.hide_hover(blit_now=True))
@@ -567,7 +485,6 @@ def _attach_matlab_data_cursor(win, dothi, *, is_cartesian=False, status_var=Non
     cursor_api = {"find_nearest": _find_nearest_point, "pin_point": _pin_point, "clear_pins": clear_pinned_cursors, "rebuild_pins": _rebuild_pinned_tips, "hide_hover": _hide_hover, "on_hover_motion": ux.on_motion, "on_leave": _on_leave, "hover_pool": hover_pool, "pinned_records": pinned_records, "pinned_artists": pinned_artists, "last_hover": _last_hover, "_ux": ux}
     win.clear_pinned_cursors, win._cursor_api, dothi._cursor_api = clear_pinned_cursors, cursor_api, cursor_api
     return cursor_api
-
 def _attach_2d_subplot_ux(win, dothi, *, is_cartesian=False, status_var=None, cursor_enabled_var=None):
     if (canvas := getattr(dothi, "canvas", None)) is None: return None
     sub_items, line_order = _dothi_sub_items(dothi, is_cartesian), (("x", "y", "z", "tangential") if is_cartesian else ("calc", "stm", "enc"))
@@ -577,21 +494,17 @@ def _attach_2d_subplot_ux(win, dothi, *, is_cartesian=False, status_var=None, cu
     _is_comb = lambda: _dothi_is_comb(dothi, is_cartesian)
     cursor_api = _attach_matlab_data_cursor(win, dothi, is_cartesian=is_cartesian, status_var=status_var, enabled_var=cursor_enabled_var)
     ux = cursor_api["_ux"]
-
     def _sync_legend_pickers():
         legend_pick_map.clear()
         comb = _is_comb()
         for sk, ax in sub_items:
-            if (leg := ax.get_legend()) is not None:
-                _update_legend_items(leg, list(getattr(ax, "_combined_legend_keys", None)) if (comb and getattr(ax, "_combined_legend_keys", None)) else [(sk, lk) for lk in line_order], pick_map=legend_pick_map, vis_fn=lambda kv: dothi.get_single_line_visible(kv[0], kv[1]))
-
+            if (leg := ax.get_legend()) is not None: _update_legend_items(leg, list(getattr(ax, "_combined_legend_keys", None)) if (comb and getattr(ax, "_combined_legend_keys", None)) else [(sk, lk) for lk in line_order], pick_map=legend_pick_map, vis_fn=lambda kv: dothi.get_single_line_visible(kv[0], kv[1]))
     def _on_legend_pick(event):
         if (target := legend_pick_map.get(getattr(event, "artist", None))) is not None:
             dothi.set_single_line_visibility(target[0], target[1], not bool(dothi.get_single_line_visible(target[0], target[1])))
             _sync_legend_pickers()
             if cursor_api["pinned_records"]: cursor_api["rebuild_pins"]()
             _mark_dothi_dirty(dothi)
-
     def _build_context_menu(sk, ax, event=None):
         ctx_menu.delete(0, "end")
         is_rpy = is_cartesian and str(getattr(dothi, "display_space", "xyz")).strip().lower() == "rpy"
@@ -610,12 +523,10 @@ def _attach_2d_subplot_ux(win, dothi, *, is_cartesian=False, status_var=None, cu
         ctx_menu.add_command(label=f"{'● ' if leg_on else '○ '}Ẩn/Hiện chú thích (Legend) đồ thị này", command=lambda wn=(not leg_on): (ctx_leg_var.set(wn), (lg2 := leg_ax_m.get_legend() or (_make_top_legend(leg_ax_m, ncol=(4 if is_cartesian else 3)) if wn else None)) and lg2.set_visible(wn), _sync_legend_pickers(), _mark_dothi_dirty(dothi)))
         ctx_menu.add_command(label="Reset Zoom (R)", command=lambda: (dothi.reset_time_window(), _sync_legend_pickers(), _mark_dothi_dirty(dothi)))
         return ctx_menu
-
     def _show_context_menu(ax, event):
         if (sk := ax_to_key.get(ax)) is None: return None
         _popup_tk_menu(win, menu := _build_context_menu(sk, ax, event=event), event)
         return menu
-
     def _apply_pan(ps, ex_v, ey_v):
         ax, (x0, x1, y0, y1, dx_d, dy_d) = ps["ax"], _pan2d_delta(ps, ex_v, ey_v)
         if _is_comb():
@@ -630,7 +541,6 @@ def _attach_2d_subplot_ux(win, dothi, *, is_cartesian=False, status_var=None, cu
             ax.set_ylim(y0 + dy_d, y1 + dy_d)
         dothi._user_view_locked = True
         _mark_dothi_dirty(dothi)
-
     ux.on_ctx_menu, ux.apply_pan_cb, ux.get_all_2d_axes, ux.get_sync_x = _show_context_menu, _apply_pan, (lambda: [a for _, a in sub_items]), (lambda: True)
     ux.on_reset_ax = (lambda _a, _c: (dothi.reset_time_window(), _mark_dothi_dirty(dothi))) if is_cartesian else None
     _sync_legend_pickers()
@@ -650,7 +560,6 @@ def _attach_2d_subplot_ux(win, dothi, *, is_cartesian=False, status_var=None, cu
     handlers = {"pick": _on_legend_pick, "press": ux.on_button_press, "motion": ux.on_motion, "release": ux.on_button_release, "build_context_menu": _build_context_menu, "show_context_menu": lambda ev, ax: _show_context_menu(ax, ev), "sync_legend_pickers": _sync_legend_pickers, "legend_pick_map": legend_pick_map}
     dothi._sync_legend_pickers, win._sync_legend_pickers, win._ux_handlers = _sync_legend_pickers, _sync_legend_pickers, handlers
     return handlers
-
 def _init_graph_toplevel(root, title, w, h, ox, oy):
     win, ui = _make_toplevel_shell(root, title, w, h, ox, oy)
     top_ctrl = _pack_w(ttk.Frame(win, padding=(10, 4, 10, 2)), fill="x")
@@ -659,28 +568,23 @@ def _init_graph_toplevel(root, title, w, h, ox, oy):
     status_bar = _pack_w(tk.Label(win, textvariable=status_var, width=1, anchor="w", bg="#f1f5f9", fg="#0f172a", font=ui.FONT_UI, padx=10, pady=3), side="bottom", fill="x")
     win.top_ctrl, win.top_ctrl_row1, win.top_ctrl_row2, win.status_bar, win.status_var = top_ctrl, row1, row2, status_bar, status_var
     return win, row1, row2, status_var, ui
-
 def _add_cursor_bar_controls(row_frame, win):
     ui, _ = _ensure_views_ui_theme(win)
     cursor_en_var = tk.BooleanVar(master=win, value=True)
     _pack_w(ui.make_toggle_btn(row_frame, "Bắt điểm", cursor_en_var, compact=True), side="left", padx=(6, 2))
     _pack_w(ui.make_btn(row_frame, "Xóa ghim", lambda: getattr(win, "clear_pinned_cursors", lambda: None)(), role="neutral", compact=True), side="left", padx=2)
     return cursor_en_var
-
 def _attach_mode_badge(parent, dothi, win):
     ui, _ = _ensure_views_ui_theme(win)
     badge_var, badge_tip = tk.StringVar(master=win, value=""), [""]
     _bind_plot_tooltip(_pack_w(ttk.Label(parent, textvariable=badge_var, foreground="#15803d", font=ui.FONT_UI_BOLD), side="left", padx=(6, 2)), lambda: badge_tip[0])
-
     def _set_info(info=None):
         from .plot_data import format_motion_mode_tooltip
         txt = dothi.set_motion_mode_info(info) or ""
         badge_tip[0] = format_motion_mode_tooltip(info) or txt
         badge_var.set(txt if len(txt) <= 38 else (txt[:35].rstrip() + "…"))
         return txt
-
     return _set_info
-
 def _sig_val_item(item, np_mod, *, nan_safe: bool = False):
     if item is None or isinstance(item, (bool, str)): return item
     if isinstance(item, dict): return tuple(sorted((str(k), str(v)) for k, v in item.items()))
@@ -692,17 +596,14 @@ def _sig_val_item(item, np_mod, *, nan_safe: bool = False):
         vs_raw = float(np_mod.nansum(r))
         return (arr.shape, int(np_mod.count_nonzero(np_mod.isfinite(r))), *(round(float(x), 4) if math.isfinite(float(x)) else "nan" for x in (r[0], r[len(r) >> 1], r[-1])), round(vs_raw, 3) if math.isfinite(vs_raw) else "nan")
     return (arr.shape, round(float(r[0]), 4), round(float(r[len(r) >> 1]), 4), round(float(r[-1]), 4), round(float(np_mod.sum(r)), 3))
-
 def _make_graph_sig_fn(keys, np_mod, *, nan_safe: bool = False, tuple_end: int = 7):
     return lambda res, tl, tla: tuple([tl, round(float(tla), 6) if (not nan_safe or math.isfinite(float(tla))) else "nan"] + (([(k, _sig_val_item(res.get(k), np_mod, nan_safe=True)) for k in keys if k in res] if nan_safe else [_sig_val_item(res.get(k), np_mod) for k in keys]) if isinstance(res, dict) else [_sig_val_item(it, np_mod, nan_safe=nan_safe) for it in res[1:tuple_end]]))
-
 def _bind_graph_common_ux(win, dothi, *, is_cartesian, nav_pad, status_var, cursor_en_var, get_data_cb, extract_t_fn, sig_fn, transfer_fn, set_badge_fn, lttb_fn, np_mod):
     nav_ctrl = _pack_w(ttk.Frame(win, padding=nav_pad), fill="x", before=dothi.canvas.get_tk_widget() if dothi.canvas is not None else None)
     attach_unified_view_controls(win, dothi.fig, dothi.axes, dothi.canvas, is_3d=False, reset_cb=dothi.reset_time_window, parent_frame=nav_ctrl, legend_cb=lambda vis: (dothi.set_legend_visible(vis), getattr(dothi, "_sync_legend_pickers", lambda: None)()))
     _attach_2d_subplot_ux(win, dothi, is_cartesian=is_cartesian, status_var=status_var, cursor_enabled_var=cursor_en_var)
     st, axes_seq = {"poll_id": None, "closing": False, "last_sig": None, "grid_on": True}, (list(dothi.axes.values()) if isinstance(dothi.axes, dict) else list(dothi.axes))
     _bind_chart_hotkeys(win, ((("<g>", "<G>"), lambda: (st.__setitem__("grid_on", not st["grid_on"]), _apply_grid_visible(axes_seq, st["grid_on"]), _mark_dothi_dirty(dothi))), (("<c>", "<C>"), lambda: getattr(win, "clear_pinned_cursors", lambda: None)())))
-
     def _tick():
         with suppress(Exception):
             if get_data_cb is not None and (res := get_data_cb()) is not None:
@@ -714,15 +615,12 @@ def _bind_graph_common_ux(win, dothi, *, is_cartesian, nav_pad, status_var, curs
                     if isinstance(res, dict) and res.get("motion_mode") is not None: set_badge_fn(res.get("motion_mode"))
                     if hasattr(dothi, "_sync_legend_pickers"): dothi._sync_legend_pickers()
                     if dothi.canvas is not None: dothi.canvas.draw_idle()
-
     _attach_poll_close(win, st, "poll_id", 200 if get_data_cb is not None else 60000, _tick if get_data_cb is not None else (lambda: None), dothi.close, run_first=get_data_cb is not None)
     for attr_dst, attr_src in (("axes", "axes"), ("lines", "lines"), ("export_csv", "export_csv"), ("set_time_window", "set_time_window"), ("reset_time_window", "reset_time_window"), ("reset_view", "reset_time_window"), ("set_line_visibility", "set_line_visibility"), ("set_line_visible", "set_line_visibility"), ("get_line_visible", "get_line_visible"), ("set_subplot_visibility", "set_subplot_visibility"), ("set_subplot_visible", "set_subplot_visibility"), ("get_subplot_visible", "get_subplot_visible"), ("set_single_line_visibility", "set_single_line_visibility"), ("set_single_line_visible", "set_single_line_visibility"), ("get_single_line_visible", "get_single_line_visible")):
         setattr(win, attr_dst, getattr(dothi, attr_src))
     win.dothi, win.set_motion_mode_info, win.downsample_signal = dothi, set_badge_fn, (lambda t, y, max_pts=1000: lttb_fn(t, y, n_bins=max_pts))
-
 def _pack_lf(parent, text, **kw): return _pack_w(ttk.LabelFrame(parent, text=text, padding=kw.pop("padding", (4, 1))), side="left", padx=kw.pop("padx", 3))
-
-def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None):
+def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None, on_child_created=None):
     import numpy as np
     from .plot_data import DoThiKhop, lttb_downsampling
     mode_key = {"Góc": "vi_tri", "vi_tri": "vi_tri", "Vị trí": "vi_tri", "Vận tốc góc": "van_toc", "van_toc": "van_toc", "Vận tốc": "van_toc", "Gia tốc góc": "gia_toc", "gia_toc": "gia_toc", "Gia tốc": "gia_toc"}.get(che_do, "vi_tri")
@@ -736,46 +634,40 @@ def show_joint_graph(root, che_do="vi_tri", get_data_cb=None, initial_joint=None
         ui.make_toggle_btn(line_ctrl, txt_l, v_l, command=lambda tg=tag_l, vv=v_l: dothi.set_line_visibility(tg, vv.get()), compact=True).pack(side="left", padx=2)
     cursor_en_var, joint_ctrl = _add_cursor_bar_controls(row1, win), _pack_lf(row2, "Khớp hiển thị (tự phóng to khi tắt bớt)")
     joint_vars, pill_btns, sel_joint_var = [tk.BooleanVar(master=win, value=True) for _ in range(6)], [], tk.StringVar(master=win, value="all")
-
     def _refresh_joint_pills():
         for j_i in range(6):
             joint_vars[j_i].set(vis_j := bool(dothi.get_subplot_visible(j_i)))
             if j_i < len(pill_btns): pill_btns[j_i].configure(text=f"{'●' if vis_j else '○'} K{j_i + 1}", style=("UI.ToggleOnCompact.TButton" if vis_j else "UI.ToggleOffCompact.TButton"))
-
     _apply_joint_select = lambda val: (sel_joint_var.set(str(val)), dothi.set_selected_joint(val), _refresh_joint_pills())
-
     def _toggle_joint_pill(idx):
         if _dothi_is_comb(dothi): dothi.set_subplot_visibility(idx, not dothi.get_subplot_visible(idx))
         elif not ((cur_v := dothi.get_subplot_visible(idx)) and sum(1 for j_k in range(6) if dothi.get_subplot_visible(j_k)) <= 1):
             dothi.selected_joint = "all"
             dothi.set_subplot_visibility(idx, not cur_v)
         _refresh_joint_pills()
-
-    for lbl_j, val_j in (("Hiện hết", "all"), ("Gộp 6 khớp", "combined")):
-        ui.make_btn(joint_ctrl, lbl_j, lambda v=val_j: _apply_joint_select(v), role="neutral", compact=True).pack(side="left", padx=2)
+    for lbl_j, val_j in (("Hiện hết", "all"), ("Gộp 6 khớp", "combined")): ui.make_btn(joint_ctrl, lbl_j, lambda v=val_j: _apply_joint_select(v), role="neutral", compact=True).pack(side="left", padx=2)
     for j in range(6):
         pill_btns.append(pb := ui.make_btn(joint_ctrl, f"● K{j + 1}", lambda idx=j: _toggle_joint_pill(idx), role="neutral", compact=True))
         pb.pack(side="left", padx=2)
     win.joint_pill_buttons = pill_btns
     _refresh_joint_pills()
     _apply_joint_select(initial_joint) if initial_joint is not None else dothi.reflow_visible_axes()
-
     def _open_detached_single_joint():
         cur_s = getattr(dothi, "selected_joint", "all")
-        sub_w = show_joint_graph(root, che_do=mode_var.get(), get_data_cb=get_data_cb, initial_joint=(cur_s if isinstance(cur_s, int) and 0 <= cur_s <= 5 else 0))
+        sub_w = show_joint_graph(root, che_do=mode_var.get(), get_data_cb=get_data_cb, initial_joint=(cur_s if isinstance(cur_s, int) and 0 <= cur_s <= 5 else 0), on_child_created=on_child_created)
+        if callable(on_child_created):
+            with suppress(Exception): on_child_created(sub_w)
         if getattr(dothi, "_last_data", None) is not None:
             t_s, t_e, qr, tr, mm = *getattr(dothi, "_last_time_axes", (None, None)), *getattr(dothi, "_last_raw", (None, None)), getattr(dothi, "motion_mode_info", None)
             sub_w.dothi.set_data(*dothi._last_data, t_stm=t_s, t_enc=t_e, t_end=getattr(dothi, "t_end_limit", None), motion_mode=mm, q_raw=qr, raw_times=tr)
             if mm is not None: sub_w.set_motion_mode_info(mm)
         return sub_w
-
     for lbl_r2, cb_r2, px_r2 in (("+ Mở riêng", _open_detached_single_joint, 3), ("Reset View", dothi.reset_time_window, 2)): ui.make_btn(row2, lbl_r2, cb_r2, role="neutral", compact=True).pack(side="left", padx=px_r2)
     _J_KEYS = ("times", "t_plan", "t_calc", "calc_times", "q_calc", "q_stm", "q_enc", "q_raw", "t_stm", "t_enc", "t_end", "motion_mode")
     _bind_graph_common_ux(win, dothi, is_cartesian=False, nav_pad=(10, 2, 10, 2), status_var=status_var, cursor_en_var=cursor_en_var, get_data_cb=get_data_cb, extract_t_fn=_extract_times, sig_fn=_make_graph_sig_fn(_J_KEYS, np, nan_safe=False, tuple_end=7), transfer_fn=transfer_decimated_telemetry_to_joint, set_badge_fn=_attach_mode_badge(row1, dothi, win), lttb_fn=lttb_downsampling, np_mod=np)
     _orig_set_sel = dothi.set_selected_joint
     dothi.set_selected_joint = lambda *a, **kw: (_orig_set_sel(*a, **kw), _refresh_joint_pills())[0]
     return _set_win_attrs(win, set_selected_joint=dothi.set_selected_joint, set_joint_filter=dothi.set_selected_joint, open_single_joint_window=(lambda idx=0: (dothi.set_selected_joint(idx), _open_detached_single_joint())[1]))
-
 def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None, single_table=False, initial_comp=None):
     import numpy as np
     from .plot_data import DoThiDescartes, lttb_downsampling
@@ -789,7 +681,6 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None, single_table=Fal
     for tk_i, tl_i in (("vi_tri", "Vị trí"), ("van_toc", "Vận tốc"), ("gia_toc", "Gia tốc")): ui.make_toggle_btn(table_ctrl, tl_i, tbl_vars[tk_i], command=lambda k=tk_i, v=tbl_vars[tk_i]: dothi.set_subplot_visibility(k, v.get()), compact=True).pack(side="left", padx=2)
     mode_norm = {"van_toc": "van_toc", "vận tốc": "van_toc", "v_tcp": "van_toc", "gia_toc": "gia_toc", "gia tốc": "gia_toc", "a_tcp": "gia_toc", "vi_tri": "vi_tri", "vị trí": "vi_tri", "xyz": "vi_tri", "tcp": "vi_tri", "rpy": "rpy", "roll_pitch_yaw": "rpy", "huong": "rpy", "goc_rpy": "rpy", "góc r-p-y": "rpy", "góc rpy": "rpy"}.get(str(mode or "vi_tri").strip().lower(), "vi_tri")
     win.active_mode, space_var = mode_norm, tk.StringVar(master=win, value="rpy" if mode_norm == "rpy" else "xyz")
-
     def _on_space_change(*_a):
         dothi.set_display_space(sp := space_var.get())
         for ck_k, ck_w in comp_checks.items():
@@ -797,7 +688,6 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None, single_table=Fal
                 txt_k = (lbl_rpy if sp == "rpy" else lbl_xyz)[ck_k]
                 ck_w.set_base_text(txt_k) if hasattr(ck_w, "set_base_text") else ck_w.configure(text=txt_k)
         win.title("ĐỒ THỊ HƯỚNG ĐẦU CÔNG TÁC TCP (ROLL / PITCH / YAW)" if sp == "rpy" else "ĐỒ THỊ KHÔNG GIAN DESCARTES (TCP)")
-
     _pack_seg(_pack_lf(row2, "Hệ tọa độ", padding=2, padx=4), (("xyz", "XYZ (mm)"), ("rpy", "RPY (độ)")), space_var, command=_on_space_change, compact=True)
     if mode_norm == "rpy": _on_space_change()
     if single_table or mode_norm in ("van_toc", "gia_toc"):
@@ -810,10 +700,8 @@ def show_cartesian_graph(root, mode="vi_tri", get_data_cb=None, single_table=Fal
     _C_KEYS = ("t_plan", "t_calc", "calc_times", "times", "xyz_plan", "xyz_calc", "calc_xyz", "xyz_points", "t_stm", "stm_times", "xyz_stm", "stm_xyz", "t_enc", "enc_times", "xyz_enc", "enc_xyz", "rpy_plan", "rpy_calc", "rpy_stm", "rpy_enc", "q_plan", "q_calc", "q_stm", "q_enc", "t_end", "preserve_view", "motion_mode")
     _bind_graph_common_ux(win, dothi, is_cartesian=True, nav_pad=(14, 4, 14, 4), status_var=status_var, cursor_en_var=cursor_en_var, get_data_cb=get_data_cb, extract_t_fn=_extract_times, sig_fn=_make_graph_sig_fn(_C_KEYS, np, nan_safe=True, tuple_end=8), transfer_fn=transfer_decimated_telemetry_to_cartesian, set_badge_fn=_attach_mode_badge(row2, dothi, win), lttb_fn=lttb_downsampling, np_mod=np)
     return win
-
 _COMMON_TELEMETRY_KEYS = ("t_end", "motion_mode", "step_scales", "enc_scales", "commanded_steps", "stm_steps", "encoder_counts", "enc_counts", "ppr", "k6_ppr")
 _CART_EXTRA_KEYS = ("t_xyz", "xyz_calc", "calc_xyz", "stm_xyz", "xyz_stm", "enc_xyz", "xyz_enc", "rpy_calc", "rpy_stm", "rpy_enc", "stm_times", "t_stm", "enc_times", "t_enc", "calc_times", "t_calc", "q_calc", "q_stm", "q_enc", "joint_angles")
-
 def _transfer_telemetry(dothi, data, *, is_cart: bool, preserve_view: bool = False):
     if dothi is None or data is None: return
     kw = {"preserve_view": True} if preserve_view else {}
@@ -852,13 +740,10 @@ def _transfer_telemetry(dothi, data, *, is_cart: bool, preserve_view: bool = Fal
         from .plot_data import _joints_to_tcp_xyz_safe
         if (calc_xyz_fk := _joints_to_tcp_xyz_safe(eff_qc)) is not None: pts = kw["xyz_calc"] = calc_xyz_fk
     dothi.set_data(_extract_times(data), pts, **kw)
-
 def transfer_decimated_telemetry_to_joint(dothi, telemetry_data, *, preserve_view=False):
     _transfer_telemetry(dothi, telemetry_data, is_cart=False, preserve_view=preserve_view)
-
 def transfer_decimated_telemetry_to_cartesian(dothi, telemetry_data, *, preserve_view=False):
     _transfer_telemetry(dothi, telemetry_data, is_cart=True, preserve_view=preserve_view)
-
 def _has_visible_finite_2d_data(lines_iter) -> bool:
     for ln in lines_iter:
         if ln is None: continue
@@ -866,20 +751,16 @@ def _has_visible_finite_2d_data(lines_iter) -> bool:
             if ln.get_visible() and (xd := ln.get_xdata()) is not None and (yd := ln.get_ydata()) is not None and (n_m := min(len(xd), len(yd))) > 0:
                 if np.any(np.isfinite(np.asarray(xd[:n_m], dtype=np.float64)) & np.isfinite(np.asarray(yd[:n_m], dtype=np.float64))): return True
     return False
-
 def _make_hover_cursor_2d(ax_o, accent_col: str = "#0284C7", *, fs: float = 1.0, family: str = "Segoe UI", ms=None, mew: float = 1.3, pad: float = 0.32, lw: float = 1.1, offset=(10, 10), parse_math=None):
     ann_kw = dict(xy=(0.0, 0.0), xytext=offset, textcoords="offset points", fontsize=_fs_int(9, fs), color="#FFFFFF", family=family, bbox=dict(boxstyle=f"round,pad={pad}", fc="#0F172A", ec=accent_col, lw=lw, alpha=0.94), visible=False, animated=True, zorder=11, **({"parse_math": parse_math} if parse_math is not None else {}))
     return {"vline": ax_o.plot([float("nan"), float("nan")], [0.0, 1.0], transform=ax_o.get_xaxis_transform(), color="#64748B", ls=":", lw=0.9, visible=False, animated=True, scalex=False, scaley=False, zorder=9)[0], "hline": ax_o.plot([0.0, 1.0], [float("nan"), float("nan")], transform=ax_o.get_yaxis_transform(), color="#64748B", ls=":", lw=0.9, visible=False, animated=True, scalex=False, scaley=False, zorder=9)[0], "dot": ax_o.plot([], [], marker="o", ms=(6.0 * fs + 0.5 if ms is None else ms), mec="#FFFFFF", mew=mew, mfc=accent_col, ls="none", visible=False, animated=True, scalex=False, scaley=False, zorder=10)[0], "tip": ax_o.annotate("", **ann_kw)}
-
 def _make_top_legend(ax_o, ncol: int = 1, *, fs: float = 1.0, compact: bool = False, is_3d: bool = False, y_anchor: float = 1.01, handlelength=None):
     base = dict(fontsize=_fs_int(9, fs), frameon=True, fancybox=True, facecolor="#FFFFFF", edgecolor="#CBD5E1", framealpha=0.92)
     if is_3d: return ax_o.legend(loc="upper right", **base)
     if handlelength is not None: return ax_o.legend(loc="lower right", bbox_to_anchor=(1.0, y_anchor), ncol=max(1, ncol), borderaxespad=0.1, handlelength=handlelength, **base)
     return ax_o.legend(loc="lower right", bbox_to_anchor=(1.0, y_anchor), ncol=max(1, ncol), borderaxespad=0.08, handlelength=(1.05 if compact else 1.35), handletextpad=(0.30 if compact else 0.40), columnspacing=(0.50 if compact else 0.70), borderpad=(0.20 if compact else 0.24), **base)
-
 def _wrap_savefig_hide_artists(fig, get_artists_fn, flag_state=None):
     orig_sf = fig.savefig
-
     def _wrapped(*args, **kwargs):
         saved_v = [(art, bool(art.get_visible())) for art in get_artists_fn()]
         if isinstance(flag_state, dict): flag_state["_in_savefig"] = True
@@ -888,9 +769,7 @@ def _wrap_savefig_hide_artists(fig, get_artists_fn, flag_state=None):
         finally:
             if isinstance(flag_state, dict): flag_state["_in_savefig"] = False
             for art, was_v in saved_v: art.set_visible(was_v)
-
     fig.savefig = _wrapped
-
 def _is_event_in_legend(leg, ev, cached_bbox=None) -> bool:
     if leg is None or not leg.get_visible(): return False
     if getattr(ev, "x", None) is not None and getattr(ev, "y", None) is not None:
@@ -899,7 +778,6 @@ def _is_event_in_legend(leg, ev, cached_bbox=None) -> bool:
             if (bbox_l := leg.get_window_extent()) is not None and bbox_l.contains(ev.x, ev.y): return True
     with suppress(Exception): return bool(leg.contains(ev)[0])
     return False
-
 def _snap_nearest_curve_point(ax_obj, ev_x: float, ev_y: float, cand_lines, np_mod, *, is_3d: bool = False, extra_meta=None, include_x: bool = False, max_dist: float = 28.0001):
     best, best_d = None, max_dist
     if is_3d:
@@ -927,10 +805,8 @@ def _snap_nearest_curve_point(ax_obj, ev_x: float, ev_y: float, cand_lines, np_m
         xv, yv = xa[fin], ya[fin]
         px, py = bbox.x0 + (xv - x0) / dx_span * bbox.width, bbox.y0 + (yv - y0) / dy_span * bbox.height
         km = int(np_mod.argmin(d2 := (px - ev_x) ** 2 + (py - ev_y) ** 2))
-        if (dm := math.sqrt(float(d2[km]))) < best_d:
-            best_d, best = dm, {"is_3d": False, "series_key": sk, "label": lbl_s, "color": col_s, "t": float(xv[km]), "y": float(yv[km]), "px": float(px[km]), "py": float(py[km]), **({"unit": entry[4]} if len(entry) >= 5 else {}), **(extra_meta or {})}
+        if (dm := math.sqrt(float(d2[km]))) < best_d: best_d, best = dm, {"is_3d": False, "series_key": sk, "label": lbl_s, "color": col_s, "t": float(xv[km]), "y": float(yv[km]), "px": float(px[km]), "py": float(py[km]), **({"unit": entry[4]} if len(entry) >= 5 else {}), **(extra_meta or {})}
     return best
-
 def _autoscale_2d_ax_excluding(ax_o, hide_artists, mx: float = 0.08, my: float = 0.15, *, only_if_oob: bool = False, oob_mx: float = 0.20, oob_my: float = 0.30, np_mod=None) -> bool:
     from .plot_data import _configure_2d_axis_plain_no_offset
     temp_hide = [(a, bool(a.get_visible())) for a in hide_artists if a is not None and hasattr(a, "set_visible")]
@@ -951,7 +827,6 @@ def _autoscale_2d_ax_excluding(ax_o, hide_artists, mx: float = 0.08, my: float =
         return do_scale
     finally:
         for a, was_v in temp_hide: a.set_visible(was_v)
-
 def _autoscale_3d_axes_from_mats(ax_3d, mats, np_mod, *, only_if_oob: bool = False) -> bool:
     if not mats or not np_mod.any(fin_r := np_mod.all(np_mod.isfinite(cat := np_mod.vstack(mats)), axis=1)): return False
     mn, mx = np_mod.nanmin(cat[fin_r], axis=0), np_mod.nanmax(cat[fin_r], axis=0)
@@ -961,12 +836,10 @@ def _autoscale_3d_axes_from_mats(ax_3d, mats, np_mod, *, only_if_oob: bool = Fal
     pad = np_mod.maximum((mx - mn) * (0.15 if only_if_oob else 0.05), 2.0 if only_if_oob else 1.0)
     ax_3d.set(xlim=(float(mn[0] - pad[0]), float(mx[0] + pad[0])), ylim=(float(mn[1] - pad[1]), float(mx[1] + pad[1])), zlim=(float(mn[2] - pad[2]), float(mx[2] + pad[2])))
     return True
-
 def _sync_2d_xlims(axes_2d, src_axes) -> None:
     if len(axes_2d) > 1 and src_axes:
         x_lo, x_hi = min(float(a.get_xlim()[0]) for a in src_axes), max(float(a.get_xlim()[1]) for a in src_axes)
         for a_s in axes_2d: a_s.set_xlim(x_lo, x_hi)
-
 def _apply_2d_hover_tip(c_cur, ax_o, xb, yb, pxb, pyb, col_h, tip_text, dpi_scale):
     c_cur["vline"].set_xdata([xb, xb])
     c_cur["hline"].set_ydata([yb, yb])
@@ -978,7 +851,6 @@ def _apply_2d_hover_tip(c_cur, ax_o, xb, yb, pxb, pyb, col_h, tip_text, dpi_scal
     tip.set(position=(-12 if flip_x else 12, -12 if flip_y else 12), ha="right" if flip_x else "left", va="top" if flip_y else "bottom", text=tip_text)
     with suppress(Exception): tip.get_bbox_patch().set_edgecolor(col_h)
     for art in c_cur.values(): art.set_visible(True)
-
 def _apply_scroll_zoom_ax(ax_o, ev, *, is_3d: bool = False):
     from .plot_data import _clamp_zoom_span_2d
     step = float(raw_s) if (raw_s := getattr(ev, "step", None)) is not None else 0.0
@@ -992,41 +864,32 @@ def _apply_scroll_zoom_ax(ax_o, ev, *, is_3d: bool = False):
     new_xl = _clamp_zoom_span_2d(*ax_o.get_xlim(), float(ev.xdata), scale, min_span=1e-6, max_span=1e6)
     ax_o.set(xlim=new_xl, ylim=_clamp_zoom_span_2d(*ax_o.get_ylim(), float(ev.ydata), scale, min_span=1e-6, max_span=1e7))
     return new_xl
-
 def _draw_3d_pin_record(ax_3d, rec, pin_seq: int, prev_rec):
     xp, yp, zp, col_p = float(rec.get("x", rec.get("t", 0.0))), float(rec.get("y", 0.0)), float(rec.get("z", 0.0)), rec.get("color", "#0284C7")
     dot_p = ax_3d.plot([xp], [yp], [zp], marker="o", ms=6.5, mec="#FFFFFF", mew=1.5, mfc=col_p, ls="none", animated=False, zorder=8)[0]
     lines_p = [f"#{pin_seq} {rec.get('label', '')}", f"({xp:.2f}, {yp:.2f}, {zp:.2f}) mm"]
-    if prev_rec is not None:
-        lines_p.append(f"dL={math.sqrt((xp - float(prev_rec.get('x', prev_rec.get('t', 0.0)))) ** 2 + (yp - float(prev_rec.get('y', 0.0))) ** 2 + (zp - float(prev_rec.get('z', 0.0))) ** 2):.2f} mm")
+    if prev_rec is not None: lines_p.append(f"dL={math.sqrt((xp - float(prev_rec.get('x', prev_rec.get('t', 0.0)))) ** 2 + (yp - float(prev_rec.get('y', 0.0))) ** 2 + (zp - float(prev_rec.get('z', 0.0))) ** 2):.2f} mm")
     return dot_p, ax_3d.text(xp, yp, zp, "\n".join(lines_p), fontsize=9, color="#0F172A", family="Segoe UI", bbox=dict(boxstyle="round,pad=0.30", fc="#FFFBEB", ec=col_p, lw=1.15, alpha=0.95), animated=False, zorder=9)
-
 def _ring_wraparound_sig(ring):
     return (0, 0, 0, 0, 0, 0) if ring is None else tuple(int(getattr(ring, k, 0)) for k in ("lqr_count", "step_enc_count", "_head", "_se_head", "_lqr_total_written", "_se_total_written"))
-
 def _get_lqr_snapshot_safe(app):
     for fn in (lambda: app._get_lqr_plot_snapshot() if hasattr(app, "_get_lqr_plot_snapshot") else None, lambda: getattr(app, "_lqr_vib_ring", None).snapshot() if getattr(app, "_lqr_vib_ring", None) is not None else None):
         with suppress(Exception):
             if isinstance(out := fn(), dict) and out: return out
     return {}
-
 def _get_fft_snapshot_safe(app, fn1_ref: float = 12.252, fn2_ref: float = 14.539):
     with suppress(Exception):
         if hasattr(app, "_get_live_or_sim_fft") and isinstance(out := app._get_live_or_sim_fft(), dict) and out: return out
     if (ring := getattr(app, "_lqr_vib_ring", None)) is not None and getattr(ring, "step_enc_count", 0) >= 16:
         with suppress(Exception): return ring.compute_live_fft(fn1_hz=fn1_ref, fn2_hz=fn2_ref, fn3_hz=16.60)
     return {}
-
 def _get_vib_fn1_fn2_safe(app) -> tuple[float, float]:
     fn1, fn2 = 12.252, 14.539
     with suppress(Exception):
-        if isinstance(vp := (app.get_vib_config_params() if hasattr(app, "get_vib_config_params") else {}), dict):
-            fn1, fn2 = float(vp.get("fn1_hz", 12.252)), float(vp.get("fn2_hz", 14.539))
+        if isinstance(vp := (app.get_vib_config_params() if hasattr(app, "get_vib_config_params") else {}), dict): fn1, fn2 = float(vp.get("fn1_hz", 12.252)), float(vp.get("fn2_hz", 14.539))
     return fn1, fn2
-
 def _wrap_toolbar_home(toolbar, before_fn, after_fn) -> None:
     orig_home = toolbar.home
-
     def _home(*a, **kw):
         _deactivate_toolbar_mode(toolbar)
         before_fn()
@@ -1034,24 +897,18 @@ def _wrap_toolbar_home(toolbar, before_fn, after_fn) -> None:
             if callable(orig_home): orig_home(*a, **kw)
         _deactivate_toolbar_mode(toolbar)
         after_fn()
-
     toolbar.home = _home
-
 class _InteractiveChartUX:
     """Unified canvas interaction engine shared by 12-Mode Charts, Single-Chart, and DoThi 2D windows."""
-
     def __init__(self, fig, canvas, toolbar, get_state, *, dpi_scale: float, hint_default: str, status_var, np_mod, is_single: bool = False, is_dothi: bool = False, **cbs):
         self.fig, self.canvas, self.toolbar, self.get_state, self.orig_draw = fig, canvas, toolbar, get_state, canvas.draw
         self.dpi_scale, self.hint_default, self.status_var, self.np, self.is_single, self.is_dothi = dpi_scale, hint_default, status_var, np_mod, is_single, is_dothi
         for k, dflt in (("get_ax_chid", None), ("get_all_2d_axes", lambda: ()), ("get_curve_lines", None), ("get_cursor_dict", None), ("get_all_cursors", None), ("get_legend", None), ("get_sync_x", lambda: False), ("is_cursor_enabled", lambda: True), ("on_pick", None), ("on_pin", None), ("on_reset_ax", None), ("on_ctx_menu", None), ("on_zoom_ax", None), ("format_hover", None), ("get_mode", lambda: ""), ("get_toolbar", None), ("ext_pan_state", None), ("resolve_ax", None), ("snap_ev_cb", None), ("apply_pan_cb", None), ("dothi_blit_cb", None)):
             setattr(self, k, cbs.get(k, dflt))
-
     _tb_mode = lambda self: getattr(self.get_toolbar() if callable(self.get_toolbar) else self.toolbar, "mode", "")
-
     def cancel_idle_draw(self) -> None:
         from .plot_data import _cancel_canvas_idle_draw
         _cancel_canvas_idle_draw(self.canvas)
-
     def _leg_bbox_for(self, st: dict, ax):
         if self.is_single: return st.get("leg_bbox")
         if not isinstance(lb := st.get("leg_bboxes"), dict): lb = st["leg_bboxes"] = {}
@@ -1061,12 +918,10 @@ class _InteractiveChartUX:
                 with suppress(Exception): bb = leg.get_window_extent()
             lb[ax] = bb
         return lb[ax]
-
     def invalidate_blit(self, *_args) -> None:
         if not isinstance(st := self.get_state(), dict): return
         st.update({"blit_ready": False, "blit_pending": False, "_had_hover_blit": False, "blit_bg": None, "blit_ax_bgs": None, "blit_union_bbox": None, "blit_bbox": None, "blit_limits": None, "leg_bbox": None, "leg_bboxes": None, "last_hover_key": None})
         if (fc3 := st.get("fc_3d")) is not None and hasattr(fc3, "mark_dirty"): fc3.mark_dirty()
-
     def _blit_region(self, bg, bbox, *, pairs=(), cursor_ax=None, show_cursor: bool = True, ax_bgs=None) -> bool:
         try:
             if ax_bgs is not None:
@@ -1084,11 +939,9 @@ class _InteractiveChartUX:
         except Exception:
             self.invalidate_blit()
             return False
-
     def _blit_state_live(self, st: dict, pairs, cursor_ax, show_c: bool, use_fig_bbox: bool) -> bool:
         ax_bgs, ub = st.get("blit_ax_bgs"), st.get("blit_union_bbox")
         return self._blit_region(st["blit_bg"], self.fig.bbox, pairs=pairs, cursor_ax=cursor_ax, show_cursor=show_c) if (use_fig_bbox or ax_bgs is None or ub is None) else self._blit_region(st["blit_bg"], ub, pairs=pairs, show_cursor=False, ax_bgs=ax_bgs)
-
     def hide_hover(self, *, blit_now: bool = False) -> bool:
         if not isinstance(st := self.get_state(), dict): return False
         changed = _hide_cursor_dicts(self.get_all_cursors())
@@ -1099,10 +952,8 @@ class _InteractiveChartUX:
             if blit_now and self.canvas is not None:
                 if self.is_dothi:
                     if not (callable(self.dothi_blit_cb) and self.dothi_blit_cb(None)): self.canvas.draw_idle()
-                elif not (((axes_now := self.get_all_2d_axes()) and self.blit_single_cursor(axes_now[0], False)) if self.is_single else (st.get("blit_ready") and self.blit_live_artists(include_cursor=False))):
-                    self.canvas.draw_idle()
+                elif not (((axes_now := self.get_all_2d_axes()) and self.blit_single_cursor(axes_now[0], False)) if self.is_single else (st.get("blit_ready") and self.blit_live_artists(include_cursor=False))): self.canvas.draw_idle()
         return changed
-
     def blit_live_artists(self, *, include_cursor: bool = True) -> bool:
         if not isinstance(st := self.get_state(), dict) or not st.get("blit_ready") or st.get("blit_bg") is None or not (axes_now := st.get("axes") or ()): return False
         if _bbox_sig(self.fig.bbox) != st.get("blit_bbox") or tuple((ax.get_xlim(), ax.get_ylim()) for ax in axes_now) != st.get("blit_limits"): return False
@@ -1111,7 +962,6 @@ class _InteractiveChartUX:
         show_c, had_h = bool(c_d and any(a.get_visible() for a in c_d.values())), bool(st.get("_had_hover_blit", False))
         st["_had_hover_blit"] = show_c
         return self._blit_state_live(st, st.get("blit_live_pairs") or (), cursor_ax, show_c, show_c or had_h)
-
     def full_draw_and_cache_bg(self) -> None:
         self.cancel_idle_draw()
         if not isinstance(st := self.get_state(), dict): return self.orig_draw()
@@ -1137,14 +987,12 @@ class _InteractiveChartUX:
                 for k, a in c_act.items():
                     if saved_v.get(k, False): a.set_visible(True)
             if not self._blit_state_live(st, pairs, h_ax, show_c, show_c): self.orig_draw()
-
     def smart_canvas_draw(self) -> None:
         self.cancel_idle_draw()
         if isinstance(st := self.get_state(), dict):
             was_p, st["blit_pending"] = bool(st.get("blit_pending")), False
             if was_p and self.blit_live_artists(): return
         self.full_draw_and_cache_bg()
-
     def capture_single_bg(self, ax):
         st, bbox = self.get_state(), ax.bbox
         if float(bbox.width) <= 1.0 or float(bbox.height) <= 1.0: return None
@@ -1152,7 +1000,6 @@ class _InteractiveChartUX:
         if (leg := self.get_legend(ax)) is not None and leg.get_visible():
             with suppress(Exception): st["leg_bbox"] = leg.get_window_extent()
         return bg
-
     def ensure_single_bg(self, ax):
         st, c_d = self.get_state(), self.get_cursor_dict(ax)
         if hasattr(ax, "get_zlim") or c_d is None or not (hasattr(self.canvas, "copy_from_bbox") and hasattr(self.canvas, "restore_region")): return None
@@ -1168,25 +1015,20 @@ class _InteractiveChartUX:
         finally:
             st["_capturing_bg"] = False
             for a, was_v in saved_v: a.set_visible(was_v)
-
     blit_single_cursor = lambda self, ax, show_cursor: (bg := self.ensure_single_bg(ax)) is not None and self._blit_region(bg, ax.bbox, cursor_ax=ax, show_cursor=show_cursor)
-
     def on_single_draw(self, ev=None) -> None:
         if (axes_now := self.get_all_2d_axes()) and not (st := self.get_state()).get("_capturing_bg") and not st.get("_in_savefig") and hasattr(self.canvas, "copy_from_bbox") and (ev is None or getattr(ev, "canvas", self.canvas) is self.canvas):
             try: self.capture_single_bg(axes_now[0])
             except Exception: self.invalidate_blit()
-
     def snap_point(self, ax, ev_x: float, ev_y: float):
         if (ch_id := self.get_ax_chid(ax)) is None or not (cands := self.get_curve_lines(ax)): return None
         return _snap_nearest_curve_point(ax, ev_x, ev_y, cands, self.np, is_3d=(is_3d := hasattr(ax, "get_zlim")), include_x=(self.is_single and is_3d), extra_meta=None if self.is_single else {"mode": self.get_mode(), "ch_id": int(ch_id)})
-
     def _sync_other_2d(self, ax, xlim_fn) -> None:
         if self.get_sync_x():
             for o_ax in self.get_all_2d_axes():
                 if o_ax is not ax:
                     o_ax.set_xlim(*xlim_fn(o_ax))
                     if (o_cid := self.get_ax_chid(o_ax)) is not None: self.on_zoom_ax(o_ax, o_cid)
-
     def apply_pan(self, ps: dict, ex_v: float, ey_v: float) -> None:
         if callable(self.apply_pan_cb): return self.apply_pan_cb(ps, ex_v, ey_v)
         if not isinstance(self.get_state(), dict): return
@@ -1196,7 +1038,6 @@ class _InteractiveChartUX:
         self._sync_other_2d(ax, lambda o: (ps["xlims_all"].get(o, (x0, x1))[0] + dx_d, ps["xlims_all"].get(o, (x0, x1))[1] + dx_d))
         self.invalidate_blit()
         self.canvas.draw_idle()
-
     def on_scroll(self, ev) -> None:
         if (ax := getattr(ev, "inaxes", None)) is None or (ch_id := self.get_ax_chid(ax)) is None: return
         if not self.is_single: self.hide_hover(blit_now=False)
@@ -1205,7 +1046,6 @@ class _InteractiveChartUX:
         if not is_3d: self._sync_other_2d(ax, lambda _o: new_xl)
         self.invalidate_blit()
         self.canvas.draw_idle()
-
     def on_button_press(self, ev):
         if not isinstance(st := self.get_state(), dict): return None
         ax, is_shift = getattr(ev, "inaxes", None), _is_shift_event(ev)
@@ -1226,7 +1066,6 @@ class _InteractiveChartUX:
         elif (not hasattr(ax, "get_zlim")) and ev.button == 1 and ev.x is not None and ev.y is not None:
             st["pan_state"] = _pan2d_make(ax, ev.x, ev.y, xlims_all=({a_s: a_s.get_xlim() for a_s in self.get_all_2d_axes()} if self.get_sync_x() else None), extra=(None if self.is_dothi else {"ch_id": int(ch_id), "mode": self.get_mode()}))
         return None
-
     def on_motion(self, ev) -> None:
         if not isinstance(st := self.get_state(), dict) or _pan2d_step(st.get("pan_state"), getattr(ev, "x", None), getattr(ev, "y", None), self.apply_pan, on_activate=None if self.is_single else (lambda: self.hide_hover(blit_now=False))): return
         if not self.is_cursor_enabled(): return self.hide_hover(blit_now=True) if self.is_dothi else None
@@ -1258,7 +1097,6 @@ class _InteractiveChartUX:
         elif self.is_single:
             if not self.blit_single_cursor(eff_ax, True): self.canvas.draw_idle()
         elif not self.blit_live_artists(include_cursor=True): self.full_draw_and_cache_bg()
-
     def on_button_release(self, ev) -> None:
         if not isinstance(st := self.get_state(), dict): return
         _pan2d_flush(st.get("pan_state"), self.apply_pan)
@@ -1272,12 +1110,10 @@ class _InteractiveChartUX:
                         if o_ax is not ax_tb and (o_cid := self.get_ax_chid(o_ax)) is not None: self.on_zoom_ax(o_ax, o_cid)
                 self.invalidate_blit()
         elif (ax_ev := getattr(ev, "inaxes", None)) is not None and hasattr(ax_ev, "get_zlim"): self.invalidate_blit()
-
     def connect_all(self):
         ev_map = [("pick_event", self.on_pick), ("scroll_event", self.on_scroll), ("button_press_event", self.on_button_press), ("motion_notify_event", self.on_motion), ("button_release_event", self.on_button_release), ("axes_leave_event", lambda _e: self.hide_hover(blit_now=True)), ("figure_leave_event", lambda _e: self.hide_hover(blit_now=True))]
         if self.is_single: ev_map.extend((("resize_event", self.invalidate_blit), ("draw_event", self.on_single_draw)))
         return _connect_mpl(self.canvas, ev_map)
-
 _SINGLE_MODE_SPECS = {
     "Mô-men & Trim LQR (N·m)": ("MÔ-MEN & TRIM LQR KHỚP K{k} (N·m / °/s)", "Mô-men & Trim LQR Khớp K{k}", 10, "Thời gian (s)", "N·m / °/s", "Chưa có dữ liệu 0xB1 hoặc mô phỏng LQR", "#0284C7", True,
                                 (("tau", "τ LQR", "τ LQR (N·m)", "#0284C7", 1.85, "-", " N·m"), ("dhat", "d̂ DOB", "d̂ DOB (N·m)", "#B45309", 1.50, "--", " N·m"), ("trim", "w_trim", "w_trim (°/s)", "#15803D", 1.35, ":", " °/s"))),
@@ -1294,7 +1130,6 @@ _GRID_STATIC_SPECS = {
     "enc_dob": ((("step", "Sai số Enc (°)", "Sai số Enc (°)", "#DC2626", 1.65, "-"), ("enc", "Rung RMS (°)", "Rung RMS (°)", "#0F766E", 1.35, "--")),
                 "Khớp K{k}", "#0F172A", "Độ (°)", "Sai số Encoder (q_ref − q_hat) & Rung RMS theo 6 khớp (°)", 11, "Chưa có mẫu Encoder / 0xB1", 0.7),
 }
-
 def _render_fft_axis(ln, freqs, amp_m, j_idx: int, show: bool, np_mod, *, pd_mod=None, fill_poly=None, bounds_out=None, ax_obj=None, dec_max: int = 0) -> None:
     if show:
         f_v, a_v = _extract_fft_axis_amp(freqs, amp_m, j_idx, np_mod)
@@ -1302,19 +1137,15 @@ def _render_fft_axis(ln, freqs, amp_m, j_idx: int, show: bool, np_mod, *, pd_mod
         ln.set_visible(True)
         ln.set_data(f_v, a_v)
         if fill_poly is not None: _update_err_fill_poly(fill_poly, f_v, a_v, np_mod)
-        if bounds_out is not None and ax_obj is not None and len(f_v) > 0 and len(af := (a_v if (pd_mod is not None and pd_mod._fast_all_finite(a_v)) else a_v[np_mod.isfinite(a_v)])):
-            _accum_bounds(bounds_out, ax_obj, (float(f_v[0]), float(f_v[-1]), float(np_mod.min(af)), float(np_mod.max(af))))
+        if bounds_out is not None and ax_obj is not None and len(f_v) > 0 and len(af := (a_v if (pd_mod is not None and pd_mod._fast_all_finite(a_v)) else a_v[np_mod.isfinite(a_v)])): _accum_bounds(bounds_out, ax_obj, (float(f_v[0]), float(f_v[-1]), float(np_mod.min(af)), float(np_mod.max(af))))
     else:
         ln.set_data([], [])
         ln.set_visible(False)
         if fill_poly is not None: _update_err_fill_poly(fill_poly, None, None, np_mod)
-
 def _app_open_single_chart_window(self, mode: str, ch_id: int = 0):
     """Mở riêng cửa sổ phóng to cho đúng đồ thị con thuộc đủ các chế độ biểu đồ."""
-    if mode in (j_map := {"Góc 6 khớp (°)": "vi_tri", "Vận tốc góc (°/s)": "van_toc", "Gia tốc góc (°/s²)": "gia_toc"}):
-        return self._open_views_joint_window(che_do=j_map[mode], initial_joint=int(ch_id))
-    if mode in (c_map := {"Vị trí TCP (mm)": "vi_tri", "Vận tốc TCP (mm/s)": "van_toc", "Gia tốc TCP (mm/s²)": "gia_toc", "Góc R-P-Y (°)": "rpy"}):
-        return self._open_views_cartesian_window(mode=c_map[mode], single_table=True, initial_comp=(("x", "y", "z", "tangential")[int(ch_id)] if 0 <= int(ch_id) < 4 else None))
+    if mode in (j_map := {"Góc 6 khớp (°)": "vi_tri", "Vận tốc góc (°/s)": "van_toc", "Gia tốc góc (°/s²)": "gia_toc"}): return self._open_views_joint_window(che_do=j_map[mode], initial_joint=int(ch_id))
+    if mode in (c_map := {"Vị trí TCP (mm)": "vi_tri", "Vận tốc TCP (mm/s)": "van_toc", "Gia tốc TCP (mm/s²)": "gia_toc", "Góc R-P-Y (°)": "rpy"}): return self._open_views_cartesian_window(mode=c_map[mode], single_table=True, initial_comp=(("x", "y", "z", "tangential")[int(ch_id)] if 0 <= int(ch_id) < 4 else None))
     import numpy as np
     from modules import plot_data as _pd
     _ensure_mpl_vn_fonts()
@@ -1356,15 +1187,12 @@ def _app_open_single_chart_window(self, mode: str, ch_id: int = 0):
         fig.subplots_adjust(left=0.10, right=0.97, top=0.88, bottom=0.12)
         sub_cursor = _make_hover_cursor_2d(ax, acc_c, family="Segoe UI", ms=6.5, mew=1.5, pad=0.38, lw=1.2, offset=(12, 12), parse_math=False)
     _update_legend_items(leg, s_keys, pick_map=pick_map)
-
     def _sync_sub_fft_vlines(f1: float, f2: float):
         if sub_state["fft_fn_key"] != (fk := (round(f1, 3), round(f2, 3))):
             _remove_artists(sub_state["fft_vlines"])
             sub_state["fft_vlines"], sub_state["fft_fn_key"] = [ax.axvline(xv, color=c, lw=lw, ls=ls, alpha=al, label="_nolegend_") for xv, c, lw, ls, al in _fft_vline_specs(f1, f2, lw_main=1.1, lw_j3=1.0, al_j3=0.75)], fk
-
     if is_fft: _sync_sub_fft_vlines(fn1_ref, fn2_ref)
     _sub_redraw_pins = lambda: _draw_pin_records(sub_state.get("pinned"), sub_state["pinned_artists"], is_3d=is_3d, resolve_fn=lambda r: None if ((sk_p := r.get("series_key")) is not None and not sub_state["vis"].get(sk_p, True)) else (ax, 0), x_sym=x_sym, x_unit=x_unit, pad=0.30, y_prec=4, signed_y=True, rate_slash=True)
-
     def _refresh_sub(force_sub: bool = False):
         if sub_state["closing"] or not _tk_alive(sub) or (not force_sub and sub_state.get("paused")): return
         pts_now, hist_now = _resolve_chart_points(self), self._live_chart_history
@@ -1418,14 +1246,12 @@ def _app_open_single_chart_window(self, mode: str, ch_id: int = 0):
         _update_legend_items(leg, s_keys, vis_fn=lambda sk: sub_state["vis"].get(sk, True))
         ux.invalidate_blit()
         canvas.draw_idle()
-
     def _reset_sub_zoom(*_args):
         _deactivate_toolbar_mode(toolbar)
         sub_state["user_zoomed"] = False
         ux.invalidate_blit()
         if is_3d and hasattr(ax, "view_init"): ax.view_init(elev=30, azim=-60)
         _refresh_sub(force_sub=True)
-
     _sub_sync_pins = lambda: (_sub_redraw_pins(), ux.invalidate_blit(), canvas.draw_idle())
     _sub_clear_pins = lambda: (sub_state["pinned"].clear(), _sub_sync_pins())
     _sub_pin_hit = lambda hit_d: (sub_state["pinned"].append(dict(hit_d)), _sub_sync_pins()) if isinstance(hit_d, dict) else None
@@ -1435,7 +1261,6 @@ def _app_open_single_chart_window(self, mode: str, ch_id: int = 0):
     btn_sub_clear_pins.configure(command=_sub_clear_pins)
     _wrap_toolbar_home(toolbar, lambda: sub_state.__setitem__("user_zoomed", False), _reset_sub_zoom)
     sub_state["cids"] = ux.connect_all()
-
     def _toggle_sub(what: str):
         if what == "grid":
             sub_state["grid_on"] = not sub_state["grid_on"]
@@ -1447,7 +1272,6 @@ def _app_open_single_chart_window(self, mode: str, ch_id: int = 0):
             return _refresh_sub(force_sub=True) if not sub_state["paused"] else None
         ux.invalidate_blit()
         canvas.draw_idle()
-
     _export_sub_png = lambda path=None, dpi=300: _export_figure_png(sub, fig, path, dpi=dpi, default_name=f"bieu_do_con_K{j_idx + 1}_300dpi.png", status_cb=sub_bottom_var.set)
     _bind_chart_hotkeys(sub, ((("<r>", "<R>", "<Home>"), _reset_sub_zoom), (("<g>", "<G>"), lambda: _toggle_sub("grid")), (("<p>", "<P>"), lambda: _toggle_sub("pause")), (("<l>", "<L>"), lambda: _toggle_sub("legend")), (("<c>", "<C>"), _sub_clear_pins), (("<Control-s>", "<Control-S>"), _export_sub_png)))
     _refresh_sub(force_sub=True)
@@ -1455,7 +1279,6 @@ def _app_open_single_chart_window(self, mode: str, ch_id: int = 0):
     _attach_poll_close(sub, sub_state, "after_id", 300, lambda: _refresh_sub(force_sub=False), lambda: (ux.invalidate_blit(), _pd._teardown_mpl_tk_widgets(canvas, toolbar, list(sub_state.get("cids") or ())), _pd._close_mpl_figure(fig)), run_first=False)
     self._register_child_chart_window(_set_win_attrs(sub, fig=fig, axes=fig.axes, mode=mode, ch_id=j_idx, sub_lines=sub_lines, refresh_sub=_refresh_sub, reset_zoom=_reset_sub_zoom, clear_pins=_sub_clear_pins, pin_point=_sub_pin_hit, sub_state=sub_state, export_png=_export_sub_png))
     return sub
-
 def _sync_series_bar_for_mode(st_obj: dict, mode_k: str) -> None:
     if not isinstance(st_obj, dict): return
     grp_s, specs = _SERIES_GROUP_MAP.get(mode_k, _DEFAULT_SERIES_GROUP)
@@ -1472,14 +1295,11 @@ def _sync_series_bar_for_mode(st_obj: dict, mode_k: str) -> None:
                 if callable(style_fn): style_fn(btn, bool(ser_dict.get(k_s, True)), col_s)
                 btn.pack(side="left", padx=(0, 3))
     st_obj["last_bar_mode"] = mode_k
-
 def _get_sub_vis_default(sub_vis: dict, mode_k: str, ch_id: int, ser: dict | None = None) -> dict:
     key = (mode_k, int(ch_id))
-    if (entry := sub_vis.get(key)) is None:
-        entry = sub_vis[key] = ({"plan": bool(ser["plan"]), "step": bool(ser["step"]), "enc": bool(ser["enc"]), "err": bool(ser["step"] or ser["enc"]), "legend": bool(ser["legend"])} if isinstance(ser, dict) else {"plan": True, "step": True, "enc": True, "err": True, "legend": True})
+    if (entry := sub_vis.get(key)) is None: entry = sub_vis[key] = ({"plan": bool(ser["plan"]), "step": bool(ser["step"]), "enc": bool(ser["enc"]), "err": bool(ser["step"] or ser["enc"]), "legend": bool(ser["legend"])} if isinstance(ser, dict) else {"plan": True, "step": True, "enc": True, "err": True, "legend": True})
     elif "err" not in entry: entry["err"] = bool(entry.get("step", True) or entry.get("enc", True))
     return entry
-
 def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
     """Mở cửa sổ Toplevel biểu đồ đa chế độ gọn, giữ singleton self._charts_win (B1-I08-F05)."""
     if (existing := self._charts_win) is not None:
@@ -1506,7 +1326,6 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
     row0 = _pack_w(tk.Frame(bar, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1, padx=6, pady=3), fill="x", pady=(0, 3))
     tk.Label(row0, text="Biểu đồ:", font=ui.FONT_UI_BOLD, bg="#ffffff", fg="#334155").pack(side="left", padx=(0, 4))
     cmb_mode = _pack_w(ttk.Combobox(row0, textvariable=mode_var, values=self.CHART_MODES, width=20, state="readonly"), side="left", padx=(0, 5))
-
     def _reset_all_charts_zoom_safe() -> None:
         if not isinstance(st_now := self._charts_state, dict): return
         _deactivate_toolbar_mode(st_now.get("toolbar"))
@@ -1522,11 +1341,9 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
                 elif _autoscale_2d_ax_excluding(ax_i, list(c_d.values() if isinstance(c_d := c_map_z.get(ax_i), dict) else ()) + [p for p in pin_all_z if getattr(p, "axes", None) is ax_i], mx=0.10, my=0.22): rescaled_2d.append(ax_i)
         if bool(sync_x_var.get()): _sync_2d_xlims(axes_2d_z, rescaled_2d)
         self._render_charts_window(force=True)
-
     _style_toggle_btn = lambda btn_w, active, _on_bg="": btn_w.configure(text=(f"{'● ' if bool(active) else '○ '}{raw}" if (raw := str(btn_w.cget("text") or "").lstrip("●○ ").strip()) else ""), style=("UI.ToggleOnCompact.TButton" if bool(active) else "UI.ToggleOffCompact.TButton"))
     _toggle_cursor_mode = lambda: (cursor_enabled.__setitem__("on", bool(cursor_var.get())), (not cursor_enabled["on"]) and isinstance(st_c := self._charts_state, dict) and callable(st_c.get("hide_hover_cursor")) and st_c["hide_hover_cursor"](blit_now=True))
     _open_detached_child_panel = lambda: self._open_single_chart_window(cur_m := mode_var.get(), next((i for i, on in enumerate(flags_c) if on), 0) if (flags_c := chan_state.get(self._chart_channel_spec(cur_m)[0])) else 0)
-
     def _collect_charts_csv():
         st_c, cur_m = self._charts_state or {}, mode_var.get()
         mk, ma, _ = _CHART_MODE_SPECS.get(cur_m, ("joint", "pos", ""))
@@ -1568,25 +1385,22 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
         for tag, t_a, q_a in (("plan", t_p, q_p), ("step", t_l, qs), ("enc", t_l, qe)):
             if t_a is not None and q_a is not None and len(t_a) >= (1 if q_mode is None else 2): emit(tag, t_a, q_a if q_mode is None else np.asarray(_pd.quantities(t_a, q_a, mode=q_mode), dtype=np.float64))
         return ("series", "t_s", *(f"k{j + 1}" for j in range(6))), rows
-
     def _export_charts_png(path=None, dpi=300):
         if isinstance(st_e := self._charts_state, dict) and callable(fn_t := st_e.get("_refresh_titles_fn")):
             with suppress(Exception): fn_t()
         return _export_figure_png(win, fig, path, dpi=dpi, default_name="bieu_do_robot_300dpi.png", status_cb=status_var.set)
-
     _export_charts_csv = lambda path=None: _export_table_csv(win, *_collect_charts_csv(), path, default_name="bieu_do_robot.csv", status_cb=status_var.set)
     ui.make_btn(row0, "Làm mới", lambda: self._render_charts_window(force=True), role="neutral", compact=True).pack(side="left", padx=2)
-    btn_reset_all_zoom = _pack_w(ui.make_btn(row0, "Reset Zoom", _reset_all_charts_zoom_safe, role="neutral", compact=True), side="left", padx=2)
+    btn_reset_all_zoom = _pack_w(ui.make_btn(row0, "Reset", _reset_all_charts_zoom_safe, role="neutral", compact=True), side="left", padx=2)
     btn_cursor_toggle = _pack_w(ui.make_toggle_btn(row0, "Bắt điểm", cursor_var, command=_toggle_cursor_mode, compact=True), side="left", padx=2)
-    row0_btns = {bk: _pack_w(ui.make_btn(row0, bt, bc, role="neutral", compact=True), side="left", padx=bp) for bk, bt, bc, bp in (("clear_pins", "Xóa ghim", lambda: self._clear_chart_pins(), 2), ("clear_live", "Xóa Live", self._clear_live_chart_history, 2), ("joint_win", "Khớp riêng", self._open_views_joint_window, (5, 2)), ("tcp_win", "TCP riêng", self._open_views_cartesian_window, 2), ("new_panel", "+ Tách biểu đồ con", _open_detached_child_panel, 2))}
+    row0_btns = {bk: _pack_w(ui.make_btn(row0, bt, bc, role="neutral", compact=True), side="left", padx=bp) for bk, bt, bc, bp in (("clear_pins", "Xóa ghim", lambda: self._clear_chart_pins(), 2), ("clear_live", "Xóa Live", self._clear_live_chart_history, 2), ("joint_win", "Khớp riêng", self._open_views_joint_window, (5, 2)), ("tcp_win", "TCP riêng", self._open_views_cartesian_window, 2), ("new_panel", "+ Tách", _open_detached_child_panel, 2))}
     btn_clear_pins, btn_new_panel = row0_btns["clear_pins"], row0_btns["new_panel"]
     if dpi_scale < 1.35: ui.make_toggle_btn(row0, "Đồng bộ X", sync_x_var, compact=True).pack(side="left", padx=(4, 2))
     row1 = _pack_w(tk.Frame(bar, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1, padx=6, pady=3), fill="x")
     series_row = _pack_w(tk.Frame(row1, bg="#ffffff"), side="left")
     series_state_by_group = {g: {"plan": True, "step": True, "enc": True, "legend": True} for g in ("kinematics", "tracking_err", "lqr", "enc_dob", "fft")}
     series_state, series_btns = series_state_by_group[_SERIES_GROUP_MAP.get(mode_var.get(), _DEFAULT_SERIES_GROUP)[0]], {}
-
-    def _toggle_series(key_s: str, default_bg: str = "#1d4ed8") -> None:
+    def _toggle_series(key_s: str, default_bg: str = "#334155") -> None:
         st_cur = self._charts_state
         cur_mode = st_cur["mode_var"].get() if isinstance(st_cur, dict) else mode_var.get()
         grp_s, specs_m = _SERIES_GROUP_MAP.get(cur_mode, _DEFAULT_SERIES_GROUP)
@@ -1601,20 +1415,19 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
                 if key_s in ("step", "enc") and cur_mode == "Sai số bám (°)": entry["err"] = new_val
             st_cur.update({"blit_ready": False, "blit_pending": False, "blit_bg": None, "leg_bboxes": None, "last_hover_key": None})
         self._render_charts_window(force=True)
-
     for k_s, txt_s, col_s in _DEFAULT_SERIES_GROUP[1]:
         series_btns[k_s] = b_s = _pack_w(ui.make_btn(series_row, txt_s, lambda kk=k_s, cc=col_s: _toggle_series(kk, cc), role="neutral", compact=True), side="left", padx=(0, 3))
         _style_toggle_btn(b_s, True, col_s)
     sep_mid = _pack_w(ttk.Separator(row1, orient="vertical"), side="left", fill="y", padx=6, pady=1)
     chan_lbl = _pack_w(tk.Label(row1, textvariable=chan_lbl_var, font=ui.FONT_UI_BOLD, bg="#ffffff", fg="#334155"), side="left", padx=(0, 4))
     chan_row = _pack_w(tk.Frame(row1, bg="#ffffff"), side="left")
-    chan_state, chan_colors = {"joint": [True] * 6, "tcp3": [True] * 3, "tcp4v": [True] * 4, "tcp4a": [True] * 4, "rpy": [True] * 3}, ("#1d4ed8",) * 6
+    chan_state, chan_colors = {"joint": [True] * 6, "tcp3": [True] * 3, "tcp4v": [True] * 4, "tcp4a": [True] * 4, "rpy": [True] * 3}, ("#334155",) * 6
     chan_btns = [_pack_w(ui.make_btn(chan_row, f"● K{i + 1}", role="neutral", compact=True), side="left", padx=(0, 2)) for i in range(6)]
     sep_chan = _pack_w(ttk.Separator(chan_row, orient="vertical"), side="left", fill="y", padx=5, pady=1)
     btn_show_all = _pack_w(ui.make_btn(chan_row, "Hiện hết", lambda: (_deactivate_toolbar_mode(toolbar), self._set_all_chart_channels(True)), role="neutral", compact=True), side="left", padx=(0, 3))
     btn_hide_all = _pack_w(ui.make_btn(chan_row, "Ẩn hết", lambda: (_deactivate_toolbar_mode(toolbar), self._set_all_chart_channels(False)), role="neutral", compact=True), side="left", padx=(0, 2))
-    btn_export_csv = _pack_w(ui.make_btn(row1, "CSV" if dpi_scale >= 1.35 else "Xuất CSV", _export_charts_csv, role="neutral", compact=True), side="right", padx=(2, 0))
-    btn_export_png = _pack_w(ui.make_btn(row1, "PNG" if dpi_scale >= 1.35 else "PNG 300dpi", _export_charts_png, role="neutral", compact=True), side="right", padx=(4, 2))
+    btn_export_csv = _pack_w(ui.make_btn(row1, "CSV", _export_charts_csv, role="neutral", compact=True), side="right", padx=(2, 0))
+    btn_export_png = _pack_w(ui.make_btn(row1, "PNG", _export_charts_png, role="neutral", compact=True), side="right", padx=(4, 2))
     if dpi_scale >= 1.35: ui.make_toggle_btn(row1, "Sync X", sync_x_var, compact=True).pack(side="right", padx=(4, 2))
     bottom_bar = _pack_w(tk.Frame(win, bg="#f1f5f9", highlightbackground="#e2e8f0", highlightthickness=1, height=max(24, int(round(22 * dpi_scale)))), side="bottom", fill="x")
     bottom_bar.pack_propagate(False)
@@ -1624,13 +1437,11 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
     _wrap_savefig_hide_artists(fig, lambda: (a for c_d in ((self._charts_state.get("cursor_artists") or {}).values() if isinstance(self._charts_state, dict) else ()) for a in c_d.values()))
     canvas, toolbar = _embed_mpl_canvas_toolbar(plot_host, fig)
     ctx_menu, ctx_vars = tk.Menu(win, tearoff=0, font=ui.FONT_UI), {k: tk.BooleanVar(master=win, value=True) for k in ("plan", "step", "enc", "err", "legend")}
-
     def _refresh_after(fn) -> None:
         if isinstance(st_now := self._charts_state, dict):
             fn(st_now)
             ux.invalidate_blit()
             self._render_charts_window(force=True)
-
     def _reset_subplot_zoom(mode_k: str, ch_id: int, ax_obj=None) -> None:
         _deactivate_toolbar_mode(toolbar)
         def _do(st_now):
@@ -1639,12 +1450,10 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
                 if is_3d_ax or not hasattr(_a, "get_zlim"): st_now["user_zoomed"].discard((mode_k, int(cid_s)))
             st_now["last_pin_sig"] = None
         _refresh_after(_do)
-
     _set_subplot_vis = lambda m, c, k, v: _refresh_after(lambda s: _get_sub_vis_default(s["sub_vis"], m, c).__setitem__(k, bool(v)))
     _show_all_3_lines_subplot = lambda m, c: _refresh_after(lambda s: _get_sub_vis_default(s["sub_vis"], m, c).update({"plan": True, "step": True, "enc": True, "err": True}))
     _clear_subplot_pins = lambda m, c: _refresh_after(lambda s: s.__setitem__("pinned_records", [r for r in s["pinned_records"] if not (r["mode"] == m and int(r["ch_id"]) == int(c))]))
     _pin_point_record = lambda hit: isinstance(hit, dict) and _refresh_after(lambda s: s["pinned_records"].append({"mode": hit["mode"], "ch_id": int(hit["ch_id"]), "series_key": hit["series_key"], "label": hit["label"], "color": hit["color"], "t": float(hit["t"]), "y": float(hit["y"]), "is_3d": (is3 := bool(hit.get("is_3d", False))), **({"x": float(hit.get("x", hit["t"])), "z": float(hit.get("z", 0.0))} if is3 else {})}))
-
     def _popup_context_menu(ax_obj, event) -> None:
         if not isinstance(st_now := self._charts_state, dict) or (ch_id := st_now.get("ax_to_chid", {}).get(ax_obj)) is None: return
         entry = _get_sub_vis_default(st_now["sub_vis"], cur_mode := st_now["mode_var"].get(), ch_id)
@@ -1652,16 +1461,13 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
         hit_ctx = ux.snap_point(ax_obj, float(event.x), float(event.y)) if (event.x is not None and event.y is not None) else None
         ctx_menu.delete(0, "end")
         mode_items, show_all_lbl = _CTX_MODE_ITEMS.get(cur_mode, ((("plan", "Lý thuyết"), ("step", "STEP"), ("enc", "ENC")), "Hiện cả 3 đường"))
-        for sk_m, lbl_m in mode_items + (("legend", "Chú thích đồ thị này"),):
-            ctx_menu.add_command(label=f"{'● ' if (on_m := bool(ctx_vars[sk_m].get())) else '○ '}{lbl_m}", command=lambda m=cur_mode, c=int(ch_id), k=sk_m, nv=(not on_m): (ctx_vars[k].set(nv), _set_subplot_vis(m, c, k, nv)))
+        for sk_m, lbl_m in mode_items + (("legend", "Chú thích đồ thị này"),): ctx_menu.add_command(label=f"{'● ' if (on_m := bool(ctx_vars[sk_m].get())) else '○ '}{lbl_m}", command=lambda m=cur_mode, c=int(ch_id), k=sk_m, nv=(not on_m): (ctx_vars[k].set(nv), _set_subplot_vis(m, c, k, nv)))
         ctx_menu.add_separator()
         if hit_ctx is not None: ctx_menu.add_command(label="Ghim điểm tại đây", command=lambda h=hit_ctx: _pin_point_record(h))
         for lbl_c, cmd_c in (("Xóa ghim đồ thị này", lambda m=cur_mode, c=int(ch_id): _clear_subplot_pins(m, c)), (show_all_lbl, lambda m=cur_mode, c=int(ch_id): _show_all_3_lines_subplot(m, c)), ("Reset zoom đồ thị này", lambda m=cur_mode, c=int(ch_id), a=ax_obj: _reset_subplot_zoom(m, c, a)), ("Mở riêng đồ thị này", lambda m=cur_mode, c=int(ch_id): self._open_single_chart_window(m, c))): ctx_menu.add_command(label=lbl_c, command=cmd_c)
         _popup_tk_menu(win, ctx_menu, event)
-
     def _on_mpl_pick(event) -> None:
         if isinstance(st_now := self._charts_state, dict) and (info := st_now.get("legend_pick_map", {}).get(event.artist)) is not None: _set_subplot_vis(info[0], info[1], info[2], not bool(_get_sub_vis_default(st_now["sub_vis"], info[0], info[1]).get(info[2], True)))
-
     def _fmt_main_hover(_ax, _cid, hit):
         st_now, cur_mode = self._charts_state, self._charts_state["mode_var"].get()
         unit_s, (grp_c, _lbl_c, labels_c) = _unit_for_series(cur_mode, hit.get("series_key")), self._chart_channel_spec(cur_mode)
@@ -1669,9 +1475,7 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
         if hit.get("is_3d"): return "", f"[3D · {hit['label']}] X = {hit['t']:.2f} mm | Y = {hit['y']:.2f} mm | Z = {hit['z']:.2f} mm   (Shift+Click để ghim | Ghim: {n_pins})"
         xs, xu = ("f", "Hz") if (("(Hz)" in cur_mode) or ("FFT" in cur_mode)) else ("t", "s")
         return f"{ch_name} · {hit['label']}\n{xs} = {hit['t']:.3f} {xu}\ny = {hit['y']:.3f} {unit_s}".strip(), f"[{ch_name} · {hit['label']}] {xs} = {hit['t']:.3f} {xu} | y = {hit['y']:.3f} {unit_s}   (Shift+Click để ghim | Ghim: {n_pins})"
-
     ux = _InteractiveChartUX(fig, canvas, toolbar, lambda: self._charts_state, dpi_scale=dpi_scale, hint_default=hint_default, status_var=bottom_coord_var, np_mod=np, is_single=False, get_ax_chid=lambda a: (self._charts_state.get("ax_to_chid") or {}).get(a) if isinstance(self._charts_state, dict) else None, get_all_2d_axes=lambda: [a for a in ((self._charts_state.get("ax_to_chid") or {}) if isinstance(self._charts_state, dict) else ()) if not hasattr(a, "get_zlim")], get_curve_lines=lambda a: (self._charts_state.get("ax_curve_lines") or {}).get(a) or () if isinstance(self._charts_state, dict) else (), get_cursor_dict=lambda a: (self._charts_state.get("cursor_artists") or {}).get(a) if isinstance(self._charts_state, dict) else None, get_all_cursors=lambda: ((self._charts_state.get("cursor_artists") or {}).values() if isinstance(self._charts_state, dict) else ()), get_legend=lambda a: a.get_legend() if a is not None else None, get_sync_x=lambda: bool(sync_x_var.get()), is_cursor_enabled=lambda: bool(cursor_enabled["on"]), on_pick=_on_mpl_pick, on_pin=_pin_point_record, on_reset_ax=lambda a, cid: _reset_subplot_zoom(self._charts_state["mode_var"].get(), cid, a), on_ctx_menu=_popup_context_menu, on_zoom_ax=lambda _a, cid: self._charts_state["user_zoomed"].add((self._charts_state["mode_var"].get(), int(cid))), format_hover=_fmt_main_hover, get_mode=lambda: mode_var.get())
-
     def _before_main_home() -> None:
         if isinstance(st_now := self._charts_state, dict):
             st_now["user_zoomed"].clear()
@@ -1679,12 +1483,10 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
             ux.invalidate_blit()
             for ax_i in st_now.get("axes") or ():
                 if hasattr(ax_i, "view_init"): ax_i.view_init(elev=30, azim=-60)
-
     _wrap_toolbar_home(toolbar, _before_main_home, lambda: (isinstance(self._charts_state, dict) and self._charts_state.__setitem__("last_pin_sig", None), self._render_charts_window(force=True)))
     canvas.draw = ux.smart_canvas_draw
     canvas.get_tk_widget().bind("<Configure>", lambda _e=None: ux.invalidate_blit(), add="+")
     mpl_cids = ux.connect_all()
-
     def _on_mode_change(_e=None):
         _deactivate_toolbar_mode(toolbar)
         ux.hide_hover(blit_now=False)
@@ -1692,11 +1494,9 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
         _sync_series_bar_for_mode(self._charts_state, mode_var.get())
         self._sync_chart_channel_bar()
         self._render_charts_window(force=True)
-
     _select_mode_index = lambda idx: (mode_var.set(self.CHART_MODES[idx]), _on_mode_change()) if 0 <= idx < len(self.CHART_MODES) else None
     _switch_mode_delta = lambda delta: (mode_var.set(self.CHART_MODES[((list(self.CHART_MODES).index(mode_var.get()) if mode_var.get() in self.CHART_MODES else 0) + int(delta)) % len(self.CHART_MODES)]), _on_mode_change()) if self.CHART_MODES else None
     _toggle_grid = lambda: isinstance(s := self._charts_state, dict) and (s.__setitem__("grid_on", not bool(s.get("grid_on", True))), _apply_grid_visible(s.get("axes") or (), s["grid_on"]), ux.invalidate_blit(), canvas.draw_idle())
-
     def _toggle_pause() -> None:
         if not isinstance(st_now := self._charts_state, dict): return
         st_now["paused"] = not bool(st_now.get("paused", False))
@@ -1706,12 +1506,11 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
             ux.invalidate_blit()
             canvas.draw_idle()
         if "[TẠM DỪNG]" not in (cur_st := status_var.get()): status_var.set(f"[TẠM DỪNG] {cur_st}")
-
     self._charts_win = win
     _set_win_attrs(win, btn_new_panel=btn_new_panel, btn_export_png=btn_export_png, btn_export_csv=btn_export_csv, export_png=_export_charts_png, export_csv=_export_charts_csv)
-    self._charts_state = {"win": win, "fig": fig, "eff_dpi": eff_dpi, "canvas": canvas, "toolbar": toolbar, "ux": ux, "np": np, "pd": _pd, "btn_reset_all_zoom": btn_reset_all_zoom, "btn_cursor_toggle": btn_cursor_toggle, "btn_clear_pins": btn_clear_pins, "btn_new_panel": btn_new_panel, "btn_export_png": btn_export_png, "btn_export_csv": btn_export_csv, "export_png": _export_charts_png, "export_csv": _export_charts_csv, "cursor_enabled": cursor_enabled, "bottom_coord_var": bottom_coord_var, "lbl_bottom_coord": lbl_bottom_coord, "hint_default": hint_default, "ctx_menu": ctx_menu, "ctx_vars": ctx_vars, "mpl_cids": mpl_cids, "sub_vis": {}, "user_zoomed": set(), "pan_state": None, "ax_to_chid": {}, "ax_curve_lines": {}, "cursor_artists": {}, "hover_ax": None, "last_hover_hit": None, "last_hover_ts": 0.0, "last_3d_hover_ts": 0.0, "last_3d_hover_key": None, "last_hover_key": None, "sync_x_var": sync_x_var, "pinned_records": [], "pinned_artists": [], "err_fills": [], "legend_pick_map": {}, "blit_live": ux.blit_live_artists, "hide_hover_cursor": ux.hide_hover, "pin_point_record": _pin_point_record, "unit_for_mode": _unit_for_mode, "unit_for_series": _unit_for_series, "rate_unit": _rate_unit_2d, "invalidate_blit": ux.invalidate_blit, "reset_subplot_zoom": _reset_subplot_zoom, "set_subplot_vis": _set_subplot_vis, "reset_all_zoom": _reset_all_charts_zoom_safe, "toggle_grid": _toggle_grid, "toggle_pause": _toggle_pause, "select_mode_index": _select_mode_index, "switch_mode_delta": _switch_mode_delta, "grid_on": True, "paused": False, "blit_ready": False, "blit_pending": False, "blit_bg": None, "blit_bbox": None, "blit_limits": None, "blit_live_pairs": (), "last_vis_key": None, "mode_var": mode_var, "status_var": status_var, "chan_lbl_var": chan_lbl_var, "chan_lbl": chan_lbl, "chan_row": chan_row, "sep_mid": sep_mid, "cmb_mode": cmb_mode, "series_state": series_state, "series_state_by_group": series_state_by_group, "last_bar_mode": None, "series_btns": series_btns, "series_colors": {"plan": "#1d4ed8", "step": "#1d4ed8", "enc": "#1d4ed8", "legend": "#1d4ed8"}, "chan_state": chan_state, "chan_btns": chan_btns, "chan_colors": chan_colors, "sep_chan": sep_chan, "btn_show_all": btn_show_all, "btn_hide_all": btn_hide_all, "style_toggle": _style_toggle_btn, "last_sig": None, "after_id": None, "last_draw_ms": 25.0, "fc_3d": None}
+    self._charts_state = {"win": win, "fig": fig, "eff_dpi": eff_dpi, "canvas": canvas, "toolbar": toolbar, "ux": ux, "np": np, "pd": _pd, "btn_reset_all_zoom": btn_reset_all_zoom, "btn_cursor_toggle": btn_cursor_toggle, "btn_clear_pins": btn_clear_pins, "btn_new_panel": btn_new_panel, "btn_export_png": btn_export_png, "btn_export_csv": btn_export_csv, "export_png": _export_charts_png, "export_csv": _export_charts_csv, "cursor_enabled": cursor_enabled, "bottom_coord_var": bottom_coord_var, "lbl_bottom_coord": lbl_bottom_coord, "hint_default": hint_default, "ctx_menu": ctx_menu, "ctx_vars": ctx_vars, "mpl_cids": mpl_cids, "sub_vis": {}, "user_zoomed": set(), "pan_state": None, "ax_to_chid": {}, "ax_curve_lines": {}, "cursor_artists": {}, "hover_ax": None, "last_hover_hit": None, "last_hover_ts": 0.0, "last_3d_hover_ts": 0.0, "last_3d_hover_key": None, "last_hover_key": None, "sync_x_var": sync_x_var, "pinned_records": [], "pinned_artists": [], "err_fills": [], "legend_pick_map": {}, "blit_live": ux.blit_live_artists, "hide_hover_cursor": ux.hide_hover, "pin_point_record": _pin_point_record, "unit_for_mode": _unit_for_mode, "unit_for_series": _unit_for_series, "rate_unit": _rate_unit_2d, "invalidate_blit": ux.invalidate_blit, "reset_subplot_zoom": _reset_subplot_zoom, "set_subplot_vis": _set_subplot_vis, "reset_all_zoom": _reset_all_charts_zoom_safe, "toggle_grid": _toggle_grid, "toggle_pause": _toggle_pause, "select_mode_index": _select_mode_index, "switch_mode_delta": _switch_mode_delta, "grid_on": True, "paused": False, "blit_ready": False, "blit_pending": False, "blit_bg": None, "blit_bbox": None, "blit_limits": None, "blit_live_pairs": (), "last_vis_key": None, "mode_var": mode_var, "status_var": status_var, "chan_lbl_var": chan_lbl_var, "chan_lbl": chan_lbl, "chan_row": chan_row, "sep_mid": sep_mid, "cmb_mode": cmb_mode, "series_state": series_state, "series_state_by_group": series_state_by_group, "last_bar_mode": None, "series_btns": series_btns, "series_colors": {"plan": "#334155", "step": "#334155", "enc": "#334155", "legend": "#334155"}, "chan_state": chan_state, "chan_btns": chan_btns, "chan_colors": chan_colors, "sep_chan": sep_chan, "btn_show_all": btn_show_all, "btn_hide_all": btn_hide_all, "style_toggle": _style_toggle_btn, "last_sig": None, "after_id": None, "last_draw_ms": 25.0, "fc_3d": None}
     win.bind("<Destroy>", lambda ev: (fc3.close() if (ev.widget is win and isinstance(s := self._charts_state, dict) and (fc3 := s.pop("fc_3d", None)) is not None) else None), add="+")
-    _bind_chart_hotkeys(win, ((("<r>", "<R>", "<Home>"), _reset_all_charts_zoom_safe), (("<g>", "<G>"), _toggle_grid), (("<p>", "<P>"), _toggle_pause), (("<l>", "<L>"), lambda: _toggle_series("legend", "#1d4ed8")), (("<c>", "<C>"), lambda: self._clear_chart_pins()), (("<Left>", "<bracketleft>"), lambda: _switch_mode_delta(-1)), (("<Right>", "<bracketright>"), lambda: _switch_mode_delta(1)), (("<Control-s>", "<Control-S>"), _export_charts_png), (("<Control-e>", "<Control-E>"), _export_charts_csv)), [(f"<Key-{k_i}>", lambda i=k_i - 1: _select_mode_index(i)) for k_i in range(1, 10)])
+    _bind_chart_hotkeys(win, ((("<r>", "<R>", "<Home>"), _reset_all_charts_zoom_safe), (("<g>", "<G>"), _toggle_grid), (("<p>", "<P>"), _toggle_pause), (("<l>", "<L>"), lambda: _toggle_series("legend", "#334155")), (("<c>", "<C>"), lambda: self._clear_chart_pins()), (("<Left>", "<bracketleft>"), lambda: _switch_mode_delta(-1)), (("<Right>", "<bracketright>"), lambda: _switch_mode_delta(1)), (("<Control-s>", "<Control-S>"), _export_charts_png), (("<Control-e>", "<Control-E>"), _export_charts_csv)), [(f"<Key-{k_i}>", lambda i=k_i - 1: _select_mode_index(i)) for k_i in range(1, 10)])
     cmb_mode.bind("<<ComboboxSelected>>", _on_mode_change)
     win.protocol("WM_DELETE_WINDOW", self._close_charts_window)
     _sync_series_bar_for_mode(self._charts_state, mode_var.get())
@@ -1720,7 +1519,6 @@ def _app_open_charts_window(self, initial_mode: str = "Góc 6 khớp (°)"):
     self._schedule_charts_refresh()
     self._log(f"Đã mở cửa sổ BIỂU ĐỒ động học & telemetry ({len(self.CHART_MODES)} chế độ, bật/tắt độc lập kênh/đường/chú thích)", "ĐỒ THỊ")
     return win
-
 def _app_render_charts_window(self, *, force: bool = False, fk_fn=None) -> None:
     st, win = self._charts_state, self._charts_win
     if not isinstance(st, dict) or not _tk_alive(win):
@@ -1766,11 +1564,9 @@ def _app_render_charts_window(self, *, force: bool = False, fk_fn=None) -> None:
         xyz_plan, rpy_plan = plan_cache["xyz"], plan_cache["rpy"]
     t_live = q_step = q_enc = xyz_step = rpy_step = xyz_enc = rpy_enc = None
     is_live_ring = hasattr(hist, "get_deriv_qty")
-    if mode_kind not in ("lqr", "fft") and not (is_live_ring and mode_kind == "err") and (want_step or want_enc or mode_kind == "err") and hist is not None and len(hist) >= 1:
-        t_live, q_step, q_enc, xyz_step, rpy_step, xyz_enc, rpy_enc = _live_hist_arrays(hist, _pd, np, need_tcp=need_tcp)
+    if mode_kind not in ("lqr", "fft") and not (is_live_ring and mode_kind == "err") and (want_step or want_enc or mode_kind == "err") and hist is not None and len(hist) >= 1: t_live, q_step, q_enc, xyz_step, rpy_step, xyz_enc, rpy_enc = _live_hist_arrays(hist, _pd, np, need_tcp=need_tcp)
     _joint_qty = lambda ta, qa, kc: None if (ta is None or qa is None or len(ta) < 1) else (qa if kc == "pos" else (None if len(ta) < 2 else np.asarray(_pd.quantities(ta, qa, mode=("Vận tốc góc" if kc == "vel" else "Gia tốc góc")), dtype=np.float64)))
     ax_bounds = {}
-
     def _rescale_axes(ax_list, ch_ids, *, force_rescale: bool) -> bool:
         changed, eff_force = False, bool(force_rescale or st.pop("force_rescale_once", False))
         c_map_r, pin_arts_all, curve_map, err_fills_all, rescaled_2d = st.get("cursor_artists") or {}, st.get("pinned_artists") or (), st.get("ax_curve_lines") or {}, st.get("err_fills") or (), []
@@ -1789,14 +1585,11 @@ def _app_render_charts_window(self, *, force: bool = False, fk_fn=None) -> None:
             nz_2d = [ax_j for ax_j, cid_j in zip(ax_list, ch_ids) if (not hasattr(ax_j, "get_zlim")) and ((mode, int(cid_j)) not in user_zoomed)]
             _sync_2d_xlims(nz_2d, [a for a in nz_2d if (a in ax_bounds or _has_visible_finite_2d_data(ln for _, _, _, ln in (curve_map.get(a) or ())))] or rescaled_2d)
         return changed
-
     def _attach_pickable_legend(ax_obj, ch_id: int, series_keys, *, is_3d_ax: bool = False, compact: bool = False):
         leg = _make_top_legend(ax_obj, ncol=len(series_keys), fs=fs, compact=compact, is_3d=is_3d_ax)
         _update_legend_items(leg, series_keys, pick_map=st["legend_pick_map"], key_fn=lambda sk: (mode, int(ch_id), sk))
         return leg
-
     _J_ADJ = dict(left=0.095, right=0.98, top=0.85, bottom=0.14, wspace=0.24, hspace=0.52)
-
     def _build_2d_panel_grid(*, is_joint_grid: bool = True, line_specs_fn, title_fn, title_fs: int = 9, title_col: str = "#0F172A", ylabel_fn, xlabel: str = "Thời gian (s)", lbl_fs: int = 9, suptitle: str = "", suptitle_fs: int = 11, adjust_kw=None, compact_fn=None, empty_msg=None, hzero_lw=None, vlines=()):
         from matplotlib.gridspec import GridSpec
         n_items = len(active_idx)
@@ -1835,22 +1628,33 @@ def _app_render_charts_window(self, *, force: bool = False, fk_fn=None) -> None:
         fig.suptitle(suptitle, fontsize=_fs_int(suptitle_fs, fs), fontweight="bold", color="#0F172A")
         fig.subplots_adjust(**(adjust_kw or _J_ADJ))
         st["axes"], st["lines"], st["legends"], st["legend_meta"] = axes_list, lines_out, legs, leg_meta
-
     built_key = (mode, active_idx, round(fs, 3), fft_fn_key)
-    need_rebuild = st.get("built_key") != built_key
-    vis_key, vis_changed = per_ch_vis, (need_rebuild or (st.get("last_vis_key") != per_ch_vis))
+    can_reuse_joint = (mode_kind == "joint" and len(active_idx) > 0 and st.get("built_mode_kind") == "joint" and st.get("built_joint_sig") == (active_idx, round(fs, 3)) and len(st.get("axes") or ()) == len(active_idx))
+    need_rebuild = (st.get("built_key") != built_key) and not can_reuse_joint
+    mode_reused = (st.get("built_key") != built_key) and can_reuse_joint
+    vis_key, vis_changed = per_ch_vis, (need_rebuild or mode_reused or (st.get("last_vis_key") != per_ch_vis))
     plan_applied_key = (plan_base_key, tcp_d1_d6 if need_tcp else (0.0, 0.0), built_key, tuple((v[0], v[1]) for v in per_ch_vis))
-    plan_changed = need_rebuild or (st.get("plan_applied_key") != plan_applied_key)
-    force_rescale_now = need_rebuild or plan_changed or vis_changed
+    plan_changed = need_rebuild or mode_reused or (st.get("plan_applied_key") != plan_applied_key)
+    force_rescale_now = need_rebuild or mode_reused or plan_changed or vis_changed
     limits_changed, blit_pairs = force_rescale_now, ()
-    if need_rebuild:
+    if mode_reused:
+        st["built_key"], st["blit_ready"], st["blit_bg"], st["last_pin_sig"], st["leg_bboxes"] = built_key, False, None, None, None
+        fig.suptitle(mode, fontsize=_fs_int(11, fs), fontweight="bold", color="#0F172A")
+        st["legend_pick_map"].clear()
+        n_it = len(active_idx)
+        bot_st = {1: 0, 2: 0, 3: 0, 4: 2, 5: 3}.get(n_it, 3)
+        y_unit = _unit_for_mode(mode)
+        for pos_i, ax_r in enumerate(st["axes"]):
+            if pos_i == 0 or (bot_st > 0 and pos_i == bot_st): ax_r.set_ylabel(y_unit, fontsize=_fs_int(9, fs), fontweight="bold", color="#334155", labelpad=3)
+        for leg_obj, ch_i_m, s_keys_m in st.get("legend_meta", ()): _update_legend_items(leg_obj, s_keys_m, pick_map=st["legend_pick_map"], key_fn=lambda sk, c=ch_i_m: (mode, int(c), sk))
+    elif need_rebuild:
         if (fc_old := st.pop("fc_3d", None)) is not None:
             with suppress(Exception): fc_old.close()
         fig.clear()
         _deactivate_toolbar_mode(tb_r := st.get("toolbar"))
         if tb_r is not None:
             with suppress(Exception): tb_r.update()
-        st.update({"built_key": built_key, "axes": [], "lines": {}, "legends": [], "legend_meta": [], "ax_to_chid": {}, "ax_curve_lines": {}, "cursor_artists": {}, "hover_ax": None, "last_hover_key": None, "leg_bboxes": None, "pinned_artists": [], "last_pin_sig": None, "last_has_data": None, "err_fills": [], "legend_pick_map": {}, "plan_applied_key": None, "blit_ready": False, "blit_bg": None, "blit_live_pairs": (), "fc_3d": None})
+        st.update({"built_key": built_key, "built_mode_kind": mode_kind, "built_joint_sig": ((active_idx, round(fs, 3)) if mode_kind == "joint" else None), "axes": [], "lines": {}, "legends": [], "legend_meta": [], "ax_to_chid": {}, "ax_curve_lines": {}, "cursor_artists": {}, "hover_ax": None, "last_hover_key": None, "leg_bboxes": None, "pinned_artists": [], "last_pin_sig": None, "last_has_data": None, "err_fills": [], "legend_pick_map": {}, "plan_applied_key": None, "blit_ready": False, "blit_bg": None, "blit_live_pairs": (), "fc_3d": None})
     if grp != "none" and len(active_idx) == 0:
         if need_rebuild: fig.text(0.5, 0.5, "Đang ẩn hết — bấm 'Hiện hết' hoặc chọn khớp/trục ở thanh trên để xem", ha="center", va="center", fontsize=11, color="#64748B", fontweight="bold")
         st["plan_applied_key"], st["last_vis_key"] = plan_applied_key, vis_key
@@ -1858,11 +1662,9 @@ def _app_render_charts_window(self, *, force: bool = False, fk_fn=None) -> None:
         canvas.draw_idle()
         st["last_draw_ms"] = (time.perf_counter() - t_draw_start) * 1000.0
         return
-
     def _build_static_grid(spec_key: str):
         sp_lns, t_fmt, t_col, yl, sup, sup_fs, emp_m, hz_lw = _GRID_STATIC_SPECS[spec_key]
         _build_2d_panel_grid(is_joint_grid=True, line_specs_fn=lambda _c: sp_lns, title_fn=lambda j, _nc: t_fmt.format(k=j + 1), title_fs=9, title_col=t_col, ylabel_fn=lambda _c: yl, xlabel="Thời gian (s)", lbl_fs=9, suptitle=sup, suptitle_fs=sup_fs, adjust_kw=_J_ADJ, compact_fn=lambda _nc: True, empty_msg=emp_m, hzero_lw=hz_lw)
-
     def _render_live_panel(has_dat: bool, t_arr, line_mats, *, mm_ring=None, nb_ov=None):
         empty_ch, st["last_has_data"], axes_f, lns = (st.get("last_has_data") != bool(has_dat)), bool(has_dat), st["axes"], st["lines"]
         for pos_i in range(len(active_idx)): lns["empty"][pos_i].set_visible(not has_dat)
@@ -1889,16 +1691,13 @@ def _app_render_charts_window(self, *, force: bool = False, fk_fn=None) -> None:
             mm_k = mm_ring.get_minmax_tracker(f"{mode_kind}_{lk}", mat) if (use_mm and mat is not None and len(mat) == n_t) else None
             _set_batch_decimated_lines(lns[lk], active_idx, t_1d if (has_dat and mat is not None) else None, mat if has_dat else None, lambda cid, k=lk: _get_ch_vis(cid)[k], _pd, max_pts_draw, nb=nb_use, mm_tracker=mm_k, bounds_out=ax_bounds, axes_seq=axes_f)
         return _rescale_axes(axes_f, active_idx, force_rescale=(force_rescale_now or empty_ch)) or empty_ch, tuple((axes_f[i], tuple(lns[lk][i] for lk, _m in line_mats)) for i in range(len(axes_f)))
-
     def _render_3line_live(axes_t, lines_t, p_dat, s_dat, e_dat, mm_s, mm_e):
         if plan_changed: _set_batch_decimated_lines(lines_t["plan"], active_idx, t_plan, p_dat, lambda cid: _get_ch_vis(cid)["plan"], _pd, max_pts_draw, nb=nb_draw, bounds_out=ax_bounds, axes_seq=axes_t)
         _set_batch_decimated_lines(lines_t["step"], active_idx, t_live, s_dat, lambda cid: _get_ch_vis(cid)["step"], _pd, max_pts_draw, nb=nb_draw, mm_tracker=mm_s, bounds_out=ax_bounds, axes_seq=axes_t)
         _set_batch_decimated_lines(lines_t["enc"], active_idx, t_live, e_dat, lambda cid: _get_ch_vis(cid)["enc"], _pd, max_pts_draw, nb=nb_draw, mm_tracker=mm_e, bounds_out=ax_bounds, axes_seq=axes_t)
         return _rescale_axes(axes_t, active_idx, force_rescale=force_rescale_now), tuple((axes_t[i], (lines_t["step"][i], lines_t["enc"][i])) for i in range(len(axes_t)))
-
     _plan_qty = lambda key, fn: plan_cache["qty"][key] if key in plan_cache["qty"] else plan_cache["qty"].setdefault(key, fn())
     _set_live_titles_hook = lambda fn, do_now: (st.__setitem__("_refresh_titles_fn", fn), fn() if (do_now or force or need_rebuild or vis_changed or st.get("paused")) else None)
-
     status_extra, st["_refresh_titles_fn"] = "", None
     if mode_kind in ("joint", "tcp"):
         if mode_kind == "joint":
@@ -1948,19 +1747,17 @@ def _app_render_charts_window(self, *, force: bool = False, fk_fn=None) -> None:
             if rms_v is None:
                 stats = [_rms_max_stats(err_arr[:, j], np) for j in range(min(6, err_arr.shape[1]))]
                 rms_v, max_v = [s[0] for s in stats], [s[1] for s in stats]
-            if (act_r := [float(rms_v[j]) for j in active_idx if j < len(rms_v)]):
-                status_extra = f" | RMS {max(act_r):.2f}° Max {max(float(max_v[j]) for j in active_idx if j < len(max_v)):.2f}°"
+            if (act_r := [float(rms_v[j]) for j in active_idx if j < len(rms_v)]): status_extra = f" | RMS {max(act_r):.2f}° Max {max(float(max_v[j]) for j in active_idx if j < len(max_v)):.2f}°"
         for pos_i, j_idx in enumerate(active_idx):
             empty_txts[pos_i].set_visible(not has_err)
             ev = envs_e.get(j_idx) if (has_err and bool(_get_ch_vis(j_idx)["err"]) and envs_e is not None) else None
             _update_err_fill_poly(err_fills[pos_i], *((ev[0], ev[1], np) if ev is not None else (None, None, np)), y_hi=(ev[2] if ev is not None else None))
-
         _set_live_titles_hook(lambda: [axes_flat[p_i]._left_title.set_text(f"K{j_i + 1} · RMS {float(rms_v[j_i]):.2f}° Max {float(max_v[j_i]):.2f}°" if (has_err and bool(_get_ch_vis(j_i)["err"]) and rms_v is not None and j_i < len(rms_v)) else f"Sai số K{j_i + 1}") for p_i, j_i in enumerate(active_idx)], empty_ch)
         limits_changed, blit_pairs = _rescale_axes(axes_flat, active_idx, force_rescale=(force_rescale_now or empty_ch)) or empty_ch, tuple((axes_flat[i], (l_err[i], err_fills[i])) for i in range(len(axes_flat)))
     elif mode_kind in ("lqr", "enc_dob"):
         if need_rebuild: _build_static_grid(mode_kind)
         lqr_r = getattr(self, "_lqr_vib_ring", None)
-        use_ring_v = (lqr_r is not None and getattr(lqr_r, "lqr_count", 0) >= 2 and getattr(self, "_last_lqr_comparison", None) is None and hasattr(lqr_r, "snapshot"))
+        use_ring_v = (lqr_r is not None and getattr(lqr_r, "lqr_count", 0) >= 2 and hasattr(lqr_r, "snapshot"))
         snap_l = (lqr_r.snapshot(copy=False) if use_ring_v else self._get_lqr_plot_snapshot())
         if mode_kind == "lqr":
             t_lqr, tau_m, dhat_m, trim_m = (snap_l.get(k) for k in ("t_s", "tau_nm", "d_hat_nm", "w_trim_deg_s"))

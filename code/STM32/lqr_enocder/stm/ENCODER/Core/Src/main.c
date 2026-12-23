@@ -1160,7 +1160,6 @@ _Static_assert((UART_TX_RING_SIZE & UART_TX_RING_MASK) == 0u, "UART_TX_RING_SIZE
 static volatile uint16_t tx_head,tx_tail;
 static volatile uint16_t tx_dma_len;
 static volatile uint8_t tx_dma_busy;
-static volatile uint32_t uart_rx_parity;
 static volatile uint32_t baud_prev_brr = 0u;
 static volatile uint32_t baud_switch_ms = 0u;
 static volatile uint8_t baud_confirm_pending = 0u;
@@ -1226,6 +1225,7 @@ static int32_t dma_half_delta[2][AXES] ROBOT_SEC_DTCM;
 static int32_t dma_half_trim_delta[2][AXES] ROBOT_SEC_DTCM; /* F01 (+48 B DTCM): trim delta per DMA half */
 static uint16_t dma_slot_delta_packed[2][PVT_DMA_HALF] ROBOT_SEC_DTCM;
 static uint16_t dma_slot_trim_packed[2][PVT_DMA_HALF] ROBOT_SEC_DTCM;
+static uint8_t  dma_trim_packed_dirty[2] ROBOT_SEC_DTCM;
 static int16_t dma_trim_pending[AXES] ROBOT_SEC_DTCM;
 static uint16_t dma_half_busy[2] ROBOT_SEC_DTCM;
 static volatile uint16_t dma_active_slots ROBOT_SEC_DTCM ROBOT_DTCM_INIT(STEP_DMA_SLOTS);
@@ -1287,6 +1287,7 @@ static volatile uint8_t lqr_subms_div ROBOT_SEC_DTCM ROBOT_DTCM_INIT(0u);
 static volatile uint8_t lqr_reset_pending ROBOT_SEC_DTCM ROBOT_DTCM_INIT(0u);
 static volatile uint16_t shaper_tail_ticks_rem ROBOT_SEC_DTCM ROBOT_DTCM_INIT(0u);
 static uint16_t host_feed_override_permille ROBOT_SEC_DTCM ROBOT_DTCM_INIT(FEED_DEFAULT_PERMILLE);
+static uint32_t host_feed_override_q24 ROBOT_SEC_DTCM ROBOT_DTCM_INIT(FEED_ONE_Q24);
 static uint16_t lqr_last_res_guard_pm ROBOT_SEC_DTCM ROBOT_DTCM_INIT(FEED_DEFAULT_PERMILLE);
 ROBOT_MAYBE_UNUSED static void reset_local_idle_waves(uint8_t clear_step_wave) {
     for (unsigned p = 0u; p < STEP_DMA_PORTS; p++) {
@@ -1308,6 +1309,7 @@ static __attribute__((unused)) void Motion_Init_DTCM_Defaults(void) {
     memset(dma_half_trim_delta, 0, sizeof(dma_half_trim_delta));
     memset(dma_slot_delta_packed, 0, sizeof(dma_slot_delta_packed));
     memset(dma_slot_trim_packed, 0, sizeof(dma_slot_trim_packed));
+    dma_trim_packed_dirty[0] = dma_trim_packed_dirty[1] = 0u;
     memset(dma_trim_pending, 0, sizeof(dma_trim_pending)); memset(pt_pending, 0, sizeof(pt_pending));
     head = tail = count = moving = 0u; wd_tim6_half_ms = 0u;
     estop_cleanup_pending = alm_debounced_mask = alm_trip_cnt = 0u;
@@ -1318,6 +1320,7 @@ static __attribute__((unused)) void Motion_Init_DTCM_Defaults(void) {
     elapsed = 0u; on_enabled = pause_requested = paused = 0u;
     g_feed_override_q24 = FEED_ONE_Q24;
     g_feed_override_permille = host_feed_override_permille = lqr_last_res_guard_pm = FEED_DEFAULT_PERMILLE;
+    host_feed_override_q24 = FEED_ONE_Q24;
     lqr_cl_active = lqr_tick_pending = lqr_subms_div = lqr_reset_pending = 0u; shaper_tail_ticks_rem = 0u;
     static const int32_t def_home[AXES] = { 0, 70000, 0, 0, -21000, 0 };
     static const int32_t def_trim_max[AXES] = { 300, 1167, 1667, 550, 350, 17 };
@@ -1497,6 +1500,7 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static void dma_zero_half_buffers_locked(vo
     itcm_zero_bytes(dma_half_trim_delta, sizeof dma_half_trim_delta);
     itcm_zero_bytes(dma_slot_delta_packed, sizeof dma_slot_delta_packed);
     itcm_zero_bytes(dma_slot_trim_packed, sizeof dma_slot_trim_packed);
+    dma_trim_packed_dirty[0] = dma_trim_packed_dirty[1] = 0u;
     itcm_zero_bytes(dma_trim_pending, sizeof dma_trim_pending);
     dma_half_busy[0] = dma_half_busy[1] = 0u;
 }
@@ -1646,7 +1650,7 @@ ROBOT_ITCM_OS static void stop_now(void) {
                                             dma_half_busy[0] || dma_half_busy[1]);
     pause_requested=paused=0;
     g_feed_override_q24=FEED_ONE_Q24; g_feed_override_permille=FEED_DEFAULT_PERMILLE;
-    host_feed_override_permille=FEED_DEFAULT_PERMILLE;
+    host_feed_override_permille=FEED_DEFAULT_PERMILLE; host_feed_override_q24=FEED_ONE_Q24;
     feed_ramp_snap_to(0u, 1u, 1u);
     /* Preserve bypass_alarm (ALM1..6 mask only) across ROBOT_STOP / stop_now(); never bypasses PC0 E-STOP. */
     /* A stopped or faulted run must never be reported as a clean completion (Q41-06). */
@@ -1671,7 +1675,7 @@ ROBOT_ITCM_OS static void stop_now(void) {
     moving=0; step_high=0; armed=0; homed=0; on_enabled=0;
     soft_limit_seed_prev_cmd_locked();
     clear_motion_state_itcm_locked();
-    lqr_reset_pending=1u;
+    lqr_reset_pending=2u;
     write_pin(brake_pin,0); brake_released=0; brake_dwell_done=0u;
     if(hold_ena) {
         driver_mask=hold_mask; enable_drivers(1); brake_hold_ena_ticks=BRAKE_HOLD_ENA_HALF_MS;
@@ -2104,7 +2108,6 @@ static __attribute__((noinline)) void usart1_recover_hw_errors(void) {
         if(err & USART_ISR_FE) uart_rx_framing++;
         if(err & USART_ISR_NE) uart_rx_noise++;
         if(err & USART_ISR_ORE) uart_rx_overrun++;
-        if(err & USART_ISR_PE) uart_rx_parity++;
         USART1->ICR = USART_ICR_ORECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_PECF;
         __DMB(); __DSB(); /* ensure ICR clear reached APB before ISR is re-read */
     }
@@ -2133,7 +2136,6 @@ static __attribute__((noinline)) void usart1_recover_hw_errors(void) {
         if(!(tx_lisr & DMA_LISR_TCIF1) && !NVIC_GetPendingIRQ(DMA2_Stream1_IRQn)) usart1_tx_finish_and_kick(0u, 1u);
     } else if(tx_tail != tx_head && !tx_dma_busy && !(DMA2_Stream1->CR & DMA_SxCR_EN)) usart1_tx_kick_dma();
     robot_irq_restore(err_mask);
-    (void)uart_rx_parity;
 }
 static void usart1_tx_kick_dma(void) {
     if(!tx_dma_busy && !(DMA2_Stream1->CR & DMA_SxCR_EN) && (tx_tail != tx_head)) {
@@ -2350,7 +2352,11 @@ ROBOT_ITCM_OS void TIM6_DAC_IRQHandler(void) {
     if(!on_valid()) return;
     if(!armed || paused) return;
     feed_ramp(1u);
-    if(pause_requested && !feed_q24) { paused=1; moving=0; return; }
+    if(pause_requested && !feed_q24) {
+        if(moving || count > 0u) { paused=1; moving=0; }
+        else { pause_requested=0; paused=0; }
+        return;
+    }
     uint32_t step_eff_q24 = feed_q24;
     if(moving && active.max_safe_feed_q24 > 0u && step_eff_q24 > active.max_safe_feed_q24) step_eff_q24 = active.max_safe_feed_q24;
     else if(!moving && count > 0u && q[tail].max_safe_feed_q24 > 0u && step_eff_q24 > q[tail].max_safe_feed_q24) step_eff_q24 = q[tail].max_safe_feed_q24;
@@ -2401,6 +2407,9 @@ ROBOT_ITCM_OS void TIM6_DAC_IRQHandler(void) {
             moving=0;
             if(!count) {
                 pause_requested=paused=0;
+                g_feed_override_q24=host_feed_override_q24;
+                g_feed_override_permille=host_feed_override_permille;
+                lqr_last_res_guard_pm=FEED_DEFAULT_PERMILLE;
                 feed_ramp_snap_to(g_feed_override_q24, 1u, 1u);
                 itcm_zero_bytes(pt_pending,sizeof pt_pending);
                 itcm_zero_bytes(dma_trim_pending,sizeof dma_trim_pending);
@@ -2794,6 +2803,7 @@ static uint8_t last_sent_state_sig = 0u;
 static uint8_t last_sent_faults = 0u;
 static uint8_t last_sent_aux_sig = 0u;
 static uint8_t last_sent_estop_bypass = 0u;
+static uint8_t last_sent_driver_mask = 0u;
 static uint8_t status_state_synced = 0u;
 
 static int send_status(void) {
@@ -2810,7 +2820,7 @@ static int send_status(void) {
     uint8_t *payload = frame + 6;
     int64_t enc_diff_snap[AXES];
     int32_t cmd_snap[AXES];
-    uint8_t cur_count, cur_moving, cur_paused, cur_pause_req, cur_homed, cur_on, cur_bench, cur_brake, cur_bypass, cur_estop_bypass, cur_driver_mask, cur_faults, cur_rx_ovf, cur_overrange;
+    uint8_t cur_count, cur_moving, cur_paused, cur_pause_req, cur_homed, cur_on, cur_bench, cur_brake, cur_bypass, cur_estop_bypass, cur_driver_mask, cur_faults, cur_fault_sig, cur_rx_ovf, cur_overrange;
     uint32_t status_prev_mask = robot_irq_save();
     sample_encoders();
     for(unsigned i=0;i<AXES;i++) {
@@ -2821,6 +2831,7 @@ static int send_status(void) {
     cur_homed = homed; cur_on = on_enabled; cur_bench = bench_active; cur_brake = brake_released;
     cur_bypass = bypass_alarm; cur_estop_bypass = estop_bypass; cur_driver_mask = driver_mask;
     cur_faults = (uint8_t)(faults() | status_fault_latched);
+    cur_fault_sig = (uint8_t)(alm_debounced_mask | (is_estop_tripped() ? 0x40u : 0u) | status_fault_latched);
     cur_rx_ovf = (uint8_t)((rx_overflow != 0u) || (rx_overflow_latched != 0u));
     cur_overrange = encoder_overrange;
     robot_irq_restore_sync(status_prev_mask);
@@ -2855,9 +2866,10 @@ static int send_status(void) {
     }
     status_seq = (uint8_t)(cur_seq + 1u);
     last_sent_state_sig = cur_flags;
-    last_sent_faults = cur_faults;
+    last_sent_faults = cur_fault_sig;
     last_sent_aux_sig = (uint8_t)(status_aux & 0xC7u);
     last_sent_estop_bypass = cur_estop_bypass;
+    last_sent_driver_mask = cur_driver_mask;
     status_state_synced = 1u;
     return 1;
 }
@@ -2990,14 +3002,14 @@ ROBOT_ITCM_FUNC ROBOT_NOINLINE_NOCLONE static void dma_fill_5port_u32(
 ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static void dma_commit_wave_and_profile(
     const uint32_t src[STEP_DMA_PORTS][PVT_DMA_HALF], unsigned first, unsigned words, uint32_t cycle_start) {
     if(ROBOT_UNLIKELY((!bench_active && estop_tripped) || estop_cleanup_pending)) return;
-    mdma_kick_wave_2d_to_sram1(src, first, words);
-    __DMB();
+    mdma_cpu_copy_2d_fallback(src, first, words);
 #ifndef ROBOT_RUNTIME_TEST
-    /* step_wave resides in .d2_sram1 (MPU Normal Non-Cacheable); __DSB() commits writes without IRQ cache maintenance. */
+    /* step_wave resides in .d2_sram1 (MPU Normal Non-Cacheable); __DSB() commits writes & supersedes __DMB(). */
     __DSB();
     uint32_t cycles = DWT->CYCCNT - cycle_start;
     if(dma_running && cycles > fill_max_cycles) fill_max_cycles = cycles;
 #else
+    __DMB();
     (void)cycle_start;
 #endif
 }
@@ -3009,7 +3021,10 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static void dma_fill_init_reset_wave(unsign
     itcm_zero_bytes(dma_half_delta[half], sizeof dma_half_delta[half]);
     itcm_zero_bytes(dma_half_trim_delta[half], sizeof dma_half_trim_delta[half]);
     itcm_zero_bytes(dma_slot_delta_packed[half], sizeof dma_slot_delta_packed[half]);
-    itcm_zero_bytes(dma_slot_trim_packed[half], sizeof dma_slot_trim_packed[half]);
+    if(ROBOT_UNLIKELY(dma_trim_packed_dirty[half])) {
+        itcm_zero_bytes(dma_slot_trim_packed[half], sizeof dma_slot_trim_packed[half]);
+        dma_trim_packed_dirty[half] = 0u;
+    }
     dma_half_busy[half] = 0u;
 }
 ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static void pvt_step_mode_update(int64_t abs_vel_q46, uint32_t abs_pending,
@@ -3112,7 +3127,10 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static uint8_t dma_account_slot_trim_itcm(
         }
     }
     dma_slot_delta_packed[half][k] = (uint16_t)slot_delta_pack;
-    dma_slot_trim_packed[half][k] = (uint16_t)slot_trim_pack;
+    if(ROBOT_UNLIKELY(slot_trim_pack != 0u)) {
+        dma_slot_trim_packed[half][k] = (uint16_t)slot_trim_pack;
+        dma_trim_packed_dirty[half] = 1u;
+    }
     if(busy_in) dma_half_busy[half]++;
     for(unsigned p = 0u; p < STEP_DMA_PORTS; p++) local_wave[p][k] = words[p];
     return busy_in;
@@ -3480,6 +3498,7 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static unsigned dma_fill_half_pvt_scaled_fa
                 if(st != 0) {
                     tdelta_i += st;
                     tpack_p[s] = (uint16_t)(tpack_p[s] | ((1u + (uint32_t)(st < 0)) << pack_shift));
+                    dma_trim_packed_dirty[half] = 1u;
                     busy_inc++;
                 }
             }
@@ -3799,6 +3818,7 @@ static int dma_start(void) {
     memset(pt_pending,0,sizeof pt_pending);
     memset(dma_trim_pending,0,sizeof dma_trim_pending);
     memset(dma_slot_trim_packed,0,sizeof dma_slot_trim_packed);
+    dma_trim_packed_dirty[0]=dma_trim_packed_dirty[1]=0u;
     pause_requested=paused=0;
     uint32_t init_feed = g_feed_override_q24;
     if(init_feed < FEED_MIN_Q24) init_feed = FEED_MIN_Q24;
@@ -3868,30 +3888,31 @@ ROBOT_ITCM_OS void DMA1_Stream4_IRQHandler(void) {
     dma_fill_half(half);
     if(ROBOT_UNLIKELY((!bench_active && estop_tripped) || estop_cleanup_pending)) goto exit_acct;
     int pending=dma_half_busy[0] || dma_half_busy[1];
-    if(pause_requested && !feed_q24 && !pending) {
-        dma1_enter_paused_locked(0u);
-    } else if(!dma_generating && !count && !pending && (shaper_tail_ticks_rem == 0u || pause_requested)) {
-        if(pause_requested) {
-            dma1_enter_paused_locked(1u);
-        } else {
+    /* v521 F51A-05 + F51A-07: Check genuine run completion BEFORE pause_requested (eliminates empty-queue zombie paused=1)
+     * and restore host_feed_override_q24 / lqr_last_res_guard_pm so next move never starts stuck at 75% Campbell speed. */
+    if(!dma_generating && !count && !pending && (shaper_tail_ticks_rem == 0u || pause_requested)) {
 #ifndef ROBOT_RUNTIME_TEST
-            run_last_drain_ms=(uint32_t)uwTick;
+        run_last_drain_ms=(uint32_t)uwTick;
 #else
-            run_last_drain_ms=HAL_GetTick();
+        run_last_drain_ms=HAL_GetTick();
 #endif
-            run_drain_idle_done=0u;
-            if(run_drains!=UINT32_MAX) run_drains++;
-            pause_requested=paused=0;
-            feed_ramp_snap_to(g_feed_override_q24, 1u, 1u);
-            itcm_zero_bytes(pt_pending,sizeof pt_pending);
-            dma_quiesce(); moving=0;
-            lqr_cl_active=0u;
-            lqr_zero_trim_vel_locked();
-            itcm_zero_bytes(planned_rate,sizeof planned_rate);
+        run_drain_idle_done=0u;
+        if(run_drains!=UINT32_MAX) run_drains++;
+        pause_requested=paused=0;
+        g_feed_override_q24=host_feed_override_q24;
+        g_feed_override_permille=host_feed_override_permille;
+        lqr_last_res_guard_pm=FEED_DEFAULT_PERMILLE;
+        feed_ramp_snap_to(g_feed_override_q24, 1u, 1u);
+        itcm_zero_bytes(pt_pending,sizeof pt_pending);
+        dma_quiesce(); moving=0;
+        lqr_cl_active=0u;
+        lqr_zero_trim_vel_locked();
+        itcm_zero_bytes(planned_rate,sizeof planned_rate);
 #ifdef ROBOT_RUNTIME_TEST
-            strict_seq_reset_locked();
+        strict_seq_reset_locked();
 #endif
-        }
+    } else if(pause_requested && !feed_q24 && !pending) {
+        dma1_enter_paused_locked(0u);
     }
 exit_acct:
 #ifndef ROBOT_RUNTIME_TEST
@@ -4104,7 +4125,8 @@ static inline ROBOT_ALWAYS_INLINE uint32_t is_pb14_phys_high(void) {
 }
 static inline uint8_t safety_can_actuate_locked(uint8_t require_dwell) {
     return (uint8_t)(armed && permitted() && brake_released && is_pb14_phys_high() &&
-                     (!require_dwell || brake_dwell_ready()));
+                     (!require_dwell || (brake_dwell_ready() &&
+                      (bench_active || (((status_fault_latched & 0x80u) == 0u) && (soft_tripped_mask == 0u))))));
 }
 static uint8_t pvt_enqueue_prepared_batch(segment *segs, uint8_t n_segs, const int32_t final_rate[AXES]) {
     uint8_t reason = 0u;
@@ -4112,7 +4134,9 @@ static uint8_t pvt_enqueue_prepared_batch(segment *segs, uint8_t n_segs, const i
     if(ROBOT_UNLIKELY(move_queue_full_latched && count <= (QUEUE_CAP - 4u))) {
         move_queue_full_latched = 0u;
     }
-    if(ROBOT_UNLIKELY(!safety_can_actuate_locked(1u) ||
+    if(ROBOT_UNLIKELY(!bench_active && (soft_tripped_mask != 0u) && armed && permitted() && brake_released)) {
+        reason = NACK_SOFT_LIMIT;
+    } else if(ROBOT_UNLIKELY(!safety_can_actuate_locked(1u) ||
                       ((count > 0u || dma_running || dma_generating || moving || paused) && !dma_pvt_mode))) {
         reason = 2u;
     } else if(ROBOT_UNLIKELY(((uint32_t)count + (uint32_t)n_segs) > QUEUE_CAP || move_queue_full_latched)) {
@@ -4275,14 +4299,15 @@ static void lqr_drain_reset_pending(void) {
     int32_t rst_nom[AXES];
     int64_t rst_enc[AXES];
     uint32_t rm = robot_irq_save();
-    const uint8_t do_rst = (lqr_reset_pending != 0u) ? 1u : 0u;
-    if(do_rst) {
+    const uint8_t rst_kind = lqr_reset_pending;
+    if(rst_kind != 0u) {
         lqr_reset_pending = 0u; lqr_cl_active = 0u; shaper_tail_ticks_rem = 0u; lqr_prev_valid = 0u;
         lqr_zero_trim_vel_locked();
         snap_nom_enc_locked(rst_nom, rst_enc);
     }
     robot_irq_restore(rm);
-    if(do_rst) lqr_enc_vib_reset_tracking(rst_nom, rst_enc);
+    if(rst_kind == 1u) lqr_enc_vib_soft_stop_hold(rst_nom, rst_enc);
+    else if(rst_kind != 0u) lqr_enc_vib_reset_tracking(rst_nom, rst_enc);
 }
 static uint8_t cmd_snap_stationary_nom_enc(int32_t nom_steps[AXES], int64_t enc_rel[AXES]) {
     lqr_drain_reset_pending();
@@ -4379,6 +4404,31 @@ static __attribute__((noinline)) int cmd_handle_safety_state(const robot_frame *
         break;
     case ROBOT_CLEAR_HELD:
         if(f->len) reason=1;
+        else if((((status_fault_latched & 0x80u) != 0u) || (soft_tripped_mask != 0u)) && !estop_latched &&
+                ((status_fault_latched & 0x40u) == 0u) && (bench_active || !is_estop_tripped()) &&
+                motion_is_idle_locked()) {
+            /* v521 F51A-06 + Q51-10: Clear pure 0x80u or pure soft_tripped_mask while idle & energized. */
+            lqr_drain_reset_pending();
+            uint32_t ec_m = robot_irq_save();
+            if(motion_is_idle_locked() && !estop_latched &&
+               ((status_fault_latched & 0x40u) == 0u) && (bench_active || !is_estop_tripped())) {
+                if((status_fault_latched & 0x80u) != 0u) {
+                    status_fault_latched &= (uint8_t)~0x80u;
+                } else {
+                    soft_tripped_mask = 0u;
+                }
+                feed_ramp_snap_to(g_feed_override_q24, 1u, 1u);
+                soft_limit_seed_prev_cmd_locked();
+                status_state_synced = 0u;
+            } else {
+                reason = 2u;
+            }
+            robot_irq_restore_sync(ec_m);
+            if(!reason) {
+                lqr_enc_vib_sync_idle();
+                lqr_enc_vib_clear_enc_fault_idle();
+            }
+        }
         else if((estop_latched || estop_bypass || ((status_fault_latched & 0xC0u) != 0u)) && motion_is_idle_locked() && !on_enabled && !brake_released) {
             /* C19B F02 + v516 F21B-06: Atomic PL d E-STOP / latched enc-fault clear (no mutation on NACK 2) */
             uint32_t ec_m = robot_irq_save();
@@ -4386,6 +4436,7 @@ static __attribute__((noinline)) int cmd_handle_safety_state(const robot_frame *
             if(!estop_latched && (bench_active || !is_estop_tripped())) {
                 status_fault_latched &= (uint8_t)~0x80u;
                 status_fault_latched &= (uint8_t)~0x40u;
+                status_state_synced = 0u;
             } else {
                 reason = 2u;
             }
@@ -4435,11 +4486,14 @@ static __attribute__((noinline)) int cmd_handle_safety_state(const robot_frame *
         break;
     case ROBOT_RESUME:
         if(f->len) reason=1;
-        else if(!armed || !permitted() || (!paused && !pause_requested)) reason=2;
+        else if(!armed || !permitted() || (!paused && !pause_requested) || (!bench_active && ((status_fault_latched & 0x80u) != 0u))) reason=2;
+        else if(!bench_active && (soft_tripped_mask != 0u)) reason=NACK_SOFT_LIMIT;
         else {
             uint32_t res_mask = robot_irq_save();
-            if(!safety_can_actuate_locked(0u) || (!paused && !pause_requested) || dma_fault || (!bench_active && encoder_overrange)) {
+            if(!safety_can_actuate_locked(0u) || (!paused && !pause_requested) || dma_fault || (!bench_active && (encoder_overrange || ((status_fault_latched & 0x80u) != 0u)))) {
                 reason=2;
+            } else if(!bench_active && (soft_tripped_mask != 0u)) {
+                reason=NACK_SOFT_LIMIT;
             } else {
                 pause_requested=0;
                 if(paused) {
@@ -4478,7 +4532,8 @@ static __attribute__((noinline)) int cmd_handle_safety_state(const robot_frame *
             /* C19B F02 + F01(a): ARM(1) never silently clears E-STOP latch; blocks on E-STOP or debounced ALM */
             if(ROBOT_UNLIKELY(!brake_released || (!bench_active && (encoder_overrange || is_estop_tripped())) || alarm_blocking_active())) reason=2;
             else {
-                if(motion_is_idle_locked() && is_pb14_phys_high()) {
+                if(!armed && motion_is_idle_locked() && is_pb14_phys_high()) {
+                    lqr_drain_reset_pending();
                     lqr_enc_vib_sync_idle();
                     lqr_enc_vib_clear_enc_fault_idle();
                 }
@@ -4491,8 +4546,10 @@ static __attribute__((noinline)) int cmd_handle_safety_state(const robot_frame *
 #ifndef ROBOT_RUNTIME_TEST
                     supervisor_active(1);
 #endif
-                    if(!armed && !driver_mask) { driver_mask=63u; ena_all_on_ms=HAL_GetTick(); ena_preload_done=0u; }
-                    status_fault_latched &= (uint8_t)~0x80u;
+                    if(!armed) {
+                        if(!driver_mask) { driver_mask=63u; ena_all_on_ms=HAL_GetTick(); ena_preload_done=0u; }
+                        status_fault_latched &= (uint8_t)~0x80u;
+                    }
                     on_enabled=1; armed=1;
                     if(motion_is_idle_locked()) {
                         strict_seq_reset_locked();
@@ -4546,11 +4603,14 @@ static __attribute__((noinline)) int cmd_handle_safety_state(const robot_frame *
                     estop_tripped = 1u;
                     status_fault_latched |= 0x40u;
                     if(!bench_active) {
+                        dh_homed_valid = 0u;
+                        if((tim6_live_state_bits() & 2u) != 0u) {
 #ifndef ROBOT_RUNTIME_TEST
-                        TIM8->DIER = 0u; TIM8->CR1 = 0u;
-                        __DMB(); __DSB();
+                            TIM8->DIER = 0u; TIM8->CR1 = 0u;
+                            __DMB(); __DSB();
 #endif
-                        stop_now();
+                            stop_now();
+                        }
                     }
                 }
                 robot_refresh_rx_watchdog();
@@ -4637,7 +4697,7 @@ static __attribute__((noinline)) int cmd_handle_safety_state(const robot_frame *
         sample_encoders();
         reset_motion_queue_and_trim_locked();
         g_feed_override_q24=FEED_ONE_Q24; g_feed_override_permille=FEED_DEFAULT_PERMILLE;
-        host_feed_override_permille=FEED_DEFAULT_PERMILLE;
+        host_feed_override_permille=FEED_DEFAULT_PERMILLE; host_feed_override_q24=FEED_ONE_Q24;
         feed_ramp_snap_to(FEED_ONE_Q24, 1u, 1u);
         int32_t home_origin_steps[AXES];
         int64_t home_enc_rel64[AXES];
@@ -4693,7 +4753,8 @@ static __attribute__((noinline)) int cmd_handle_safety_state(const robot_frame *
 static inline int cmd_pvt_precheck(const robot_frame *f, uint8_t len_ok, uint8_t *reason_out) {
     if(ROBOT_UNLIKELY(!ROBOT_COMMISSIONED && !bench_active)) { *reason_out = 9u; return 0; }
     if(ROBOT_UNLIKELY(!len_ok)) { *reason_out = 1u; return 0; }
-    if(ROBOT_UNLIKELY(!armed || !permitted() || !brake_dwell_ready())) { *reason_out = 2u; return 0; }
+    if(ROBOT_UNLIKELY(!armed || !permitted() || !brake_dwell_ready() || (!bench_active && ((status_fault_latched & 0x80u) != 0u)))) { *reason_out = 2u; return 0; }
+    if(ROBOT_UNLIKELY(!bench_active && (soft_tripped_mask != 0u))) { *reason_out = NACK_SOFT_LIMIT; return 0; }
     if(ROBOT_UNLIKELY(cmd_check_motion_seq(f->seq))) return 2;
     return 1;
 }
@@ -4721,7 +4782,8 @@ static __attribute__((noinline)) int cmd_handle_motion_queue(const robot_frame *
                 if(ROBOT_UNLIKELY(move_queue_full_latched && count<=(QUEUE_CAP-2u))) {
                     move_queue_full_latched=0u;
                 }
-                if(ROBOT_UNLIKELY(!safety_can_actuate_locked(1u) ||
+                if(ROBOT_UNLIKELY(!bench_active && (soft_tripped_mask != 0u) && armed && permitted() && brake_released)) reason=NACK_SOFT_LIMIT;
+                else if(ROBOT_UNLIKELY(!safety_can_actuate_locked(1u) ||
                                   ((count>0u || dma_running || dma_generating || moving || paused) && dma_pvt_mode))) reason=2;
                 else if(ROBOT_UNLIKELY(count>=QUEUE_CAP || move_queue_full_latched)) {
                     move_queue_full_latched=1u;
@@ -4868,7 +4930,7 @@ static __attribute__((noinline)) int cmd_handle_motion_queue(const robot_frame *
             uint16_t raw_pm = FEED_DEFAULT_PERMILLE;
             const uint32_t ovr_q24 = feed_pm_to_q24((uint32_t)get16(f->payload), &raw_pm);
             uint32_t fov_mask = robot_irq_save();
-            host_feed_override_permille = raw_pm; lqr_last_res_guard_pm = FEED_DEFAULT_PERMILLE;
+            host_feed_override_permille = raw_pm; host_feed_override_q24 = ovr_q24; lqr_last_res_guard_pm = FEED_DEFAULT_PERMILLE;
             g_feed_override_permille = raw_pm; g_feed_override_q24 = ovr_q24;
             if(!moving && !dma_generating && !paused && !pause_requested) feed_ramp_snap_to(ovr_q24, 0u, 1u);
             robot_irq_restore_sync(fov_mask);
@@ -4904,12 +4966,13 @@ static __attribute__((noinline)) int cmd_handle_config_lqr_vib(const robot_frame
             } else {
                 lqr_prev_valid = 0u;
                 uint32_t lc_clr = robot_irq_save();
-                if(is_stat != 0u) status_fault_latched &= (uint8_t)~0x80u;
-                if(cfg.mode < LQR_MODE_LQR_ENC) {
+                /* v522: Never clear shaper/trim when shaper is independently ON; never silently clear 0x80u */
+                const uint8_t shaper_on_now = lqr_enc_vib_is_shaper_enabled() ? 1u : 0u;
+                if(cfg.mode < LQR_MODE_LQR_ENC && !shaper_on_now) {
                     lqr_zero_trim_vel_locked();
                     for(unsigned i = 0u; i < AXES; i++) lqr_trim_pos_q46[i] = 0;
                     lqr_cl_active = 0u; shaper_tail_ticks_rem = 0u;
-                } else if(cfg.mode != LQR_MODE_LQR_ENC_VIB) {
+                } else if(!shaper_on_now) {
                     shaper_tail_ticks_rem = 0u;
                 }
                 robot_irq_restore_sync(lc_clr);
@@ -4927,12 +4990,17 @@ static __attribute__((noinline)) int cmd_handle_config_lqr_vib(const robot_frame
             const uint8_t is_stat = cmd_snap_stationary_nom_enc(nom_steps, NULL);
             if(!lqr_enc_vib_apply_vib_config_ex(&vcfg, nom_steps, is_stat != 0u)) {
                 reason = 1u;
-            } else if(is_stat != 0u) {
-                lqr_enc_vib_clear_enc_fault_idle();
-                uint32_t vc_clr = robot_irq_save();
-                status_fault_latched &= (uint8_t)~0x80u;
-                robot_irq_restore_sync(vc_clr);
+            } else if(!lqr_enc_vib_is_shaper_enabled()) {
+                uint32_t vc_m = robot_irq_save();
+                shaper_tail_ticks_rem = 0u;
+                if(lqr_enc_vib_get_mode() < LQR_MODE_LQR_ENC) {
+                    lqr_zero_trim_vel_locked();
+                    for(unsigned i = 0u; i < AXES; i++) lqr_trim_pos_q46[i] = 0;
+                    lqr_cl_active = 0u;
+                }
+                robot_irq_restore_sync(vc_m);
             }
+            /* v521 M51-02 + Q51-02: Never silently clear 0x80u / enc_fault_mask inside ROBOT_VIB_CONFIG (0x32) */
         }
         break;
     case ROBOT_VIB_DIAG:
@@ -5255,6 +5323,42 @@ static void rx_poll_and_dispatch(uint32_t now) {
 }
 
 
+/* v519: Soft safety stop (soft-limit / encoder-fault trip) in Flash (+0 B ITCM):
+ * halts TIM8/DMA pulse generation & clears motion queue while KEEPING on_enabled,
+ * armed, brake_released (PB14), driver_mask (EN1..6), and homed energized. */
+static void stop_motion_hold_power(void) {
+    uint32_t previous_mask = robot_irq_save();
+    const uint8_t was_in_flight = (uint8_t)(moving || paused || pause_requested || count ||
+                                            dma_running || dma_generating ||
+                                            dma_half_busy[0] || dma_half_busy[1]);
+    pause_requested = paused = 0u;
+    {
+        uint16_t eff_pm = FEED_DEFAULT_PERMILLE;
+        g_feed_override_q24 = feed_pm_to_q24((uint32_t)host_feed_override_permille, &eff_pm);
+        g_feed_override_permille = eff_pm;
+    }
+    feed_ramp_snap_to(0u, 1u, 1u);
+    /* A soft-stopped or faulted run must never be reported as a clean completion (Q41-06). */
+    if(was_in_flight) { run_drains = UINT32_MAX; run_drain_idle_done = 0u; }
+#ifndef ROBOT_RUNTIME_TEST
+    TIM8->DIER = 0u; TIM8->CR1 = 0u;
+    __DMB(); __DSB();
+    dma_account_partial();
+    dma_quiesce();
+#else
+    dma_quiesce_runtime_test_locked();
+    dma_fault = 0u;
+#endif
+    move_queue_full_latched = 0u;
+    strict_seq_reset_locked();
+    moving = 0u; step_high = 0u;
+    soft_limit_seed_prev_cmd_locked();
+    clear_motion_state_itcm_locked();
+    if(lqr_reset_pending == 0u) lqr_reset_pending = 1u;
+    status_state_synced = 0u;
+    robot_irq_restore_sync(previous_mask);
+}
+
 /* F02 2-tier Runtime Soft Limit Guard (Flash .text: +0 B ITCM; called under IRQ lock, caller stops outside lock) */
 static uint8_t soft_limit_runtime_guard_locked(uint8_t is_mov_snap, int64_t trim_q46[AXES]) {
     if(ROBOT_UNLIKELY(!soft_steps_ready)) soft_limits_recompute_steps();
@@ -5292,7 +5396,7 @@ static uint8_t soft_limit_runtime_guard_locked(uint8_t is_mov_snap, int64_t trim
 #ifdef ROBOT_RUNTIME_TEST
 uint8_t robot_soft_limit_runtime_guard_step(uint8_t is_mov_snap, int64_t trim_q46[AXES]) {
     const uint8_t trip_mask = soft_limit_runtime_guard_locked(is_mov_snap, trim_q46);
-    if(ROBOT_UNLIKELY(trip_mask != 0u)) stop_now();
+    if(ROBOT_UNLIKELY(trip_mask != 0u)) stop_motion_hold_power();
     return trip_mask;
 }
 #endif
@@ -5405,21 +5509,23 @@ int main(void) {
         lqr_drain_reset_pending();
         if(lqr_tick_pending != 0u) {
             int32_t nom_steps[AXES];
+            int32_t trim_cons_snap[AXES];
             int64_t enc_rel64[AXES];
             uint8_t enc_ovf_snap, motion_ok_snap, is_mov_snap, is_pvt_snap, nom_active_snap, dt_ticks_snap, bench_snap, tail_flushing = 0u;
-            const uint8_t pre_mode = lqr_enc_vib_get_mode();
+            const uint8_t pre_shaper_en = lqr_enc_vib_is_shaper_enabled() ? 1u : 0u;
             const uint8_t pre_tail_active = lqr_enc_vib_shaper_tail_active() ? 1u : 0u;
             uint32_t lm = robot_irq_save();
             dt_ticks_snap = (lqr_tick_pending > 0u) ? lqr_tick_pending : 1u;
             lqr_tick_pending = 0u; bench_snap = bench_active;
             snap_nom_enc_locked(nom_steps, enc_rel64);
+            for(unsigned i = 0u; i < AXES; i++) trim_cons_snap[i] = lqr_trim_consumed[i];
             enc_ovf_snap = encoder_overrange;
             motion_ok_snap = (uint8_t)(on_enabled && armed && permitted() && (!ROBOT_COMMISSIONED || brake_released) && !dma_fault);
             nom_active_snap = (uint8_t)(dma_generating || count > 0u);
             is_mov_snap = (uint8_t)((moving || dma_generating || count > 0u) && !paused);
             if(!nom_active_snap && (shaper_tail_ticks_rem > 0u)) {
                 if(!motion_ok_snap || paused || pause_requested ||
-                   (pre_mode != LQR_MODE_LQR_ENC_VIB) || !pre_tail_active || (lqr_reset_pending != 0u)) {
+                   !pre_shaper_en || !pre_tail_active || (lqr_reset_pending != 0u)) {
                     shaper_tail_ticks_rem = 0u; is_mov_snap = 0u;
                 } else {
                     shaper_tail_ticks_rem--; tail_flushing = 1u; is_mov_snap = 1u;
@@ -5442,6 +5548,7 @@ int main(void) {
             const uint32_t cyc0 = DWT->CYCCNT;
             robot_irq_restore(w0);
             if(ROBOT_LIKELY(!do_catchup)) {
+                lqr_enc_vib_set_trim_consumed(trim_cons_snap);
                 lqr_enc_vib_step_1khz(nom_steps, enc_rel64, enc_ovf_snap, motion_ok_snap, is_mov_snap, is_pvt_snap, trim_q46, &res_guard_pm);
             } else {
                 const int64_t dt_den = (int64_t)dt_ticks_snap;
@@ -5464,6 +5571,7 @@ int main(void) {
                     }
                     lqr_enc_vib_set_dt_ticks(1u);
                     lqr_enc_vib_set_catchup_hold_mask((k < dt_ticks_snap) ? catchup_glitch_mask : 0u);
+                    if(k == dt_ticks_snap) lqr_enc_vib_set_trim_consumed(trim_cons_snap);
                     lqr_enc_vib_step_1khz(nom_sub, enc_sub, enc_ovf_snap, motion_ok_snap, is_mov_snap, is_pvt_snap, trim_q46, &res_guard_pm);
                 }
             }
@@ -5490,18 +5598,18 @@ int main(void) {
             const uint8_t cur_flags = lqr_enc_vib_get_flags();
             const uint8_t cur_vib_flags = lqr_enc_vib_get_vib_flags();
             const uint8_t cur_enc_fault_mask = lqr_enc_vib_get_enc_fault_mask();
-            const uint8_t enc_ever_alive = lqr_enc_vib_get_enc_ever_alive_mask();
             const uint8_t post_tail_active = lqr_enc_vib_shaper_tail_active() ? 1u : 0u;
+            const uint8_t cur_shaper_en = lqr_enc_vib_is_shaper_enabled() ? 1u : 0u;
             const uint8_t mode_cl_ok = (uint8_t)(cur_mode == LQR_MODE_LQR_ENC || cur_mode == LQR_MODE_LQR_ENC_VIB);
             uint32_t cm = robot_irq_save();
             const uint8_t live_motion_ok = (uint8_t)(on_enabled && armed && permitted() && (!ROBOT_COMMISSIONED || brake_released) && !dma_fault);
             const uint8_t live_nom_active = (uint8_t)(dma_generating || count > 0u);
             const uint8_t live_real_mov = (uint8_t)((moving || dma_generating || count > 0u) && !paused && !pause_requested);
             if((live_nom_active || nom_active_snap) && live_real_mov && live_motion_ok &&
-               (cur_mode == LQR_MODE_LQR_ENC_VIB) && post_tail_active && (lqr_reset_pending == 0u)) {
+               cur_shaper_en && post_tail_active && (lqr_reset_pending == 0u)) {
                 shaper_tail_ticks_rem = LQR_SHAPER_TAIL_MAX_MS;
             } else if(!live_nom_active) {
-                if(!live_motion_ok || paused || pause_requested || (cur_mode != LQR_MODE_LQR_ENC_VIB) ||
+                if(!live_motion_ok || paused || pause_requested || !cur_shaper_en ||
                    !post_tail_active || (lqr_reset_pending != 0u)) {
                     shaper_tail_ticks_rem = 0u;
                 }
@@ -5512,25 +5620,32 @@ int main(void) {
                 ? soft_limit_runtime_guard_locked(live_is_mov, trim_q46) : 0u;
             const uint8_t enc_strict_on = (uint8_t)((cur_vib_flags & VIB_FLAG_ENC_STRICT) != 0u);
             const uint8_t enc_trip_allowed = (uint8_t)(
-                (enc_strict_on && (cur_enc_fault_mask != 0u)) ||
+                (enc_strict_on && mode_cl_ok && (cur_enc_fault_mask != 0u)) ||
                 (mode_cl_ok && ((cur_flags & LQR_FLAG_ENC_FB) != 0u) &&
-                 ((!bypass_alarm && (cur_enc_fault_mask != 0u)) ||
-                  ((cur_enc_fault_mask & enc_ever_alive) != 0u))));
+                 !bypass_alarm && (cur_enc_fault_mask != 0u)));
             const uint8_t enc_fault_trip = (uint8_t)(!bench_snap && !bench_active &&
                                                      live_motion_ok && live_is_mov &&
                                                      (lqr_reset_pending == 0u) && enc_trip_allowed);
             if(enc_fault_trip != 0u) {
                 status_fault_latched |= 0x80u;
-                dh_homed_valid = 0u;
             }
             const uint8_t safety_trip = (uint8_t)((soft_trip_mask != 0u) || (enc_fault_trip != 0u));
+            if(ROBOT_UNLIKELY(safety_trip != 0u)) {
+                /* v521 M51-03: Halt TIM8 & lock run_drains=UINT32_MAX atomically inside cm (0 DMA race, PASS P01). */
+                TIM8->DIER = 0u; TIM8->CR1 = 0u; __DMB(); __DSB();
+                if(moving || paused || pause_requested || count || dma_running || dma_generating ||
+                   dma_half_busy[0] || dma_half_busy[1]) {
+                    run_drains = UINT32_MAX; run_drain_idle_done = 0u;
+                }
+            }
             uint8_t any_trim = 0u;
             if(!safety_trip) {
                 for(unsigned i = 0u; i < AXES; i++) {
                     if(trim_q46[i] != 0) any_trim = 1u;
                 }
             }
-            const uint8_t live_cl_en = (uint8_t)(!safety_trip && motion_ok_snap && live_motion_ok && mode_cl_ok &&
+            const uint8_t live_cl_en = (uint8_t)(!safety_trip && motion_ok_snap && live_motion_ok &&
+                                                 (mode_cl_ok || cur_shaper_en) &&
                                                  (lqr_reset_pending == 0u) &&
                                                  ((live_is_mov && any_trim) || tail_active_live));
             if(live_cl_en) {
@@ -5548,19 +5663,18 @@ int main(void) {
             }
             robot_irq_restore_sync(cm);
             if(ROBOT_UNLIKELY(safety_trip != 0u)) {
-                stop_now();
+                stop_motion_hold_power();
             }
         }
         adc3_poll_internal_sensors_1hz(now);
         const uint32_t cur_brr = USART1->BRR & 0xFFFFu;
         const uint32_t status_period_ms = (cur_brr > 0u && cur_brr <= 200u && uart_tx_free_slots() >= 512u) ? 10u : 20u;
         const uint8_t live_state_sig = build_status_flags(on_enabled, homed, encoder_overrange, moving, bench_active, paused, pause_requested);
-        uint32_t flt_m = robot_irq_save();
-        const uint8_t live_fault_sig = (uint8_t)(faults() | status_fault_latched);
-        robot_irq_restore(flt_m);
+        /* v521 F51B-04 + F51A-08: Lock-free debounced fault sig (matches send_status last_sent_faults -> 0 flood) + driver_mask sync */
+        const uint8_t live_fault_sig = (uint8_t)(alm_debounced_mask | (is_estop_tripped() ? 0x40u : 0u) | status_fault_latched);
         const uint8_t live_rx_ovf = (uint8_t)((rx_overflow != 0u) || (rx_overflow_latched != 0u));
         const uint8_t live_aux_sig = build_status_aux(bench_active, live_rx_ovf, 0u, brake_released, bypass_alarm);
-        const uint8_t state_changed = (uint8_t)(!status_state_synced || live_state_sig != last_sent_state_sig || live_fault_sig != last_sent_faults || live_aux_sig != last_sent_aux_sig || estop_bypass != last_sent_estop_bypass);
+        const uint8_t state_changed = (uint8_t)(!status_state_synced || live_state_sig != last_sent_state_sig || live_fault_sig != last_sent_faults || live_aux_sig != last_sent_aux_sig || estop_bypass != last_sent_estop_bypass || driver_mask != last_sent_driver_mask);
         if(state_changed || (uint32_t)(now-last_status)>=status_period_ms) {
             dma_safe_diagnostic();
             if(send_status()) last_status=now;
@@ -5570,9 +5684,7 @@ int main(void) {
          * ST-Link GDB Server ('load ENCODER.elf') always halts, erases, programs, and verifies without SWD drop. */
         usart1_dma_sync_rx_head();
         if(tx_tail != tx_head && !tx_dma_busy) {
-            uint32_t kick_mask = robot_irq_save();
             usart1_tx_kick_locked();
-            robot_irq_restore(kick_mask);
         }
     /* USER CODE END WHILE */
     }

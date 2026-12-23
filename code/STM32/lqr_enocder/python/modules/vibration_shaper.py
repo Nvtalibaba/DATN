@@ -1,17 +1,14 @@
 # -*- coding: utf-8 -*-
 """Module Chống Rung Công Nghiệp 6-DOF STM32H723 (PA7 SSOT · cold import < 5 ms, lazy NumPy)."""
-
 import math
 from _collections import deque
 from _thread import allocate_lock as _allocate_lock
-
 # 1. KHÓA GIAO THỨC NHỊ PHÂN CHỐNG RUNG (ĐỒNG BỘ 1:1 VỚI @FwDev & @Req PA7)
 CMD_VIB_CONFIG = 0x32
 CMD_VIB_DIAG = 0x33
 RESP_VIB_DIAG = 0xB3
 VIB_CONFIG_PAYLOAD_SIZE = 20
 VIB_DIAG_PAYLOAD_SIZE = 56
-
 VIB_MODE_OFF = 0
 VIB_MODE_ZV = 1
 VIB_MODE_ZVD = 2
@@ -19,9 +16,7 @@ VIB_MODE_EI = 3
 VIB_MODE_2MODE = 4
 VIB_MODE_NOTCH = 5
 DEFAULT_SHAPER_MODE = VIB_MODE_EI  # PA7 mặc định: EI 5% + Biquad Notch
-
 VIB_MODE_NAMES = {0: "Tắt", 1: "ZV", 2: "ZVD", 3: "EI", 4: "2-Mode ZVD", 5: "Biquad Notch"}
-
 VIB_FLAG_NOTCH = 0x01
 VIB_FLAG_SHAPER = 0x02
 VIB_FLAG_RES_GUARD = 0x04
@@ -31,29 +26,15 @@ VIB_FLAG_LUGRE_FRIC = 0x20  # Bù ma sát LuGre/Stribeck mềm
 VIB_FLAG_EKF_VEL = 0x40     # Lọc vận tốc EKF 3 trạng thái
 VIB_FLAGS_DEFAULT = 0x07
 VIB_FLAGS_V505_FULL = 0x77  # NOTCH|SHAPER|RES_GUARD|COMPLIANCE|LUGRE_FRIC|EKF_VEL
-
 # Wave 1/v509 SSOT kéo lười PEP 562 từ modules.lqr_encoder_ctrl (0 trùng lặp, giữ cold import < 5 ms, không nạp NumPy)
-_V505_ATTR_MAP = (
-    ("V505_ALPHA_COMP", "V505_ALPHA_COMP"), ("V505_K_J_INV_RAD_PER_NM", "V505_K_J_INV_RAD_PER_NM"),
-    ("V505_GRAV_COMP_LIMIT_DEG", "V505_GRAV_COMP_LIMIT_DEG"), ("V505_LUGRE_TAU_C", "LQR_V505_LUGRE_TAU_C"),
-    ("V505_LUGRE_TAU_S", "LQR_V505_LUGRE_TAU_S"), ("V505_LUGRE_VS", "LQR_V505_LUGRE_VS"),
-    ("V505_LUGRE_BV", "LQR_V505_LUGRE_BV"), ("V505_LUGRE_VEPS", "LQR_V505_LUGRE_VEPS"),
-    ("V505_LUGRE_CAP", "LQR_V505_LUGRE_CAP"), ("V505_LUGRE_LPF_ALPHA", "LQR_V505_LUGRE_LPF_ALPHA"),
-    ("V508_LUGRE_VEPS_SCALE", "LQR_V508_LUGRE_VEPS_SCALE"), ("V509_LUGRE_KEP", "LQR_V509_LUGRE_KEP"),
-)
+_V505_ATTR_MAP = (("V505_ALPHA_COMP", "V505_ALPHA_COMP"), ("V505_K_J_INV_RAD_PER_NM", "V505_K_J_INV_RAD_PER_NM"), ("V505_GRAV_COMP_LIMIT_DEG", "V505_GRAV_COMP_LIMIT_DEG"), ("V505_LUGRE_TAU_C", "LQR_V505_LUGRE_TAU_C"), ("V505_LUGRE_TAU_S", "LQR_V505_LUGRE_TAU_S"), ("V505_LUGRE_VS", "LQR_V505_LUGRE_VS"), ("V505_LUGRE_BV", "LQR_V505_LUGRE_BV"), ("V505_LUGRE_VEPS", "LQR_V505_LUGRE_VEPS"), ("V505_LUGRE_CAP", "LQR_V505_LUGRE_CAP"), ("V505_LUGRE_LPF_ALPHA", "LQR_V505_LUGRE_LPF_ALPHA"), ("V508_LUGRE_VEPS_SCALE", "LQR_V508_LUGRE_VEPS_SCALE"), ("V509_LUGRE_KEP", "LQR_V509_LUGRE_KEP"),)
 _V505_SSOT_KEYS = frozenset(k for k, _ in _V505_ATTR_MAP) | frozenset(("V505_EKF_ALPHA_BETA",))
-
 def _load_v505_ssot():
     try: from . import lqr_encoder_ctrl as _lec
     except ImportError: import lqr_encoder_ctrl as _lec  # type: ignore
     g = globals()
     for dst, src in _V505_ATTR_MAP: g[dst] = getattr(_lec, src)
-    g["V505_EKF_ALPHA_BETA"] = {
-        "alpha": _lec.LQR_V505_EKF_ALPHA, "beta": _lec.LQR_V505_EKF_BETA,
-        "gamma": _lec.LQR_V505_EKF_GAMMA, "lambda_d": _lec.LQR_V505_EKF_LAMBDA_D,
-        "gamma_scale": _lec.LQR_V509_EKF_GAMMA_SCALE, "ev_blend": _lec.LQR_V507_EKF_EV_BLEND,
-    }
-
+    g["V505_EKF_ALPHA_BETA"] = {"alpha": _lec.LQR_V505_EKF_ALPHA, "beta": _lec.LQR_V505_EKF_BETA, "gamma": _lec.LQR_V505_EKF_GAMMA, "lambda_d": _lec.LQR_V505_EKF_LAMBDA_D, "gamma_scale": _lec.LQR_V509_EKF_GAMMA_SCALE, "ev_blend": _lec.LQR_V507_EKF_EV_BLEND,}
 DEFAULT_FN1_HZ = 12.252
 DEFAULT_ZETA1 = 0.035
 DEFAULT_FN2_HZ = 14.539
@@ -63,45 +44,25 @@ DEFAULT_F_J3_LOCAL_HZ = 16.60
 DEFAULT_FBASE_HZ = 18.60
 DEFAULT_NOTCH_Q = 4.5
 GEAR_RATIOS = (18.0, 70.0, 100.0, 33.0, 21.0, 1.0)
-
-_MODE_STR_MAP = {
-    "0": 0, "off": 0, "none": 0, "bypass": 0, "tat": 0, "tắt": 0,
-    "1": 1, "zv": 1, "2": 2, "zvd": 2, "3": 3, "ei": 3, "1h_ei": 3,
-    "4": 4, "2mode": 4, "2-mode": 4, "2_mode": 4, "two_mode": 4,
-    "two_mode_zvd": 4, "2mode_zvd": 4, "2-mode zvd": 4,
-    "5": 5, "notch": 5, "biquad": 5, "biquad notch": 5,
-}
-
+_MODE_STR_MAP = {"0": 0, "off": 0, "none": 0, "bypass": 0, "tat": 0, "tắt": 0, "1": 1, "zv": 1, "2": 2, "zvd": 2, "3": 3, "ei": 3, "1h_ei": 3, "4": 4, "2mode": 4, "2-mode": 4, "2_mode": 4, "two_mode": 4, "two_mode_zvd": 4, "2mode_zvd": 4, "2-mode zvd": 4, "5": 5, "notch": 5, "biquad": 5, "biquad notch": 5,}
 # 2. 10-BASIS MODAL SURROGATE & DẢI TRÁNH CAMPBELL THỰC NGHIỆM
-MODAL_SURROGATE_C1 = (
-    20.917718, -0.937868, -6.040338, 0.186501, -5.995498,
-    -1.74776, 1.100011, -5.173137, -3.046914, -0.085136,
-)
-MODAL_SURROGATE_C2 = (
-    68.963695, -6.91307, -47.065928, 8.393394, -6.816122,
-    -8.58924, -6.764242, -28.908832, -6.09823, 3.897394,
-)
-
+MODAL_SURROGATE_C1 = (20.917718, -0.937868, -6.040338, 0.186501, -5.995498, -1.74776, 1.100011, -5.173137, -3.046914, -0.085136,)
+MODAL_SURROGATE_C2 = (68.963695, -6.91307, -47.065928, 8.393394, -6.816122, -8.58924, -6.764242, -28.908832, -6.09823, 3.897394,)
 # Dải tốc độ an toàn Campbell thực nghiệm (thong_so_nhung_stm32.json: J1..J3); bảng chi tiết lazy-load trong _EXT_SRC
 CAMPBELL_SAFE_SPEED_RANGES = {1: (6.0, 42.0), 2: (4.5, 15.0), 3: (4.0, 11.0)}
-
 _np = None
-
 def _gnp():
     global _np
     if _np is None:
         import numpy as np
         _np = np
     return _np
-
 def _clamp(v, lo, hi):
     return lo if v < lo else (hi if v > hi else v)
-
 def _clamp_finite(v, lo, hi, default):
     try: fv = float(v)
     except (TypeError, ValueError): return float(default)
     return float(default) if not math.isfinite(fv) else _clamp(fv, lo, hi)
-
 def _normalize_mode(mode):
     if isinstance(mode, bool): return DEFAULT_SHAPER_MODE if mode else 0
     if isinstance(mode, int): return int(_clamp(mode, 0, 5))
@@ -115,49 +76,33 @@ def _normalize_mode(mode):
         for tok, val in (("2-mode", 4), ("2mode", 4), ("two", 4), ("notch", 5), ("biquad", 5), ("zvd", 2), ("ei", 3), ("zv", 1), ("tắt", 0), ("tat", 0), ("off", 0)):
             if tok in k: return val
     return DEFAULT_SHAPER_MODE
-
 def _get_proto():
     from . import protocol as _proto
     return _proto
-
 def _clamp_proto_fn(fn_hz, default_fn):
     try: fv = float(fn_hz)
     except (TypeError, ValueError): return float(default_fn)
     return float(default_fn) if not math.isfinite(fv) else (0.0 if fv <= 0.0 else _clamp(fv, 1.5, 250.0))
-
 def _clamp_int(v, lo, hi, default=0):
     try: return int(_clamp(int(v), lo, hi))
     except (TypeError, ValueError): return int(default)
-
 # --- 3. Đóng gói / giải mã payload 0x32 / 0x33 / 0xB3 (ủy quyền lười protocol.py) ---
 def pack_vib_config_payload(shaper_mode=DEFAULT_SHAPER_MODE, flags=VIB_FLAGS_DEFAULT, reserved=0, fn1_hz=DEFAULT_FN1_HZ, zeta1=DEFAULT_ZETA1, fn2_hz=DEFAULT_FN2_HZ, zeta2=DEFAULT_ZETA2):
     """Đóng gói payload 20B cho CMD_VIB_CONFIG (0x32): <BBH4f, giữ trọn 8-bit cờ (gồm v505 0x10/0x20/0x40)."""
     try: fl = int(flags) & 0xFF
     except (TypeError, ValueError): fl = VIB_FLAGS_DEFAULT
-    return _get_proto().vib_config_payload(
-        shaper_mode=_normalize_mode(shaper_mode), flags=fl, reserved=_clamp_int(reserved, 0, 65535),
-        fn1_hz=_clamp_proto_fn(fn1_hz, DEFAULT_FN1_HZ), zeta1=_clamp_finite(zeta1, 0.0, 0.85, DEFAULT_ZETA1),
-        fn2_hz=_clamp_proto_fn(fn2_hz, DEFAULT_FN2_HZ), zeta2=_clamp_finite(zeta2, 0.0, 0.85, DEFAULT_ZETA2),
-    )
-
+    return _get_proto().vib_config_payload(shaper_mode=_normalize_mode(shaper_mode), flags=fl, reserved=_clamp_int(reserved, 0, 65535), fn1_hz=_clamp_proto_fn(fn1_hz, DEFAULT_FN1_HZ), zeta1=_clamp_finite(zeta1, 0.0, 0.85, DEFAULT_ZETA1), fn2_hz=_clamp_proto_fn(fn2_hz, DEFAULT_FN2_HZ), zeta2=_clamp_finite(zeta2, 0.0, 0.85, DEFAULT_ZETA2),)
 def parse_vib_config_payload(payload):
     """Giải mã payload 20B (hoặc khung đầy đủ 28B) của CMD_VIB_CONFIG (0x32)."""
     return _get_proto().parse_vib_config(payload)
-
 def pack_vib_diag_payload(shaper_mode=0, flags=0, reserved=1000, sample_count=0, vib_rms_deg=(0.0,) * 6, peak_freq_hz=(0.0,) * 6):
     """Đóng gói payload 56B cho RESP_VIB_DIAG (0xB3): <BBHI6f6f."""
     v6, p6 = (tuple(float(x) if math.isfinite(float(x)) else 0.0 for x in list(seq)[:6]) for seq in (vib_rms_deg, peak_freq_hz))
     if len(v6) != 6 or len(p6) != 6: raise ValueError("vib_rms_deg và peak_freq_hz phải đủ 6 trục")
-    return _get_proto().vib_diag_payload(
-        shaper_mode=_clamp_int(shaper_mode, 0, 255), flags=_clamp_int(flags, 0, 255),
-        reserved=_clamp_int(reserved, 0, 65535), sample_count=int(sample_count) & 0xFFFFFFFF,
-        vib_rms_deg=v6, peak_freq_hz=p6,
-    )
-
+    return _get_proto().vib_diag_payload(shaper_mode=_clamp_int(shaper_mode, 0, 255), flags=_clamp_int(flags, 0, 255), reserved=_clamp_int(reserved, 0, 65535), sample_count=int(sample_count) & 0xFFFFFFFF, vib_rms_deg=v6, peak_freq_hz=p6,)
 def parse_vib_diag_payload(payload):
     """Giải mã payload 56B (hoặc tự bóc 8B header/CRC nếu truyền khung 64B) của RESP_VIB_DIAG (0xB3)."""
     return _get_proto().parse_vib_diag(payload)
-
 # 4..9. BIÊN DỊCH TRÌ HOÃN PEP 562 (COLD IMPORT < 5 MS)
 _EXT_SRC = r'''
 # --- 4. Toán học Input Shaper (Liên tục + ZSS Rời rạc + Fallback AUD-101/113) ---
@@ -895,7 +840,6 @@ class RealtimeVibrationMonitor:
     def compute_fft(self, *, fn1_hz=DEFAULT_FN1_HZ, fn2_hz=DEFAULT_FN2_HZ, fn3_hz=DEFAULT_FN3_HZ, min_freq_hz=0.5):
         return compute_vibration_fft_rms(list(self._t), list(self._q_step), list(self._q_enc), fn1_hz=fn1_hz, fn2_hz=fn2_hz, fn3_hz=fn3_hz, min_freq_hz=min_freq_hz)
 '''
-
 _EXT_DONE = False
 _EXT_LOCK = _allocate_lock()
 __all__ = [
@@ -910,12 +854,10 @@ __all__ = [
     "residual_vibration_pct", "compute_sensitivity_curve", "estimate_pose_modal_freqs",
     "BiquadNotchFilter", "AdaptiveNotchCascade", "shape_joint_trajectory", "analyze_velocity_resonance", "compute_vibration_fft_rms", "RealtimeVibrationMonitor",
 ]
-
 def __getattr__(name):
     if name in _V505_SSOT_KEYS:
         with _EXT_LOCK:
-            if name not in globals():
-                _load_v505_ssot()
+            if name not in globals(): _load_v505_ssot()
         return globals()[name]
     global _EXT_DONE
     if not _EXT_DONE:
@@ -927,6 +869,5 @@ def __getattr__(name):
                 _EXT_DONE = True
     if name in globals(): return globals()[name]
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 def __dir__():
     return sorted(set(globals().keys()) | set(__all__))

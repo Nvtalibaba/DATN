@@ -590,6 +590,31 @@ void lqr_enc_vib_set_catchup_hold_mask(uint8_t mask);
  */
 void lqr_enc_vib_get_glitch_hold(uint8_t out[LQR_ENC_VIB_AXES]);
 
+/**
+ * @brief Soft-stop tracking reset for stop_motion_hold_power() (v521 F51A-06).
+ *
+ * Aligns observer/shaper bumplessly and zeros w_trim_lpf/w_trim_int while preserving
+ * enc_alive_mask on healthy axes (enc_alive_mask &= ~enc_fault_mask), enc_fault_mask,
+ * enc_ever_alive_mask, and diagnostic error snapshot while drivers remain energized.
+ */
+void lqr_enc_vib_soft_stop_hold(const int32_t origin_steps[LQR_ENC_VIB_AXES],
+                                const int64_t enc_rel64[LQR_ENC_VIB_AXES]);
+
+/**
+ * @brief Query whether the Q31 input shaper is currently enabled (v522 independent of LQR mode).
+ *
+ * @return true iff VIB_FLAG_SHAPER is set and shaper_mode is in [VIB_MODE_ZV..VIB_MODE_2MODE].
+ */
+bool lqr_enc_vib_is_shaper_enabled(void);
+
+/**
+ * @brief Supply current hardware-accumulated trim steps (q_cmd_total - q_nom) for open-loop
+ *        shaper-only tracking (v522 mode=OFF + shaper=ON, 0 encoder dependency).
+ *
+ * Auto-clears internal validity flag after the next lqr_enc_vib_step_1khz() tick.
+ */
+void lqr_enc_vib_set_trim_consumed(const int32_t trim_consumed[LQR_ENC_VIB_AXES]);
+
 #ifdef __cplusplus
 }
 #endif

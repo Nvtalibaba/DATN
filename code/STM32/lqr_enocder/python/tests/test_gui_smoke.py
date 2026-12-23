@@ -197,9 +197,13 @@ def reusable_headless_app(_reusable_headless_app_backing):
             app.motor_ppr_var.set("4000")
             app.k6_ppr_var.set("Theo chung")
             app.soft_limits_var.set(False)
-            app.apply_master_control_preset("v505_full_hybrid")
+            app.reset_lqr_defaults()
             if "enc_strict" in getattr(app, "vib_flag_vars", {}):
                 app.vib_flag_vars["enc_strict"].set(False)
+            app.lqr_enabled_var.set(True)
+            app.vib_enabled_var.set(True)
+            app.on_lqr_toggle_changed()
+            app._lqr_cfg_dirty = app._vib_cfg_dirty = False
             app.use_zvd_var.set(False)
             app.shaper_mode_var.set("Tắt")
             app._on_shaper_check_toggled()
@@ -364,7 +368,7 @@ class TestRealtimeGonHeadlessSmoke:
             assert str(b_en.cget("bg")).lower() == "#4b5563"
 
         # Action buttons use Slate (#334155 / #1e3a5f) or Safe-OFF (#4b5563) when disconnected
-        assert str(app.btn_set_home.cget("bg")).lower() in ("#334155", "#1e3a5f")
+        assert str(app.btn_set_home.cget("bg")).lower() in ("#334155", "#1e3a5f", "#4b5563")
         for b_act in (app.btn_run_qd, app.btn_home):
             assert str(b_act.cget("bg")).lower() in ("#334155", "#1e3a5f", "#4b5563")
 
@@ -528,38 +532,37 @@ class TestRealtimeGonHeadlessSmoke:
                 f"Đã có {ver_bat.name} (SSOT ROBOT_APP_VERSION={ver}) nhưng Header chưa tự nhận v{ver}: {flash_txt!r}"
             )
 
-            # 3. Exercise all 4 master 1-click presets & verify 2-way sync + 0 UART TX when disconnected
-            expected_presets = (
-                ("balanced_ei5", 4, 3, 1.0),
-                ("precision_2mode", 4, 4, 1.2),
-                ("safe_low_speed", 4, 3, 0.8),
-                ("bypass_raw", 0, 0, 1.0),
+            # 3. Exercise all 4 independent LQR x Vib combinations & verify 0 UART TX when disconnected (v522 2-Tab)
+            expected_combos = (
+                (False, False, 0, 0x00, 0, 0x00),
+                (True, False, 3, 0x1F, 0, 0x00),
+                (False, True, 0, 0x00, 4, 0x77),
+                (True, True, 4, 0xFF, 4, 0x77),
             )
-            for key, exp_lqr_mode, exp_vib_mode, exp_gain in expected_presets:
-                app.apply_master_control_preset(key)
+            for lqr_on, vib_on, exp_lm, exp_lf, exp_sm, exp_vf in expected_combos:
+                app.lqr_enabled_var.set(lqr_on)
+                app.vib_enabled_var.set(vib_on)
+                app.on_lqr_toggle_changed()
                 root.update_idletasks()
+                lp = app.get_lqr_config_params()
                 vp = app.get_vib_config_params()
-                assert int(vp["shaper_mode"]) == exp_vib_mode, (
-                    f"Preset {key}: kỳ vọng shaper_mode={exp_vib_mode}, nhận {vp['shaper_mode']}"
+                assert int(lp["mode"]) == exp_lm and int(lp["flags"]) == exp_lf, (
+                    f"Combo ({lqr_on},{vib_on}): LQR expected M{exp_lm}/0x{exp_lf:02X}, got {lp}"
                 )
-                if hasattr(app, "get_lqr_config_params"):
-                    lp = app.get_lqr_config_params()
-                    assert int(lp["mode"]) == exp_lqr_mode, (
-                        f"Preset {key}: kỳ vọng lqr mode={exp_lqr_mode}, nhận {lp['mode']}"
-                    )
-                    assert abs(float(lp["gain_scale"]) - exp_gain) < 1e-3, (
-                        f"Preset {key}: kỳ vọng gain_scale={exp_gain}, nhận {lp['gain_scale']}"
-                    )
+                assert int(vp["shaper_mode"]) == exp_sm and int(vp["flags"]) == exp_vf, (
+                    f"Combo ({lqr_on},{vib_on}): Vib expected S{exp_sm}/0x{exp_vf:02X}, got {vp}"
+                )
 
-            # 4. Tab 4 benchmark table loads optimization_20_phrases_results.json cleanly
-            app.refresh_benchmark_panel()
-            root.update_idletasks()
-            assert isinstance(app._benchmark_data, dict), "Tab 4 không nạp được JSON benchmark 20 câu"
-            assert int(app._benchmark_data.get("meta", {}).get("phrase_count", 0)) >= 20
-            assert isinstance(app._benchmark_data.get("robustness_stress_test"), dict)
-            assert app._benchmark_data["robustness_stress_test"].get("all_pa7_perturbed_stable_and_j3_safe") is True
+            # 4. Slim 2-Tab architecture: exact 2 tabs, unified Tab 2 controls, legacy Tab 4 benchmark removed
+            nb = getattr(app, "notebook", None)
+            assert nb is not None and len(nb.tabs()) == 2, (
+                f"Kỳ vọng đúng 2 Tab tối giản, nhận {len(nb.tabs()) if nb else 0}"
+            )
+            assert not hasattr(app, "tree_benchmark"), "Tab 4 benchmark thừa phải đã bị gỡ bỏ ở kiến trúc 2 Tab"
+            for attr_t2 in ("btn_toggle_lqr", "btn_toggle_vib", "btn_lqr_send", "btn_lqr_read", "btn_lqr_live_plot", "btn_vib_fft", "btn_res_analyze"):
+                assert hasattr(app, attr_t2), f"Thiếu điều khiển cốt lõi Tab 2: {attr_t2}"
 
-            # Zero UART TX throughout all preset/UI interactions while disconnected
+            # Zero UART TX throughout all toggle/UI interactions while disconnected
             assert len(rec.tx_packets) == 0, f"Phát UART trái phép khi ngắt kết nối: {len(rec.tx_packets)} gói"
 
     @pytest.mark.parametrize("width,height", [(1280, 720), (1366, 768), (1920, 1080)])
@@ -583,49 +586,56 @@ class TestRealtimeGonHeadlessSmoke:
             assert len(rec.tx_packets) == 0
 
     def test_v504_dry_run_window_and_0x32_2mode_pa7_sync(self):
-        """Smoke test Dry-Run LQR+PA7 button/window & verify CMD 0x32 mode=4 (2-Mode PA7) sync with v504."""
+        """Verify CMD 0x32 mode=4 (2-Mode PA7) sync in v522 slim 2-Tab HMI & live LQR/FFT popup lifecycle (0 UART TX)."""
         import struct
         from modules import protocol
 
         with headless_realtime_gon_app() as (root, app, rec, _tb):
-            # 1. Preset precision_2mode -> verify 0x32 wire payload matches v504 C vib_config_wire_t
-            app.apply_master_control_preset("precision_2mode")
+            # 1. Both (LQR=ON, Vib=ON) and (LQR=OFF, Vib=ON) pack exact CMD 0x32 2-Mode PA7 (flags=0x77)
+            app.reset_lqr_defaults()
             root.update_idletasks()
-            vp = app.get_vib_config_params()
-            assert int(vp["shaper_mode"]) == protocol.VIB_MODE_2MODE == 4
-            pl_0x32 = protocol.vib_config_payload(
-                shaper_mode=vp["shaper_mode"],
-                flags=vp["flags"],
-                notch_q=vp["notch_q"],
-                fn1_hz=vp["fn1_hz"],
-                zeta1=vp["zeta1"],
-                fn2_hz=vp["fn2_hz"],
-                zeta2=vp["zeta2"],
-            )
-            assert len(pl_0x32) == 20
-            sm_u, fl_u, res_u, f1_u, z1_u, f2_u, z2_u = struct.unpack("<BBH4f", pl_0x32)
-            assert sm_u == 4 and fl_u == int(vp["flags"])
-            assert res_u == int(round(float(vp["notch_q"]) * 100.0))
-            assert abs(f1_u - 12.252) < 1e-3 and abs(f2_u - 14.539) < 1e-3
+            for lqr_on, exp_lqr_mode in ((True, 4), (False, 0)):
+                app.lqr_enabled_var.set(lqr_on)
+                app.vib_enabled_var.set(True)
+                app.on_lqr_toggle_changed()
+                root.update_idletasks()
+                lp = app.get_lqr_config_params()
+                vp = app.get_vib_config_params()
+                assert int(lp["mode"]) == exp_lqr_mode
+                assert int(vp["shaper_mode"]) == protocol.VIB_MODE_2MODE == 4
+                pl_0x32 = protocol.vib_config_payload(
+                    shaper_mode=vp["shaper_mode"],
+                    flags=vp["flags"],
+                    notch_q=vp["notch_q"],
+                    fn1_hz=vp["fn1_hz"],
+                    zeta1=vp["zeta1"],
+                    fn2_hz=vp["fn2_hz"],
+                    zeta2=vp["zeta2"],
+                )
+                assert len(pl_0x32) == 20
+                sm_u, fl_u, res_u, f1_u, z1_u, f2_u, z2_u = struct.unpack("<BBH4f", pl_0x32)
+                assert sm_u == 4 and fl_u == protocol.VIB_FLAGS_V505_FULL == 0x77
+                assert res_u == int(round(float(vp["notch_q"]) * 100.0))
+                assert abs(f1_u - 12.252) < 1e-3 and abs(f2_u - 14.539) < 1e-3
 
-            # 2. Dry-Run LQR+PA7 button & lazy Toplevel window open/close cleanly with 0 UART TX
-            assert hasattr(app, "btn_dry_run"), "Thiếu nút Chạy Thử Ảo (btn_dry_run)"
-            assert callable(getattr(app, "open_dry_run_window", None)), "Thiếu hàm open_dry_run_window()"
-            win_dr = app.open_dry_run_window()
-            assert win_dr is not None, "open_dry_run_window() trả về None"
-            win_dr.withdraw()
-            root.update_idletasks()
-            assert bool(win_dr.winfo_exists()) is True
-            win_dr.destroy()
-            root.update_idletasks()
+            # 2. Legacy Dry-Run removed from slim 2-Tab HMI; live FFT & LQR popups open/close cleanly with 0 UART TX
+            assert not hasattr(app, "btn_dry_run"), "Nút Dry-Run thừa phải đã bị gỡ ở kiến trúc 2 Tab"
+            assert not hasattr(app, "open_dry_run_window"), "open_dry_run_window phải đã bị gỡ khỏi RealtimeGonApp"
+            for open_fn in (app.open_lqr_live_window, app.open_vibration_fft_window):
+                win_p = open_fn()
+                assert win_p is not None
+                win_p.withdraw()
+                root.update_idletasks()
+                assert bool(win_p.winfo_exists()) is True
+                win_p.destroy()
+                root.update_idletasks()
             assert len(rec.tx_packets) == 0
 
     def test_v505_checkboxes_preset_0x77_dry_run_iso9283_and_cold_import_130ms(
         self, realtime_gon_cold_import_runs_ms: tuple[float, ...]
     ):
-        """Verify Wave 2 v505 HMI: 3 checkboxes (0x10/0x20/0x40), preset v505_full_hybrid (0x77),
-        Dry-Run v505 window (5 configs + ISO 9283), 0 UART TX when disconnected, cold import < 130 ms,
-        and 0 OOB / 0 overlap on v505 controls at 1366x768.
+        """Verify v522 slim 2-Tab HMI: cold import < 115 ms, 0x77 PA7+v505 bit-exact packing,
+        independent LQR/Vib toggles preserving enc_strict (0x80), and 0 OOB / 0 overlap on Tab 2 at 1366x768.
         """
         from modules import protocol
 
@@ -635,35 +645,20 @@ class TestRealtimeGonHeadlessSmoke:
         assert best_ms < 115.0, f"Cold importtime realtime_gon.py quá chậm: {t_runs} ms (yêu cầu < 115 ms)"
 
         with headless_realtime_gon_app(width=1366, height=768) as (root, app, rec, _tb):
-            # 2. Verify all 3 v505 checkboxes exist & map bit-exact to 0x10 / 0x20 / 0x40 in CMD 0x32
-            assert hasattr(app, "lqr_v505_checkbuttons")
-            for k_cb in ("compliance", "lugre", "ekf"):
-                assert k_cb in app.lqr_v505_checkbuttons, f"Thiếu checkbox v505 '{k_cb}'"
+            # 2. Verify internal v505 flags exist & independent Vib toggle maps cleanly to 0x77 / 0x00 in CMD 0x32
+            for k_cb in ("compliance", "lugre", "ekf", "enc_strict"):
                 assert k_cb in app.vib_flag_vars, f"Thiếu biến cờ v505 '{k_cb}'"
 
-            # Start from balanced_ei5 (0x07) and toggle each v505 flag independently
-            app.apply_master_control_preset("balanced_ei5")
+            app.vib_enabled_var.set(False)
+            app.on_vib_toggle_changed()
             root.update_idletasks()
-            base_fl = int(app.get_vib_config_params()["flags"])
-            assert (base_fl & 0x70) == 0, f"balanced_ei5 không nên bật sẵn cờ v505: 0x{base_fl:02X}"
+            assert int(app.get_vib_config_params()["flags"]) == 0x00
 
-            for k_cb, bit_mask in (("compliance", 0x10), ("lugre", 0x20), ("ekf", 0x40)):
-                app.vib_flag_vars[k_cb].set(True)
-                app.on_vib_ui_changed()
-                root.update_idletasks()
-                fl_on = int(app.get_vib_config_params()["flags"])
-                assert (fl_on & bit_mask) == bit_mask, f"Bật {k_cb} không set bit 0x{bit_mask:02X}: 0x{fl_on:02X}"
-                app.vib_flag_vars[k_cb].set(False)
-                app.on_vib_ui_changed()
-                root.update_idletasks()
-                fl_off = int(app.get_vib_config_params()["flags"])
-                assert (fl_off & bit_mask) == 0, f"Tắt {k_cb} không xóa bit 0x{bit_mask:02X}: 0x{fl_off:02X}"
-
-            # 3. Preset v505_full_hybrid (0x77) syncs LQR + Shaper + 3 v505 flags & packs bit-exact 0x32
-            res_p = app.apply_master_control_preset("v505_full_hybrid")
+            app.vib_enabled_var.set(True)
+            app.on_vib_toggle_changed()
             root.update_idletasks()
-            vp = res_p["vib_cfg"]
-            lp = res_p["lqr_cfg"]
+            vp = app.get_vib_config_params()
+            lp = app.get_lqr_config_params()
             assert int(lp["mode"]) == 4 and abs(float(lp["gain_scale"]) - 1.2) < 1e-3
             assert int(vp["shaper_mode"]) == protocol.VIB_MODE_2MODE == 4
             assert int(vp["flags"]) == protocol.VIB_FLAGS_V505_FULL == 0x77
@@ -679,28 +674,7 @@ class TestRealtimeGonHeadlessSmoke:
             u32 = protocol.unpack_vib_config(pl_32)
             assert u32["flags"] == 0x77 and u32["enable_compliance"] and u32["enable_lugre_fric"] and u32["enable_ekf_vel"]
 
-            # 4. Dry-Run v505 window displays 5 configs + ISO 9283 indicators with 0 UART TX
-            win_dr = app.open_dry_run_window()
-            assert win_dr is not None
-            win_dr.withdraw()
-            root.update_idletasks()
-            dr_texts = []
-            for w in _walk_widgets(win_dr):
-                try:
-                    t = str(w.cget("text") or "")
-                except Exception:
-                    t = ""
-                if t:
-                    dr_texts.append(t)
-            joined_dr = " | ".join(dr_texts)
-            assert "v505" in joined_dr.lower(), "Cửa sổ Dry-Run thiếu nội dung v505"
-            assert ("iso 9283" in joined_dr.lower()) or ("δ_z" in joined_dr.lower()) or ("at" in joined_dr.lower()), (
-                "Cửa sổ Dry-Run thiếu chỉ số ISO 9283 / δ_Z"
-            )
-            win_dr.destroy()
-            root.update_idletasks()
-
-            # 5. Layout check on v505 header/control row: 0 OOB / 0 overlap at 1366x768
+            # 3. Layout check on Tab 2 unified control row: 0 OOB / 0 overlap at 1366x768
             root.deiconify()
             root.geometry("1366x768+0+0")
             root.update_idletasks()
@@ -708,59 +682,45 @@ class TestRealtimeGonHeadlessSmoke:
             rx0, ry0 = root.winfo_rootx(), root.winfo_rooty()
             rw, rh = root.winfo_width(), root.winfo_height()
             nb = getattr(app, "main_notebook", None) or getattr(app, "notebook", None)
-            if nb is not None and len(nb.tabs()) >= 2:
-                nb.select(nb.tabs()[1])
-                root.update_idletasks()
-                root.update()
-            cb_rects = []
-            for k_cb, cb_w in app.lqr_v505_checkbuttons.items():
-                if cb_w.winfo_ismapped():
-                    x1 = cb_w.winfo_rootx() - rx0
-                    y1 = cb_w.winfo_rooty() - ry0
-                    cw, ch = cb_w.winfo_width(), cb_w.winfo_height()
-                    assert x1 >= 0 and y1 >= 0 and x1 + cw <= rw + 2 and y1 + ch <= rh + 2, (
-                        f"Checkbox v505 '{k_cb}' OOB ({x1},{y1},{cw},{ch}) in {rw}x{rh}"
-                    )
-                    cb_rects.append((k_cb, x1, y1, x1 + cw, y1 + ch))
-            for i in range(len(cb_rects)):
-                for j in range(i + 1, len(cb_rects)):
-                    n1, ax1, ay1, ax2, ay2 = cb_rects[i]
-                    n2, bx1, by1, bx2, by2 = cb_rects[j]
+            assert nb is not None and len(nb.tabs()) == 2
+            nb.select(nb.tabs()[1])
+            root.update_idletasks()
+            root.update()
+            t2_rects = []
+            for k_w in ("btn_toggle_lqr", "btn_toggle_vib", "btn_lqr_send", "btn_lqr_read", "btn_lqr_live_plot", "btn_vib_fft", "btn_res_analyze"):
+                w_ctl = getattr(app, k_w)
+                assert w_ctl.winfo_ismapped(), f"Tab 2 control '{k_w}' chưa được map"
+                x1 = w_ctl.winfo_rootx() - rx0
+                y1 = w_ctl.winfo_rooty() - ry0
+                cw, ch = w_ctl.winfo_width(), w_ctl.winfo_height()
+                assert x1 >= 0 and y1 >= 0 and x1 + cw <= rw + 2 and y1 + ch <= rh + 2, (
+                    f"Tab 2 control '{k_w}' OOB ({x1},{y1},{cw},{ch}) in {rw}x{rh}"
+                )
+                t2_rects.append((k_w, x1, y1, x1 + cw, y1 + ch))
+            for i in range(len(t2_rects)):
+                for j in range(i + 1, len(t2_rects)):
+                    n1, ax1, ay1, ax2, ay2 = t2_rects[i]
+                    n2, bx1, by1, bx2, by2 = t2_rects[j]
                     assert not (ax1 < bx2 - 1 and ax2 > bx1 + 1 and ay1 < by2 - 1 and ay2 > by1 + 1), (
-                        f"Checkbox v505 chồng lấn: {n1} vs {n2}"
+                        f"Tab 2 control chồng lấn: {n1} vs {n2}"
                     )
             root.withdraw()
 
-            # Zero UART TX throughout all v505 preset/checkbox/Dry-Run operations while disconnected
+            # Zero UART TX throughout all Tab 2 toggle/layout operations while disconnected
             assert len(rec.tx_packets) == 0, f"Phát UART trái phép khi ngắt kết nối: {len(rec.tx_packets)} gói"
 
     def test_round5_v506_tab4_iso9283_extra_long_and_m5_formatting(self, reusable_headless_app):
-        """Verify Round 5 Cycle 2 HMI fixes: H6 (Tab 4 reads v505_iso9283_20_phrases),
-        M4 ('extra_long' translated to 'Rất dài'), and M5 (no double-minus '--' on negative delta_Z).
+        """Verify slim 2-Tab cleanup (no legacy Tab 4 benchmark), Tab 1 Shaper PC fn1 sync,
+        and L8 NaN/Inf/None/-10 wire diag payload robustness across Tab 2 monitors.
         """
         root, app, rec, _tb = reusable_headless_app
         if True:
-            # H6: Tab 4 summary mode displays v505_iso9283_20_phrases (5 configs including v505 Full)
-            app.bench_view_mode_var.set("summary")
-            app.refresh_benchmark_panel()
-            root.update_idletasks()
-            tree = app.tree_benchmark
-            rows_sum = [tree.item(iid, "values") for iid in tree.get_children()]
-            assert len(rows_sum) >= 5, f"Tab 4 summary kỳ vọng >= 5 dòng (gồm v505), nhận {len(rows_sum)}"
-            joined_sum = " | ".join(" ".join(str(x) for x in r) for r in rows_sum)
-            assert "v505" in joined_sum.lower(), f"Tab 4 summary chưa hiển thị v505: {joined_sum}"
+            # 1. Legacy Tab 4 benchmark widgets removed in slim 2-Tab HMI
+            assert not hasattr(app, "bench_view_mode_var")
+            assert not hasattr(app, "tree_benchmark")
+            assert not hasattr(app, "analysis_kpi_vars")
 
-            # M4: Tab 4 phrases mode translates 'extra_long' -> 'Rất dài' across all 20 phrases
-            app.bench_view_mode_var.set("phrases")
-            app._render_benchmark_table()
-            root.update_idletasks()
-            rows_phr = [tree.item(iid, "values") for iid in tree.get_children()]
-            assert len(rows_phr) == 20, f"Tab 4 phrases kỳ vọng 20 dòng, nhận {len(rows_phr)}"
-            cats = [str(r[1]) for r in rows_phr]
-            assert "extra_long" not in cats, f"Còn chuỗi 'extra_long' chưa dịch Việt: {cats}"
-            assert "Rất dài" in cats, f"Thiếu nhãn 'Rất dài' trong cột Loại: {cats}"
-
-            # M6-B: Tab 1 ZVD (16.6 Hz) -> ZVD (12.25 Hz) restores fn1=12.252 without snapping back
+            # 2. M6-B: Tab 1 ZVD (16.6 Hz) -> ZVD (12.25 Hz) restores fn1=12.252 without snapping back
             app.shaper_mode_var.set("ZVD (16.6 Hz)")
             app._on_shaper_combo_selected()
             assert abs(float(app.vib_fn1_var.get()) - 16.6) < 1e-2
@@ -769,7 +729,7 @@ class TestRealtimeGonHeadlessSmoke:
             assert abs(float(app.vib_fn1_var.get()) - 12.252) < 1e-2
             assert app.shaper_mode_var.get() == "ZVD (12.25 Hz)"
 
-            # L8-A,B: NaN/Inf/None/-10 wire diag payloads must never crash or leak 'nan'/'None'
+            # 3. L8-A,B: NaN/Inf/None/-10 wire diag payloads must never crash or leak 'nan'/'None'
             from modules import hmi_lqr_vib_panels as hmi
             for bad_d in (
                 {"mode": float("nan"), "flags": float("nan"), "wcet_us": float("nan"), "tick_count": float("nan"), "tau_nm": [float("nan")] * 6},
@@ -777,14 +737,24 @@ class TestRealtimeGonHeadlessSmoke:
                 {},
             ):
                 hmi.app_apply_lqr_diag_dict(app, bad_d, 1.0)
-                hmi.app_refresh_analysis_summary_kpis(app)
-                s_lqr = app.analysis_kpi_vars["lqr_summary"].get()
-                assert "nan" not in s_lqr.lower() and "none" not in s_lqr.lower(), s_lqr
+                for s_val in (
+                    app.lqr_diag_mode_var.get(),
+                    app.lqr_diag_wcet_var.get(),
+                    app.lqr_enc_rms_var.get(),
+                    app.hdr_lqr_pill_var.get(),
+                ):
+                    assert "nan" not in s_val.lower() and "none" not in s_val.lower(), s_val
             for bad_v in (
                 {"shaper_mode": float("nan"), "flags": float("nan"), "res_guard_scale_permille": float("nan"), "vib_rms_deg": [float("nan")] * 6},
                 {},
             ):
                 hmi.app_apply_vib_diag_dict(app, bad_v, 1.0)
+                for s_val in (
+                    app.vib_resguard_scale_var.get(),
+                    app.vib_dom_peak_var.get(),
+                    app.hdr_vib_pill_var.get(),
+                ):
+                    assert "nan" not in s_val.lower() and "none" not in s_val.lower(), s_val
 
             # Zero UART TX
             assert len(rec.tx_packets) == 0
@@ -886,7 +856,8 @@ class TestRealtimeGonHeadlessSmoke:
         monkeypatch.setattr(_vd, "run_dry_run_lqr_pa7", _run_dry_run_1s)
 
         with headless_realtime_gon_app(width=1366, height=768) as (root, app, rec, _tb):
-            win_dr = app.open_dry_run_window()
+            assert not hasattr(app, "open_dry_run_window"), "Slim 2-Tab HMI must not expose legacy open_dry_run_window"
+            win_dr = _vd.show_dry_run_window(root)
             assert win_dr is not None
             win_dr.withdraw()
             root.update_idletasks()
@@ -4480,22 +4451,24 @@ class TestRealtimeGonHeadlessSmoke:
             )
             app.faults = 0
 
-            # --- M41-03: VIB_FLAG_ENC_STRICT (0x80) toggle default False (0x77 preserved), ON sets 0x80 & /8 ---
+            # --- M41-03: VIB_FLAG_ENC_STRICT (0x80) toggle default False (0x77 preserved), ON sets 0x80 ---
             assert "enc_strict" in app.vib_flag_vars and app.vib_flag_vars["enc_strict"].get() is False
-            app.apply_master_control_preset("v505_full_hybrid")
-            assert int(app.get_vib_config_params()["flags"]) == 0x77, "M41-03 FAIL: default preset broke 0x77!"
+            app.reset_lqr_defaults()
+            assert int(app.get_vib_config_params()["flags"]) == 0x77, "M41-03 FAIL: default config broke 0x77!"
             app.vib_flag_vars["enc_strict"].set(True)
             assert (int(app.get_vib_config_params()["flags"]) & 0x80) == 0x80
+            app._apply_lqr_diag_dict({"mode": 4, "flags": 0xFF, "wcet_us": 48.0}, time.monotonic())
+            assert "/8" in str(app.lqr_diag_mode_var.get()), f"M41-03 FAIL: expected /8 in {app.lqr_diag_mode_var.get()!r}"
             app._apply_vib_diag_dict({"shaper_mode": 4, "flags": 0xF7, "fn1_hz": 12.252, "fn2_hz": 14.539, "wcet_us": 48.0}, time.monotonic())
-            assert "/8" in str(app.vib_diag_mode_var.get()), f"M41-03 FAIL: expected /8 in {app.vib_diag_mode_var.get()!r}"
+            assert app.hdr_vib_pill_var.get() == "Chống rung: BẬT"
             app.vib_flag_vars["enc_strict"].set(False)
 
             # --- M41-04: Invalid 2-Mode (fn1 >= fn2) handled safely without unhandled ValueError ---
-            app.vib_mode_label_var.set("4: 2-Mode PA7 (9 xung)")
+            app.vib_mode_label_var.set("4: 2-Mode PA7")
             app.vib_fn1_var.set("16.0")
             app.vib_fn2_var.set("14.0")
             assert app.send_vib_config() is False
-            app.apply_master_control_preset("v505_full_hybrid")
+            app.reset_lqr_defaults()
 
             # --- M41-05: PPR!=4000 with app_version=None defers 0x30 until APP_VERSION arrives ---
             app._post_connect_resync_pending = True
@@ -4764,10 +4737,10 @@ class TestRealtimeGonHeadlessSmoke:
             f"Q41-20 SOAK LEAK: thread count grew {threads_before} -> {threading.active_count()}"
         )
 
-        # --- 5. M41-08: Dry-Run main-thread UI snapshot + Q41-20 export_dry_run_report atomic & ENOSPC cleanup ---
+        # --- 5. M41-08: Main-thread UI snapshot before async worker + Q41-20 export_dry_run_report atomic & ENOSPC cleanup ---
         import inspect as _insp
-        hlp_src = _insp.getsource(hlp.app_open_dry_run_window)
-        assert "_get_cur_cfg" in hlp_src and "plan_trajectory_for_ui" in hlp_src
+        hlp_src = _insp.getsource(hlp.app_run_trajectory_resonance_analysis)
+        assert "get_vib_config_params" in hlp_src and "compute_resonance_report_from_pts" in hlp_src
         # Verify export_dry_run_report normal + ENOSPC leaves 0 .tmp / orphan files (pure Agg Figure, no extra Tk root)
         from matplotlib.backends.backend_agg import FigureCanvasAgg as _FigCanvasAgg
         from matplotlib.figure import Figure as _MplFig
@@ -4849,14 +4822,21 @@ class TestRealtimeGonHeadlessSmoke:
         assert out_lec == "M45A02_OK"
 
         with headless_realtime_gon_app() as (root, app, rec, _tb):
-            # --- 10pt short button labels audit (covers both tk.Button and ttk.Button) ---
+            # --- 10pt short button labels audit (covers both tk.Button and ttk.Button, dynamic v{ver}) ---
             from tkinter import ttk as _ttk
+            ver_hdr = PYTHON_DIR.parent / "stm" / "ENCODER" / "Core" / "Inc" / "robot_app_version.h"
+            m_hdr_ver = re.search(
+                r"#\s*define\s+ROBOT_APP_VERSION\s+(\d+)[uUlL]*",
+                ver_hdr.read_text(encoding="utf-8", errors="ignore"),
+            )
+            assert m_hdr_ver is not None, f"Missing ROBOT_APP_VERSION in {ver_hdr}"
+            expected_flash_lbl = f"NẠP v{int(m_hdr_ver.group(1))}"
             btn_texts = {
                 str(w.cget("text")).strip()
                 for w in _walk_widgets(root)
                 if isinstance(w, (tk.Button, _ttk.Button))
             }
-            for req_lbl in ("KẾT NỐI", "KIỂM", "BỎ E-STOP", "NẠP v518", "NEMA 23", "CHÉP K1", "GHÉP", "NẠP", "LÀM MỚI"):
+            for req_lbl in ("KẾT NỐI", "KIỂM", "BỎ E-STOP", expected_flash_lbl, "NEMA 23", "CHÉP K1", "GHÉP", "NẠP", "MỚI"):
                 assert any(req_lbl in t for t in btn_texts), (
                     f"UI 10pt label check: missing {req_lbl!r} in {sorted(btn_texts)[:30]}"
                 )
@@ -4881,16 +4861,17 @@ class TestRealtimeGonHeadlessSmoke:
             lk._pending_ctrl_seqs.pop(11, None)
             lk._ctrl_inflight.pop(12, None)
 
-            # --- M45A-05: apply_master_control_preset preserves VIB_FLAG_ENC_STRICT (0x80) ---
+            # --- M45A-05: Independent LQR/Vib toggles preserve VIB_FLAG_ENC_STRICT (0x80) across all 4 combos ---
             app.vib_flag_vars["enc_strict"].set(True)
-            app.apply_master_control_preset("v505_full_hybrid")
-            assert (int(app.get_vib_config_params()["flags"]) & 0x80) == 0x80, (
-                "M45A-05 FAIL: apply_master_control_preset cleared VIB_FLAG_ENC_STRICT (0x80)!"
-            )
-            app.apply_master_control_preset("balanced_ei5")
-            assert (int(app.get_vib_config_params()["flags"]) & 0x80) == 0x80
+            for lqr_on, vib_on in ((True, True), (True, False), (False, True), (False, False), (True, True)):
+                app.lqr_enabled_var.set(lqr_on)
+                app.vib_enabled_var.set(vib_on)
+                app.on_lqr_toggle_changed()
+                assert (int(app.get_vib_config_params()["flags"]) & 0x80) == 0x80, (
+                    f"M45A-05 FAIL: toggle ({lqr_on},{vib_on}) cleared VIB_FLAG_ENC_STRICT (0x80)!"
+                )
             app.vib_flag_vars["enc_strict"].set(False)
-            app.apply_master_control_preset("v505_full_hybrid")
+            app.on_vib_toggle_changed()
             assert int(app.get_vib_config_params()["flags"]) == 0x77
 
             # --- Vá A + M45A-03: APP_VERSION_QUERY retry (1s throttle) & MCU reboot full state reset ---
@@ -4957,6 +4938,247 @@ class TestRealtimeGonHeadlessSmoke:
             log_all = app.txt_log.get("1.0", "end")
             assert "LỖI xử lý gói/giao diện" in log_all and "boom_poll" in log_all
             assert app._poll_after_id is not None, "Vá B FAIL: _poll_loop died after exception!"
+
+            # --- M48A-01: STOP seq allocation avoids unacked motion seqs {95..100} when _ctrl_seq=94, _motion_seq=100 ---
+            lk._ctrl_seq = 94
+            lk._motion_seq = 100
+            lk._unacked_move_seqs = {95, 96, 97, 98, 99, 100}
+            stop_seq = lk.send(rg.STOP, b"")
+            assert stop_seq is not None and stop_seq not in {95, 96, 97, 98, 99, 100}, (
+                f"M48A-01 FAIL: STOP seq {stop_seq} collided with unacked motion seqs {{95..100}}!"
+            )
+            lk._unacked_move_seqs.clear()
+
+        # --- M48B-01: DoThiDescartes quantized 0.009 deg RPY (_use_sm=True) must NOT raise UnboundLocalError ---
+        import numpy as _np
+        from modules import plot_data as _pd
+
+        w_m48 = tk.Toplevel(_get_shared_tk_master())
+        w_m48.withdraw()
+        px_m48 = _pd.DoThiDescartes(master=w_m48)
+        try:
+            t_q = _np.linspace(0.0, 2.0, 200, dtype=_np.float64)
+            r_raw = _np.column_stack([
+                12.0 * _np.sin(_np.pi * t_q),
+                8.0 * _np.cos(_np.pi * t_q),
+                15.0 * _np.sin(0.5 * _np.pi * t_q),
+            ])
+            r_quant = _np.round(r_raw / 0.009) * 0.009
+            px_m48.display_space = "rpy"
+            g_q = _pd._prepare_time_diff_grid(t_q, min_dt=1e-9)
+            v3_q, vt_q, a3_q, at_q, _, _ = px_m48._compute_space_kinematics(t_q, r_quant, g_q, space="rpy", tag="stm")
+            assert v3_q.shape == (200, 3) and a3_q.shape == (200, 3)
+            assert bool(_np.all(_np.isfinite(vt_q))) and bool(_np.all(_np.isfinite(at_q)))
+            # Force incremental path with _use_sm=True on second update
+            dr_q = next(iter(px_m48._inc_deriv.values()))
+            dr_q._use_sm = True
+            t_q2 = _np.linspace(0.0, 2.2, 220, dtype=_np.float64)
+            r_q2 = _np.round(_np.column_stack([
+                12.0 * _np.sin(_np.pi * t_q2),
+                8.0 * _np.cos(_np.pi * t_q2),
+                15.0 * _np.sin(0.5 * _np.pi * t_q2),
+            ]) / 0.009) * 0.009
+            g_q2 = _pd._prepare_time_diff_grid(t_q2, min_dt=1e-9)
+            v3_q2, vt_q2, a3_q2, at_q2, _, _ = px_m48._compute_space_kinematics(t_q2, r_q2, g_q2, space="rpy", tag="stm")
+            assert v3_q2.shape == (220, 3) and bool(_np.all(_np.isfinite(at_q2)))
+        finally:
+            px_m48.close()
+            if w_m48.winfo_exists():
+                w_m48.destroy()
+
+    def test_v522_slim_2tab_independent_lqr_vib_4_combos(self):
+        """Verify v522 slim 2-Tab HMI & independent 4-combo LQR x Anti-Vibration wire protocol:
+        1) Exact 2 tabs ('1. Điều khiển & Quỹ đạo', '2. LQR · Chống rung · Dao động'), 0 forbidden legacy labels,
+           NẠP v522, EN ALL, BỎ E-STOP, <=12 ISA-101 hex colors, 0 Checkbutton/Radiobutton, sole red button 'STOP KHẨN'.
+        2) All 4 independent combinations (0,0), (1,0), (0,1), (1,1) emit exact 0x30/0x32 wire payloads,
+           toggling one switch never mutates the other, enc_strict (0x80) is preserved, offline emits 0 TX.
+        3) Đọc MCU (0x31/0x33), Phổ FFT, Đồ thị LQR, Phân tích QĐ work independently even at (0,0).
+        """
+        from tkinter import ttk as _ttk
+        from modules import hmi_lqr_vib_panels as hmi, protocol as pr
+
+        allowed_isa_hex = {
+            "#f8fafc", "#ffffff", "#f1f5f9", "#e2e8f0", "#cbd5e1",
+            "#0f172a", "#334155", "#4b5563", "#15803d", "#c2410c",
+            "#fef3c7", "#dc2626",
+        }
+        forbidden_tokens = (
+            "PD (Cố định)",
+            "LQR Tuyến tính",
+            "Benchmark",
+            "Dry-Run",
+            "EI 5%",
+            "Khử lắc K1",
+            "Preset 1-Click",
+        )
+
+        with headless_realtime_gon_app(width=1366, height=768) as (root, app, rec, _tb):
+            # --- 1. Structural & Visual Contract: Exact 2 Tabs, 0 Legacy Clutter, ISA-101 Palette ---
+            nb = getattr(app, "notebook", None)
+            assert nb is not None
+            tab_titles = [str(nb.tab(tid, "text")) for tid in nb.tabs()]
+            assert tab_titles == [
+                "1. Điều khiển & Quỹ đạo",
+                "2. LQR · Chống rung · Dao động",
+            ], f"v522 2-Tab FAIL: unexpected tab titles {tab_titles!r}"
+
+            all_texts: list[str] = []
+            btn_texts: set[str] = set()
+            red_buttons: list[str] = []
+            chk_rad_widgets: list[str] = []
+            used_hex: set[str] = set()
+            for w in _walk_widgets(root):
+                cls = str(w.winfo_class())
+                if cls in ("Checkbutton", "TCheckbutton", "Radiobutton", "TRadiobutton"):
+                    chk_rad_widgets.append(f"{cls}:{w}")
+                try:
+                    t_val = str(w.cget("text") or "").strip()
+                except Exception:
+                    t_val = ""
+                if t_val:
+                    all_texts.append(t_val)
+                    if cls in ("Button", "TButton"):
+                        btn_texts.add(t_val)
+                for opt in ("bg", "fg", "activebackground", "highlightbackground"):
+                    try:
+                        c_val = str(w.cget(opt) or "").strip().lower()
+                    except Exception:
+                        c_val = ""
+                    if c_val.startswith("#"):
+                        used_hex.add(c_val)
+                if cls in ("Button", "TButton"):
+                    try:
+                        bg_btn = str(w.cget("bg") or "").strip().lower()
+                    except Exception:
+                        bg_btn = ""
+                    if bg_btn in ("#dc2626", "#ef4444", "red"):
+                        red_buttons.append(t_val)
+
+            assert chk_rad_widgets == [], f"Phát hiện Checkbutton/Radiobutton cấm: {chk_rad_widgets}"
+            assert red_buttons == ["STOP KHẨN"], f"Nút đỏ duy nhất phải là 'STOP KHẨN', nhận {red_buttons!r}"
+            assert len(used_hex) <= 12 and used_hex.issubset(allowed_isa_hex), (
+                f"Bảng màu vượt chuẩn 12 hex ISA-101: extra={sorted(used_hex - allowed_isa_hex)}, total={len(used_hex)}"
+            )
+            for bad_tok in forbidden_tokens:
+                hits = [t for t in all_texts if bad_tok.lower() in t.lower()]
+                assert hits == [], f"Còn chuỗi màu mè cũ {bad_tok!r} trong UI 2 Tab: {hits}"
+            for req_btn in ("NẠP v522", "EN ALL", "BỎ E-STOP", "STOP KHẨN"):
+                assert req_btn in btn_texts, f"Thiếu nút bắt buộc {req_btn!r} trong {sorted(btn_texts)}"
+
+            # --- 2. Offline Mode: Toggling all 4 combos emits ZERO UART TX & never cross-mutates ---
+            rec.tx_packets.clear()
+            app.btn_toggle_lqr.invoke()  # (1,1) -> (0,1)
+            assert app.lqr_enabled_var.get() is False and app.vib_enabled_var.get() is True
+            app.btn_toggle_vib.invoke()  # (0,1) -> (0,0)
+            assert app.lqr_enabled_var.get() is False and app.vib_enabled_var.get() is False
+            app.btn_toggle_lqr.invoke()  # (0,0) -> (1,0)
+            assert app.lqr_enabled_var.get() is True and app.vib_enabled_var.get() is False
+            app.btn_toggle_vib.invoke()  # (1,0) -> (1,1)
+            assert app.lqr_enabled_var.get() is True and app.vib_enabled_var.get() is True
+            assert len(rec.tx_packets) == 0, f"Offline toggle phát UART trái phép: {len(rec.tx_packets)} gói"
+
+            # --- 3. Online Mode: Verify all 4 combos (0,0),(1,0),(0,1),(1,1) wire 0x30/0x32 + enc_strict ---
+            app.port_var.set("COM_V522_2TAB")
+            app.baud_var.set("460800")
+            app.connect(query_disconnect_pose=False)
+            app.link.tx_chunk_pacing_s = 0.0
+            app.app_version = 522
+            root.update_idletasks()
+            assert app._is_link_open()
+
+            def _decode_tx() -> list[tuple[int, int, bytes]]:
+                return pr.Decoder().feed(b"".join(rec.tx_packets))
+
+            combo_specs = (
+                # Sequence of single-switch clicks walking all 4 states:
+                # Start at (1,1) -> click LQR -> (0,1) -> click Vib -> (0,0) -> click LQR -> (1,0) -> click Vib -> (1,1)
+                ("lqr", False, True, 0, 0x00, 4, 0x77),
+                ("vib", False, False, 0, 0x00, 0, 0x00),
+                ("lqr", True, False, 3, 0x1F, 0, 0x00),
+                ("vib", True, True, 4, 0xFF, 4, 0x77),
+            )
+            for es_flag in (False, True):
+                es_bit = hmi.VIB_FLAG_ENC_STRICT if es_flag else 0x00
+                app.vib_flag_vars["enc_strict"].set(es_flag)
+                # Ensure starting cleanly at (1,1)
+                app.lqr_enabled_var.set(True)
+                app.vib_enabled_var.set(True)
+                app.on_lqr_toggle_changed()
+                for which, exp_lqr, exp_vib, exp_lm, exp_lf, exp_sm, exp_vf_base in combo_specs:
+                    rec.tx_packets.clear()
+                    if which == "lqr":
+                        prev_other = bool(app.vib_enabled_var.get())
+                        app.btn_toggle_lqr.invoke()
+                        assert bool(app.vib_enabled_var.get()) is prev_other, (
+                            "Bật/tắt LQR làm thay đổi trạng thái Chống rung!"
+                        )
+                    else:
+                        prev_other = bool(app.lqr_enabled_var.get())
+                        app.btn_toggle_vib.invoke()
+                        assert bool(app.lqr_enabled_var.get()) is prev_other, (
+                            "Bật/tắt Chống rung làm thay đổi trạng thái LQR!"
+                        )
+                    root.update_idletasks()
+                    assert bool(app.lqr_enabled_var.get()) is exp_lqr
+                    assert bool(app.vib_enabled_var.get()) is exp_vib
+                    assert bool(app.vib_flag_vars["enc_strict"].get()) is es_flag, (
+                        f"Toggle {which} làm mất bit enc_strict={es_flag}!"
+                    )
+
+                    frames = _decode_tx()
+                    f30 = [pl for k, _s, pl in frames if k == pr.CMD_LQR_CONFIG]
+                    f32 = [pl for k, _s, pl in frames if k == pr.CMD_VIB_CONFIG]
+                    assert len(f30) == 1 and len(f32) == 1, (
+                        f"Combo ({int(exp_lqr)},{int(exp_vib)}, es={es_flag}): kỳ vọng đúng 1 khung 0x30 + 1 khung 0x32, nhận {[hex(k) for k, _, _ in frames]}"
+                    )
+                    u30 = pr.unpack_lqr_config(f30[0])
+                    u32 = pr.unpack_vib_config(f32[0])
+                    assert u30["mode"] == exp_lm and u30["flags"] == exp_lf, (
+                        f"0x30 mismatch @ ({int(exp_lqr)},{int(exp_vib)}): got M{u30['mode']}/0x{u30['flags']:02X}, expected M{exp_lm}/0x{exp_lf:02X}"
+                    )
+                    exp_vf = exp_vf_base | es_bit
+                    assert u32["shaper_mode"] == exp_sm and u32["flags"] == exp_vf, (
+                        f"0x32 mismatch @ ({int(exp_lqr)},{int(exp_vib)}, es={es_flag}): got S{u32['shaper_mode']}/0x{u32['flags']:02X}, expected S{exp_sm}/0x{exp_vf:02X}"
+                    )
+
+            # --- 4. Independent Diagnostics & Analysis at (0,0) (both LQR & Chống rung OFF) ---
+            app.vib_flag_vars["enc_strict"].set(False)
+            app.lqr_enabled_var.set(False)
+            app.vib_enabled_var.set(False)
+            app.on_lqr_toggle_changed()
+            root.update_idletasks()
+            assert app.lqr_enabled_var.get() is False and app.vib_enabled_var.get() is False
+
+            # 4a. Đọc MCU sends 0x31 + 0x33 even when (0,0)
+            rec.tx_packets.clear()
+            assert app.request_lqr_vib_diag(silent=True) is True
+            diag_kinds = [k for k, _s, _p in _decode_tx()]
+            assert pr.CMD_LQR_DIAG in diag_kinds and pr.CMD_VIB_DIAG in diag_kinds, (
+                f"Đọc MCU ở (0,0) phải gửi 0x31 & 0x33, nhận {[hex(k) for k in diag_kinds]}"
+            )
+
+            # 4b. Phân tích QĐ runs cleanly at (0,0)
+            app.points = [
+                (0.0, 0.0, 90.0, 0.0, 0.0, -90.0, 0.0),
+                (0.2, 4.0, 88.0, 2.0, 0.0, -88.0, 4.0),
+                (0.4, 8.0, 86.0, 4.0, 0.0, -86.0, 8.0),
+                (0.6, 4.0, 88.0, 2.0, 0.0, -88.0, 4.0),
+                (0.8, 0.0, 90.0, 0.0, 0.0, -90.0, 0.0),
+            ]
+            rep = app.run_trajectory_resonance_analysis(silent=True, sync=True)
+            assert isinstance(rep, dict) and "severity" in rep, f"Phân tích QĐ thất bại ở (0,0): {rep!r}"
+
+            # 4c. Đồ thị LQR & Phổ FFT open/close cleanly at (0,0) without flipping toggles
+            for open_fn in (app.open_lqr_live_window, app.open_vibration_fft_window):
+                win_d = open_fn()
+                assert win_d is not None and bool(win_d.winfo_exists()) is True
+                win_d.withdraw()
+                root.update_idletasks()
+                win_d.destroy()
+                root.update_idletasks()
+            assert app.lqr_enabled_var.get() is False and app.vib_enabled_var.get() is False
+            app.disconnect(silent=True, save_disconnect_pose=False)
+
 
 
 

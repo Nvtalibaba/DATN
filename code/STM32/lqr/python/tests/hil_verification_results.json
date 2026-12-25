@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "port": "COM8",
+    "baudrate": 460800,
+    "started_utc": "2026-12-24T09:09:15.226937+00:00",
+    "final_safe_status": {
+      "brake_released": false,
+      "driver_mask": 0,
+      "bench_output_mode": 0,
+      "armed": false,
+      "on_enabled": false,
+      "queued": 0,
+      "estop_tripped": true,
+      "alarm_bypassed": false,
+      "estop_bypass": false
+    },
+    "finished_utc": "2026-12-24T09:09:18.211427+00:00",
+    "decoder_summary": {
+      "bad": 3,
+      "crc_errors": 0,
+      "bad_length": 0,
+      "resync_count": 1
+    },
+    "retry_stats": {
+      "cmd_retries_total": 4,
+      "tx_chunk_bytes": 32,
+      "tx_chunk_pace_ms": 2.0
+    },
+    "firmware_bin_sha256": "C8E897373644CF72C8724F1BC0C9D502262DBFC9CC76FDE936075C70C3770690",
+    "firmware_bin_size_bytes": 175424
+  },
+  "tests": {},
+  "firmware_bin_sha256": "C8E897373644CF72C8724F1BC0C9D502262DBFC9CC76FDE936075C70C3770690",
+  "hil_all_pass": false
+}

@@ -23,8 +23,8 @@ FONT_UI_BOLD = (UI_FONT_FAMILY, UI_FONT_SIZE, "bold")
 FONT_UI_SM = (UI_FONT_FAMILY, 9)
 FONT_UI_SM_BOLD = (UI_FONT_FAMILY, 9, "bold")
 FONT_KPI_VAL = (UI_FONT_FAMILY, 11, "bold")
-# Mặc định đồng bộ 1:1 với thong_so_nhung_stm32.json (PA7) & CMD 0x32 (v505)
-PA7_FN1_HZ, PA7_ZETA1, PA7_FN2_HZ, PA7_ZETA2 = 12.252, 0.035, 14.539, 0.035
+# Mặc định đồng bộ 1:1 với thông số đo thực nghiệm robot thật (fn1=7.50, fn2=10.20 Hz) & CMD 0x32 (v2_5)
+PA7_FN1_HZ, PA7_ZETA1, PA7_FN2_HZ, PA7_ZETA2 = 7.50, 0.035, 10.20, 0.035
 PA7_FN3_HZ, PA7_NOTCH_Q = 25.790, 4.5
 VIB_FLAG_NOTCH, VIB_FLAG_SHAPER, VIB_FLAG_RES_GUARD, VIB_FLAG_ADAPTIVE = 0x01, 0x02, 0x04, 0x08
 VIB_FLAG_COMPLIANCE, VIB_FLAG_LUGRE_FRIC, VIB_FLAG_EKF_VEL, VIB_FLAG_ENC_STRICT = 0x10, 0x20, 0x40, 0x80
@@ -59,6 +59,29 @@ def format_du_lieu_test_label(filename):
         return f"[{cat}] {m.group(1)} · {m.group(3).replace('_', ' ').strip().upper()}"
     m2 = re.match(r"^(\d+)[_\-\s]+(.+)$", stem)
     return f"[Mẫu] {m2.group(1)} · {m2.group(2).replace('_', ' ').strip().upper()}" if m2 else f"[Mẫu] {stem.replace('_', ' ').strip()}"
+HMI_APP_VERSION_NUM = 2005
+def format_app_version(ver):
+    """Định dạng mã phiên bản uint16: >=1000 -> v{major}_{minor} (1000->v1_0, 2000->v2_0); <1000 -> v{n}."""
+    if ver is None or isinstance(ver, bool): return "—"
+    with suppress(TypeError, ValueError):
+        v = int(ver)
+        return f"v{v // 1000}_{v % 1000}" if v >= 1000 else f"v{v}"
+    return "—"
+def parse_app_version_tag(tag):
+    """Chuyển nhãn phiên bản sang uint16 ('v1_0'->1000, 'v1_9'->1009, 'v2_0'->2000, 'v527'->527)."""
+    if tag is None or isinstance(tag, bool): return None
+    if isinstance(tag, int): return tag if tag >= 0 else None
+    s = str(tag).strip().lower()
+    if m := re.fullmatch(r"v?(\d+)_(\d+)", s): return int(m.group(1)) * 1000 + int(m.group(2))
+    if m := re.fullmatch(r"v?(\d+)", s): return int(m.group(1))
+    return None
+def next_app_version(ver):
+    """Tăng 1 nấc đúng quy tắc v1_0..v1_9 -> v2_0 (mốc cũ <1000 chuyển lên 1000 = v1_0)."""
+    v = parse_app_version_tag(ver) if isinstance(ver, str) else (None if (ver is None or isinstance(ver, bool)) else int(ver))
+    if v is None or v < 1000: return 1000
+    maj, mn = v // 1000, v % 1000
+    return (maj * 1000 + mn + 1) if mn < 9 else (maj + 1) * 1000
+HMI_APP_VERSION = format_app_version(HMI_APP_VERSION_NUM)
 def _read_stm32_header_version_num(stm_dir):
     if not os.path.isfile(hdr_path := os.path.join(stm_dir, "Core", "Inc", "robot_app_version.h")): return None
     with suppress(OSError), open(hdr_path, "r", encoding="utf-8", errors="ignore") as fh:
@@ -68,17 +91,18 @@ def _read_stm32_header_version_num(stm_dir):
 def get_expected_stm32_version(base_python_dir):
     stm_dir = os.path.normpath(os.path.join(base_python_dir, "..", "stm", "ENCODER"))
     hv, (_, bt) = (_read_stm32_header_version_num(stm_dir) if os.path.isdir(stm_dir) else None), find_latest_stm32_flash_bat(base_python_dir)
-    bv = int(bt[1:]) if (bt and bt.startswith("v") and bt[1:].isdigit()) else None
+    bv = parse_app_version_tag(bt)
     return max(hv, bv) if (hv is not None and bv is not None) else (hv if hv is not None else bv)
 def find_latest_stm32_flash_bat(base_python_dir):
     if not os.path.isdir(stm_dir := os.path.normpath(os.path.join(base_python_dir, "..", "stm", "ENCODER"))): return (None, None)
     matched, canonical, fallback, hdr_ver = [], None, [], _read_stm32_header_version_num(stm_dir)
-    hdr_tag = f"v{hdr_ver}" if hdr_ver is not None else None
+    hdr_tag = format_app_version(hdr_ver) if hdr_ver is not None else None
     with suppress(OSError):
         for fn in os.listdir(stm_dir):
             if not (fl := fn.lower()).endswith(".bat"): continue
             fp = os.path.join(stm_dir, fn)
-            if m := re.match(r"^nap_code_lqr_v(\d+)([_-].*)?\.bat$", fl): matched.append((int(m.group(1)), 0 if m.group(2) else 1, f"v{int(m.group(1))}", fp))
+            if (m := re.match(r"^nap_code_lqr_v(\d+(?:_\d+)?)([_-].*)?\.bat$", fl)) and (mv := parse_app_version_tag(m.group(1))) is not None:
+                matched.append((mv, 0 if m.group(2) else 1, format_app_version(mv), fp))
             elif fl == "nap_code_lqr.bat": canonical = fp
             elif fl.startswith("nap_code") and "lqr" in fl: fallback.append(fp)
     if matched:
@@ -320,6 +344,8 @@ def configure_hmi_v2_styles(style_or_root, compact = False, *, compact_dpi = Non
     for b_nm, b_sp in btn_specs.items():
         _reg_btn(f"UI.{b_nm}.TButton", b_sp, pad_n)
         _reg_btn(f"UI.{b_nm}Compact.TButton", b_sp, pad_c)
+    tight_spec = (FONT_UI_SM if cd else FONT_UI, *btn_specs["Neutral"][1:])
+    _reg_btn("UI.NeutralTight.TButton", tight_spec, (2, 0) if hi_dpi else ((2, 1) if cd else (3, 2)))
     for leg_nm, ref_nm, is_c in (("TButton", "Neutral", False), ("Gon.TButton", "Neutral", False), ("Teal.TButton", "Neutral", False), ("Compact.TButton", "Neutral", True), ("Primary.TButton", "Primary", False), ("SoftStop.TButton", "Slate", False)): _reg_btn(leg_nm, btn_specs[ref_nm], pad_c if is_c else pad_n)
     inp_kw = {"font": FONT_UI, "fieldbackground": ISA_BG_CARD, "foreground": ISA_TEXT_PRIMARY, "bordercolor": ISA_BORDER_INPUT, "lightcolor": ISA_BORDER_INPUT, "darkcolor": ISA_BORDER_INPUT, "padding": (3, 0) if hi_dpi else ((4, 1) if cd else (5, 2))}
     style.configure("TEntry", selectbackground=ISA_ACCENT_SOFT, selectforeground=ISA_TEXT_PRIMARY, **inp_kw)
@@ -533,10 +559,10 @@ def build_top_header_bar(app, parent):
         app.diag_record_var = diag_v
     app.btn_diag_record = _pw(make_toggle_btn(right, "GHI LOG", diag_v, command=getattr(app, "_on_diag_record_toggled", None), text_on="● LƯU LOG", text_off="○ GHI LOG", role_on="success", role_off="neutral", tooltip="Ghi toàn bộ dữ liệu chẩn đoán (telemetry 100 Hz, đệm MCU, lỗi UART, phân đoạn PVT, LQR/rung, sự kiện truyền) ra 1 tệp .zip để kiểm tra nguyên nhân giật."), "left", (0, 4) if cd else (0, 6), fill="y")
     _, _bat_ver = find_latest_stm32_flash_bat(getattr(app, "_base_python_dir", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    flash_lbl = f"NẠP {_bat_ver}" if _bat_ver else "NẠP FW"
+    flash_lbl = f"NẠP {_bat_ver or HMI_APP_VERSION}"
     if (fv := getattr(app, "flash_btn_label_var", None)) is not None: fv.set(flash_lbl)
     btn_flash_kw = {"textvariable": fv} if fv is not None else {"text": flash_lbl}
-    app.btn_flash_stm32_hdr = app.btn_flash_v503_hdr = _pw(make_btn(right, command=getattr(app, "flash_stm32_latest", None) or app.flash_stm32_v503, role="neutral", tooltip="Nạp mã Firmware mới nhất xuống vi điều khiển STM32 qua ST-Link (tự ngắt COM; yêu cầu dừng robot, tắt ON và khóa phanh trước).", **btn_flash_kw), "left", (0, 4) if cd else (0, 8), fill="y")
+    app.btn_flash_stm32_hdr = app.btn_flash_v503_hdr = _pw(make_btn(right, command=getattr(app, "flash_stm32_latest", None) or app.flash_stm32_v503, role="neutral", tooltip="Nạp Firmware mới nhất xuống STM32 qua ST-Link (cứu hộ SWD 4 tầng 480→240→100 kHz, tự nới IWDG & xóa lỗi Flash ngay cả khi chip rớt/treo nạp dở; tự ngắt COM an toàn).", **btn_flash_kw), "left", (0, 4) if cd else (0, 8), fill="y")
     app.sep_hdr_flash_stop = _pw(ttk.Separator(right, orient="vertical"), "left", (0, 4) if cd else (0, 8), 1 if cd else 2, fill="y")
     app.btn_soft_stop_hdr = _pw(make_btn(right, "DỪNG LỆNH", app.pause_or_cancel_motion, role="slate"), "left", (0, 3) if cd else (0, 6), fill="y")
     from tkinter import font as _tkfont
@@ -547,28 +573,35 @@ def build_top_header_bar(app, parent):
     app.btn_estop_hdr = make_hw_btn(stop_bezel, "STOP KHẨN", app.emergency_stop, bg=ISA_ALARM_RED, active_bg=ISA_ALARM_DARK, padx=0, pady=0)
     app.btn_estop_hdr.pack(fill="both", expand=True, padx=1, pady=1)
     return bar
-def build_quick_compose_row(app, body, *, row = 2):
-    """Đưa Ghép chữ + Mẫu (du_lieu_test) thẳng vào lưới 3 cột `q3` của Card QUỸ ĐẠO (tự nạp khi chọn combobox, 0 nút thừa)."""
+def build_quick_compose_row(app, body, *, row = 2, include_import = False):
+    """Đưa cụm nguồn quỹ đạo (Ghép chữ nhanh + Mẫu / Nhập Excel) vào Card QUỸ ĐẠO thẳng cột nhãn & thẳng mép phải nút."""
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    py_r = (0, 2 if hi_dpi else (4 if cd else 5))
-    r2_l = _gw(ttk.Frame(body, style="Card.TFrame"), row, 0, "nsew", (0, 4), py_r, columnspan=2)
-    r2_l.columnconfigure(1, weight=1)
-    r2_l.rowconfigure(0, weight=1)
-    _gw(tk.Label(r2_l, text="Ghép chữ:", font=FONT_UI, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY, width=8, anchor="w"), 0, 0, "w", (0, 4))
-    app.ent_quick_text = _gw(ttk.Entry(r2_l, textvariable=app.quick_compose_text_var, width=10 if hi_dpi else 14, exportselection=0), 0, 1, "nsew")
+    py_r = (0, 2)
+    btn_min_w = 72 if cd else 64
+    r0_l = _gw(ttk.Frame(body, style="Card.TFrame"), row, 0, "nsew", 0, py_r)
+    r0_l.columnconfigure(1, weight=1)
+    r0_l.columnconfigure(2, weight=0, minsize=btn_min_w)
+    r0_l.rowconfigure(0, weight=1)
+    _gw(tk.Label(r0_l, text="Ghép chữ:", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY, width=8, anchor="w"), 0, 0, "w", (0, 4))
+    app.ent_quick_text = _gw(ttk.Entry(r0_l, textvariable=app.quick_compose_text_var, width=11 if hi_dpi else 13, exportselection=0), 0, 1, "nsew", (0, 4))
     app.ent_quick_text.bind("<Return>", lambda _e=None: app.compose_quick_vietnamese_text())
-    app.btn_quick_compose = _gw(make_btn(body, "GHÉP", app.compose_quick_vietnamese_text, role="primary", compact=cd), row, 2, "nsew", 0, py_r)
+    app.btn_quick_compose = _gw(make_btn(r0_l, "GHÉP", app.compose_quick_vietnamese_text, role="neutral", compact=True, width=8, tooltip="Ghép nhanh câu tiếng Việt thành quỹ đạo vẽ thư pháp."), 0, 2, "nsew", 0, 0)
+
     sample_labels = app._list_du_lieu_test_display_items()
     cnt_txt, cv = f"Mẫu ({len(sample_labels)}):", getattr(app, "test_samples_count_label_var", None)
     if cv is not None: cv.set(cnt_txt)
-    r3_l = _gw(ttk.Frame(body, style="Card.TFrame"), row + 1, 0, "nsew", 0, 0, columnspan=3)
-    r3_l.columnconfigure(1, weight=1)
-    r3_l.rowconfigure(0, weight=1)
-    app.lbl_test_samples_cnt = _gw(tk.Label(r3_l, font=FONT_UI, bg=ISA_BG_CARD, fg=ISA_TEXT_PRIMARY, width=8, anchor="w", **({"textvariable": cv} if cv is not None else {"text": cnt_txt})), 0, 0, "w", (0, 4))
+    r1_l = _gw(ttk.Frame(body, style="Card.TFrame"), row + 1, 0, "nsew", 0, py_r if include_import else 0)
+    r1_l.columnconfigure(1, weight=1)
+    if include_import:
+        r1_l.columnconfigure(2, weight=0, minsize=btn_min_w)
+    r1_l.rowconfigure(0, weight=1)
+    app.lbl_test_samples_cnt = _gw(tk.Label(r1_l, font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY, width=8, anchor="w", **({"textvariable": cv} if cv is not None else {"text": cnt_txt})), 0, 0, "w", (0, 4))
     if sample_labels and not app.test_sample_file_var.get(): app.test_sample_file_var.set(sample_labels[0])
-    app.cmb_test_samples = _gw(ttk.Combobox(r3_l, textvariable=app.test_sample_file_var, values=sample_labels, width=10 if hi_dpi else 14, state="readonly"), 0, 1, "nsew")
+    app.cmb_test_samples = _gw(ttk.Combobox(r1_l, textvariable=app.test_sample_file_var, values=sample_labels, width=11 if hi_dpi else 13, state="readonly"), 0, 1, "nsew", (0, 4) if include_import else 0)
     app.cmb_test_samples.bind("<<ComboboxSelected>>", lambda _e=None: app.load_selected_test_sample())
-    return r2_l
+    if include_import:
+        app.btn_import = _gw(make_btn(r1_l, "NHẬP", app.import_trajectory, role="neutral", compact=True, width=8, tooltip="Nhập file quỹ đạo Excel (.xlsx) từ máy tính."), 0, 2, "nsew", 0, 0)
+    return r0_l
 def _wrap_auto_vscroll(parent, cd, *, pad=(6, 6), expand_row1 = True):
     outer = ttk.Frame(parent, style="App.TFrame")
     outer.columnconfigure(0, weight=1)
@@ -642,123 +675,250 @@ def _make_addon_readonly(parent, label_text, var, *, lbl_width = 7, tooltip=None
     box.label, box.value = lbl, val
     return box, val
 def build_tab_lqr_only(app, parent, compliance_choices = ("Tắt (0%)", "50%", "100%", "125%")):
-    """Tab 2 — Thuần 100% Điều khiển LQR: 38% Trái (Điều khiển + Kp/Bù đàn hồi/An toàn) | 62% Phải (3 KPI + Bảng 4×6)."""
+    """Tab 2 — Điều khiển LQR + Đồ thị LQR thời gian thực nhúng trực tiếp (cân đối 0 mảng trống, lazy Matplotlib)."""
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    outer, tab = _wrap_auto_vscroll(parent, cd, pad=(6, 6) if cd else (8, 8), expand_row1=False)
-    row_gap, card_gap = (0, 5 if hi_dpi else 7), (0, 6 if cd else 8)
-    rh1, rh2, rh3 = (30 if hi_dpi else 34), (27 if hi_dpi else 30), (27 if hi_dpi else 30)
-    card_pad = (8, 6) if cd else (10, 8)
-    main_g = _gw(tk.Frame(tab, bg=ISA_BG_WINDOW), 0, 0, "nsew")
-    main_g.columnconfigure(0, weight=38, uniform="t2_cols")
-    main_g.columnconfigure(1, weight=62, uniform="t2_cols")
-    main_g.rowconfigure(0, weight=1)
-    left_col = _gw(tk.Frame(main_g, bg=ISA_BG_WINDOW), 0, 0, "nsew", (0, 4 if cd else 6))
-    left_col.columnconfigure(0, weight=1)
-    left_col.rowconfigure(1, weight=1)
-    _, b1 = _make_card_at(left_col, "ĐIỀU KHIỂN LQR", 0, 0, "ew", 0, card_gap, pad=card_pad, compact=False)
-    _cfg_cols(b1, (1, 1), uniform="lqr2")
-    for ri, mn in ((0, rh1), (1, rh2), (2, rh3)): b1.rowconfigure(ri, minsize=mn, weight=0)
-    app.btn_toggle_lqr = _gw(make_toggle_btn(b1, "LQR", app.lqr_enabled_var, command=app.on_lqr_toggle_changed, compact=False, text_on="● LQR: BẬT", text_off="○ LQR: TẮT", role_on="success", role_off="toggle_muted", tooltip="LQR (Linear Quadratic Regulator): Bật/tắt bộ điều khiển vòng kín tối ưu dùng phản hồi Encoder trên STM32 (độc lập với Chống rung Tab 3)."), 0, 0, "nsew", (0, 3), row_gap)
-    app.chk_lqr_autopoll = _gw(make_toggle_btn(b1, "Đọc 4 Hz", app.lqr_autopoll_var, compact=cd, text_on="● Đọc 4 Hz", text_off="○ Đọc 4 Hz", role_on="success", role_off="toggle_muted"), 0, 1, "nsew", (3, 0), row_gap)
-    r_gain = _gw(tk.Frame(b1, bg=ISA_BG_CARD), 1, 0, "nsew", 0, row_gap, columnspan=2)
+    outer = ttk.Frame(parent, style="App.TFrame", padding=(4, 3) if cd else (6, 5))
+    outer.columnconfigure(0, weight=1)
+    outer.rowconfigure(0, weight=0)
+    outer.rowconfigure(1, weight=1)
+
+    rh_btn = 26 if hi_dpi else 28
+    rh_inp = 24 if hi_dpi else 25
+    card_pad = (7, 4) if cd else (8, 5)
+    col_gap = 4 if cd else 6
+
+    top_g = _gw(tk.Frame(outer, bg=ISA_BG_WINDOW), 0, 0, "ew", 0, (0, 5))
+    top_g.columnconfigure(0, weight=38, uniform="t2_cols")
+    top_g.columnconfigure(1, weight=62, uniform="t2_cols")
+    top_g.rowconfigure(0, weight=1)
+
+    # --- Trái (38%): 1 Card gọn ĐIỀU KHIỂN & THÔNG SỐ LQR ---
+    _, b_lqr = _make_card_at(top_g, "ĐIỀU KHIỂN & THÔNG SỐ LQR", 0, 0, "nsew", (0, col_gap), 0, pad=card_pad, compact=True)
+    b_lqr.columnconfigure(0, weight=1)
+
+    # Hàng 0: 3 nút gọn 1 hàng
+    btn_r = _gw(tk.Frame(b_lqr, bg=ISA_BG_CARD), 0, 0, "ew", 0, (0, 5))
+    _cfg_cols(btn_r, (1, 1, 1), uniform="lqr3")
+    btn_r.rowconfigure(0, minsize=rh_btn)
+    app.btn_toggle_lqr = _gw(
+        make_toggle_btn(
+            btn_r,
+            "LQR",
+            app.lqr_enabled_var,
+            command=app.on_lqr_toggle_changed,
+            compact=True,
+            text_on="● LQR: BẬT",
+            text_off="○ LQR: TẮT",
+            role_on="success",
+            role_off="toggle_muted",
+            tooltip="LQR (Linear Quadratic Regulator): Bật/tắt bộ điều khiển vòng kín tối ưu dùng phản hồi Encoder trên STM32 (độc lập với Chống rung Tab 3).",
+        ),
+        0,
+        0,
+        "nsew",
+        (0, 3),
+        0,
+    )
+    app.chk_lqr_autopoll = _gw(
+        make_toggle_btn(
+            btn_r,
+            "Đọc 4 Hz",
+            app.lqr_autopoll_var,
+            command=lambda: app.on_lqr_autopoll_toggled() if callable(getattr(app, "on_lqr_autopoll_toggled", None)) else None,
+            compact=True,
+            text_on="● Đọc 4 Hz",
+            text_off="○ Đọc 4 Hz",
+            role_on="success",
+            role_off="toggle_muted",
+        ),
+        0,
+        1,
+        "nsew",
+        (2, 2),
+        0,
+    )
+    app.btn_lqr_reset = _gw(make_btn(btn_r, "Mặc định", app.reset_lqr_only_defaults, role="neutral", compact=True), 0, 2, "nsew", (3, 0), 0)
+
+    # Hàng 1: Gain slider + entry
+    r_gain = _gw(tk.Frame(b_lqr, bg=ISA_BG_CARD), 1, 0, "ew", 0, (0, 5))
     _cfg_cols(r_gain, (0, 1, 0))
-    r_gain.rowconfigure(0, weight=1)
-    gain_tip = "Gain LQR: Hệ số khuếch đại tổng của bộ điều khiển LQR [0.05 .. 4.00] (mặc định 1.20; tự áp xuống STM32 khi đang kết nối)."
-    lbl_gain = _gw(tk.Label(r_gain, text="Gain:", font=FONT_UI_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY), 0, 0, "w", (0, 8))
+    r_gain.rowconfigure(0, minsize=rh_inp)
+    gain_tip = "Gain LQR: Hệ số khuếch đại tổng của bộ điều khiển LQR [0.05 .. 4.00] (mặc định an toàn 1.00; tự áp xuống STM32 khi đang kết nối)."
+    lbl_gain = _gw(tk.Label(r_gain, text="Gain:", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY), 0, 0, "w", (0, 6))
     attach_tooltip(lbl_gain, gain_tip)
-    if hasattr(app, "lqr_gain_slider_var"): app.sld_lqr_gain = _gw(make_flat_slider(r_gain, from_=0.05, to=2.00, variable=app.lqr_gain_slider_var, command=app.on_lqr_gain_slider_changed, bg=ISA_BG_CARD, height=22), 0, 1, "ew", (0, 8))
+    if hasattr(app, "lqr_gain_slider_var"):
+        app.sld_lqr_gain = _gw(make_flat_slider(r_gain, from_=0.05, to=2.00, variable=app.lqr_gain_slider_var, command=app.on_lqr_gain_slider_changed, bg=ISA_BG_CARD, height=20), 0, 1, "ew", (0, 6))
     app.ent_lqr_gain = _gw(ttk.Entry(r_gain, textvariable=app.lqr_gain_scale_var, width=6, justify="center", font=FONT_UI, exportselection=0), 0, 2, "nsew")
     _bind_events(app.ent_lqr_gain, ("<Return>", "<FocusOut>"), lambda: app.sync_lqr_gain_from_entry(auto_send=True))
     attach_tooltip(app.ent_lqr_gain, gain_tip)
-    app.btn_lqr_live_plot = _gw(make_btn(b1, "Đồ thị LQR", app.open_lqr_live_window, role="neutral", compact=cd), 2, 0, "nsew", (0, 3), 0)
-    app.btn_lqr_reset = _gw(make_btn(b1, "Mặc định", app.reset_lqr_only_defaults, role="neutral", compact=cd), 2, 1, "nsew", (3, 0), 0)
-    _, b2 = _make_card_at(left_col, "THÔNG SỐ & AN TOÀN LQR", 1, 0, "nsew", 0, 0, pad=card_pad, compact=False)
-    b2.columnconfigure(0, weight=1)
+
+    # Hàng 2: Lưới 2×3 Kp (K1..K6)
     kp_tip = "Kp (Proportional Gain): Hệ số khuếch đại tỉ lệ riêng từng khớp K1..K6 [0.20 .. 3.00] (tự áp xuống STM32 khi đang kết nối)."
-    lbl_kp_sub = _gw(tk.Label(b2, text="Hệ số Kp từng khớp (0.20 – 3.00):", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_MUTED, anchor="w"), 0, 0, "ew", 0, (0, 5))
-    attach_tooltip(lbl_kp_sub, kp_tip)
-    kp_grid = _gw(tk.Frame(b2, bg=ISA_BG_CARD), 1, 0, "ew", 0, (0, 7))
+    kp_grid = _gw(tk.Frame(b_lqr, bg=ISA_BG_CARD), 2, 0, "ew", 0, (0, 5))
     _cfg_cols(kp_grid, (1, 1, 1), uniform="kp3")
-    kp_grid.rowconfigure(0, minsize=rh2)
-    kp_grid.rowconfigure(1, minsize=rh2)
+    kp_grid.rowconfigure(0, minsize=rh_inp)
+    kp_grid.rowconfigure(1, minsize=rh_inp)
     app.lqr_kp_entries = []
     san_l = (lambda: app.sanitize_lqr_entries(auto_send=True)) if hasattr(app, "sanitize_lqr_entries") else None
     for idx in range(6):
         ri_k, ci_k = divmod(idx, 3)
-        px_k = (0, 3) if ci_k == 0 else ((3, 0) if ci_k == 2 else (3, 3))
-        box_k, ent = make_addon_entry(kp_grid, f"K{idx + 1}", app.lqr_kp_vars[idx], ent_width=5, lbl_width=3, bind_fn=san_l, tooltip=kp_tip, compact=cd)
-        _gw(box_k, ri_k, ci_k, "nsew", px_k, (0, 5) if ri_k == 0 else 0)
+        px_k = (0, 3) if ci_k == 0 else ((3, 0) if ci_k == 2 else (2, 2))
+        box_k, ent = make_addon_entry(kp_grid, f"K{idx + 1}", app.lqr_kp_vars[idx], ent_width=5, lbl_width=3, bind_fn=san_l, tooltip=kp_tip, compact=True)
+        _gw(box_k, ri_k, ci_k, "nsew", px_k, (0, 4) if ri_k == 0 else 0)
         app.lqr_kp_entries.append(ent)
-    comp_row = _gw(tk.Frame(b2, bg=ISA_BG_CARD), 2, 0, "ew", 0, (0, 8))
-    _cfg_cols(comp_row, (0, 1))
-    comp_row.rowconfigure(0, minsize=rh2)
-    comp_tip = "Bù đàn hồi (Gravity Compliance FF): Bù độ võng tĩnh do trọng lực và độ đàn hồi hộp số khi mang tải."
-    lbl_comp = _gw(tk.Label(comp_row, text="Bù đàn hồi:", font=FONT_UI_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY), 0, 0, "w", (0, 8))
-    cb_comp = _gw(ttk.Combobox(comp_row, textvariable=app.compliance_ff_var, values=compliance_choices, width=14, state="readonly"), 0, 1, "nsew")
+
+    # Hàng 3: Bù đàn hồi + Khóa Enc trên 1 hàng gọn
+    comp_row = _gw(tk.Frame(b_lqr, bg=ISA_BG_CARD), 3, 0, "ew", 0, 0)
+    _cfg_cols(comp_row, (0, 1, 0))
+    comp_row.rowconfigure(0, minsize=rh_btn)
+    comp_tip = "Bù đàn hồi quỹ đạo (PC): Bù độ võng tĩnh do trọng lực khi lập quỹ đạo — có tác dụng sau khi bấm [TÍNH] ở Tab 1."
+    lbl_comp = _gw(tk.Label(comp_row, text="Bù đàn hồi:", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY), 0, 0, "w", (0, 5))
+    cb_comp = _gw(ttk.Combobox(comp_row, textvariable=app.compliance_ff_var, values=compliance_choices, width=10, state="readonly"), 0, 1, "nsew", (0, 6))
+    cb_comp.bind("<<ComboboxSelected>>", lambda _e=None: app.on_compliance_ff_changed() if callable(getattr(app, "on_compliance_ff_changed", None)) else None, add="+")
     attach_tooltip(lbl_comp, comp_tip)
     attach_tooltip(cb_comp, comp_tip)
     _set_aliases(app, cb_comp, "cmb_compliance", "compliance_ff_selector")
-    b2.rowconfigure(3, weight=1)
-    tog_r = _gw(tk.Frame(b2, bg=ISA_BG_CARD), 4, 0, "sew", 0, 0)
-    tog_r.columnconfigure(0, weight=1)
-    tog_r.rowconfigure(0, minsize=rh3)
-    app.chk_enc_strict = _gw(make_toggle_btn(tog_r, "Khóa Enc", app.vib_flag_vars["enc_strict"], command=lambda: app.on_vib_ui_changed(auto_send=True), compact=cd, text_on="● Khóa Enc", text_off="○ Khóa Enc", role_on="success", role_off="toggle_muted", tooltip="Khóa Enc nghiêm ngặt (VIB_FLAG_ENC_STRICT 0x80): Tự dừng chốt lỗi khi sai lệch góc giữa Encoder và lệnh vượt ngưỡng an toàn (tự áp xuống STM32)."), 0, 0, "nsew", 0, 0)
-    _, b_mon = _make_card_at(main_g, "GIÁM SÁT LQR THỜI GIAN THỰC (6 KHỚP K1..K6)", 0, 1, "nsew", (4 if cd else 6, 0), 0, pad=card_pad, compact=cd, rows=((0, 0), (1, 1)))
-    kpi_bar = _gw(tk.Frame(b_mon, bg=ISA_BG_CARD), 0, 0, "ew", 0, (0, 8 if not cd else 6))
+    app.chk_enc_strict = _gw(
+        make_toggle_btn(
+            comp_row,
+            "Khóa Enc",
+            app.vib_flag_vars["enc_strict"],
+            command=lambda: app.on_vib_ui_changed(auto_send=True),
+            compact=True,
+            text_on="● Khóa Enc",
+            text_off="○ Khóa Enc",
+            role_on="success",
+            role_off="toggle_muted",
+            tooltip="Khóa Enc nghiêm ngặt (VIB_FLAG_ENC_STRICT 0x80): Tự dừng chốt lỗi khi sai lệch góc giữa Encoder và lệnh vượt ngưỡng an toàn (tự áp xuống STM32).",
+        ),
+        0,
+        2,
+        "nsew",
+        0,
+        0,
+    )
+
+    # --- Phải (62%): Giám sát LQR thời gian thực (3 KPI + Bảng 4×6) ---
+    _, b_mon = _make_card_at(top_g, "GIÁM SÁT LQR THỜI GIAN THỰC (6 KHỚP K1..K6)", 0, 1, "nsew", (col_gap, 0), 0, pad=card_pad, compact=True, rows=((0, 0), (1, 1)))
+    kpi_bar = _gw(tk.Frame(b_mon, bg=ISA_BG_CARD), 0, 0, "ew", 0, (0, 5))
     _cfg_cols(kpi_bar, (1, 1, 1), uniform="lqr_kpi3")
     for ci, (attr, ktitle, kvar, ktip) in enumerate((
         ("lbl_lqr_mcu_mode", "CHẾ ĐỘ MCU", app.lqr_diag_mode_var, None),
         ("lbl_lqr_wcet", "WCET (1000 µs)", app.lqr_diag_wcet_var, "WCET (Worst-Case Execution Time): Thời gian tính vòng lặp LQR 1 kHz lâu nhất trên STM32 (chu kỳ cho phép 1000 µs)."),
         ("lbl_lqr_enc_rms", "RMSE ENCODER", app.lqr_enc_rms_var, "RMSE Encoder (Root Mean Square Error): Sai số bám góc hiệu dụng trung bình của 6 khớp đo bằng Encoder."),
     )):
-        px_k = (0, 4) if ci == 0 else ((4, 0) if ci == 2 else (4, 4))
-        _, lbl_v = _make_kpi_tile(kpi_bar, ktitle, kvar, ci, px=px_k, compact=cd, tooltip=ktip)
+        px_k = (0, 3) if ci == 0 else ((3, 0) if ci == 2 else (3, 3))
+        _, lbl_v = _make_kpi_tile(kpi_bar, ktitle, kvar, ci, px=px_k, compact=True, tooltip=ktip)
         setattr(app, attr, lbl_v)
-    pad_l, pad_v = (10 if not cd else 8, 4), (6, 4)
+    pad_l, pad_v = (7, 2), (4, 2)
     lqr_keys = ("tau", "d_hat", "enc_err", "w_trim")
-    app.lqr_diag_cells = _build_diag_grid(b_mon, "Thông số / Khớp", "K{}", 176 if not cd else 156, "lqr_jcol", (
-        ("tau", "Mô-men LQR (N·m)"),
-        ("d_hat", "Nhiễu DOB (N·m)"),
-        ("enc_err", "Sai số Encoder (°)"),
-        ("w_trim", "Bù tốc w_trim (°/s)"),
-    ), app.lqr_diag_vars, FONT_UI_BOLD, hdr_pad=pad_l, lbl_pad=pad_l, cell_pad=pad_v, center_keys=lqr_keys, row_in_parent=1, row_minsize=30 if hi_dpi else 36, expand_rows=True, row_tooltips={
-        "d_hat": "DOB (Disturbance Observer): Bộ quan sát ước lượng mô-men nhiễu tải ngoài và ma sát tác động lên từng khớp (N·m).",
-        "w_trim": "w_trim (°/s): Vận tốc góc bù tinh mà bộ LQR cộng thêm để triệt tiêu sai số Encoder theo thời gian thực.",
-    })
+    app.lqr_diag_cells = _build_diag_grid(
+        b_mon,
+        "Thông số / Khớp",
+        "K{}",
+        148 if cd else 160,
+        "lqr_jcol",
+        (
+            ("tau", "Mô-men LQR (N·m)"),
+            ("d_hat", "Nhiễu DOB (N·m)"),
+            ("enc_err", "Sai số Encoder (°)"),
+            ("w_trim", "Bù tốc w_trim (°/s)"),
+        ),
+        app.lqr_diag_vars,
+        FONT_UI_SM_BOLD,
+        hdr_pad=pad_l,
+        lbl_pad=pad_l,
+        cell_pad=pad_v,
+        center_keys=lqr_keys,
+        row_in_parent=1,
+        row_minsize=24 if hi_dpi else 25,
+        expand_rows=True,
+        row_tooltips={
+            "d_hat": "DOB (Disturbance Observer): Bộ quan sát ước lượng mô-men nhiễu tải ngoài và ma sát tác động lên từng khớp (N·m).",
+            "w_trim": "w_trim (°/s): Vận tốc góc bù tinh mà bộ LQR cộng thêm để triệt tiêu sai số Encoder theo thời gian thực.",
+        },
+    )
+
+    # --- Hàng dưới (weight=1): Đồ thị LQR thời gian thực nhúng trực tiếp ---
+    _, b_plot = _make_card_at(outer, "ĐỒ THỊ LQR THỜI GIAN THỰC (6 KHỚP)", 1, 0, "nsew", 0, 0, pad=(7, 4), compact=True, rows=((0, 1),))
+    from modules import hmi_inline_charts as _hic
+    panel = _hic.EmbeddedLqrLivePanel(app, b_plot)
+    app._tab2_panel = panel
+    app.btn_lqr_live_plot = panel.btn_popout
+    app._tab2_ensure_canvas = panel.ensure_canvas
+    app._tab2_refresh_chart = panel.refresh_now
+    app._tab2_set_visible = panel.set_visible
+    app._tab2_cleanup = panel.cleanup
     return outer
+
+
 def build_tab_vibration_only(app, parent, compliance_choices = ("Tắt (0%)", "50%", "100%", "125%")):
-    """Tab 3 — Thuần 100% Chống rung chủ động PA7: 38% Trái (Điều khiển + Shaper/Notch 3×2 + 3 tầng) | 62% Phải (3 KPI + Đồ thị V(f) Canvas thuần)."""
+    """Tab 3 — Chống rung chủ động PA7 giãn đầy cân đối: 38% Trái (Điều khiển + Bộ lọc + Tóm tắt độ bền) | 62% Phải (3 KPI + V(f) đầy khung)."""
     del compliance_choices
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    outer, tab = _wrap_auto_vscroll(parent, cd, pad=(6, 6) if cd else (8, 8), expand_row1=False)
-    row_gap, card_gap = (0, 5 if hi_dpi else 7), (0, 6 if cd else 8)
-    rh1, rh2, rh3 = (30 if hi_dpi else 34), (27 if hi_dpi else 30), (27 if hi_dpi else 30)
-    card_pad = (8, 6) if cd else (10, 8)
-    main_g = _gw(tk.Frame(tab, bg=ISA_BG_WINDOW), 0, 0, "nsew")
+    outer = ttk.Frame(parent, style="App.TFrame", padding=(4, 4) if cd else (6, 5))
+    outer.columnconfigure(0, weight=1)
+    outer.rowconfigure(0, weight=1)
+
+    row_gap, card_gap = (0, 5 if hi_dpi else 6), (0, 5 if cd else 6)
+    rh1, rh2, rh3 = (28 if hi_dpi else 32), (25 if hi_dpi else 28), (25 if hi_dpi else 28)
+    card_pad = (7, 5) if cd else (9, 6)
+    col_gap = 4 if cd else 6
+
+    main_g = _gw(tk.Frame(outer, bg=ISA_BG_WINDOW), 0, 0, "nsew")
     main_g.columnconfigure(0, weight=38, uniform="t3_cols")
     main_g.columnconfigure(1, weight=62, uniform="t3_cols")
     main_g.rowconfigure(0, weight=1)
-    left_col = _gw(tk.Frame(main_g, bg=ISA_BG_WINDOW), 0, 0, "nsew", (0, 4 if cd else 6))
+
+    left_col = _gw(tk.Frame(main_g, bg=ISA_BG_WINDOW), 0, 0, "nsew", (0, col_gap))
     left_col.columnconfigure(0, weight=1)
-    left_col.rowconfigure(1, weight=1)
+    left_col.rowconfigure(0, weight=0)
+    left_col.rowconfigure(1, weight=0)
+    left_col.rowconfigure(2, weight=1)
+
     pa7_tip = "Chống rung PA7: Tổ hợp Input Shaper 2-Mode (triệt 2 tần số riêng) + bộ lọc khía Biquad Notch + ResGuard bảo vệ cộng hưởng."
-    c_vib, b1 = _make_card_at(left_col, "ĐIỀU KHIỂN CHỐNG RUNG PA7", 0, 0, "ew", 0, card_gap, pad=card_pad, compact=False)
+    c_vib, b1 = _make_card_at(left_col, "ĐIỀU KHIỂN CHỐNG RUNG PA7", 0, 0, "ew", 0, card_gap, pad=card_pad, compact=True)
     attach_tooltip(c_vib._title_lbl, pa7_tip)
     _cfg_cols(b1, (1, 1), uniform="vib2")
     b1.rowconfigure(0, minsize=rh1, weight=0)
     b1.rowconfigure(1, minsize=rh3, weight=0)
-    app.btn_toggle_vib = _gw(make_toggle_btn(b1, "Chống rung", app.vib_enabled_var, command=app.on_vib_toggle_changed, compact=False, text_on="● Chống rung: BẬT", text_off="○ Chống rung: TẮT", role_on="success", role_off="toggle_muted", tooltip=pa7_tip), 0, 0, "nsew", 0, row_gap, columnspan=2)
+    app.btn_toggle_vib = _gw(
+        make_toggle_btn(
+            b1,
+            "Chống rung",
+            app.vib_enabled_var,
+            command=app.on_vib_toggle_changed,
+            compact=False,
+            text_on="● Chống rung: BẬT",
+            text_off="○ Chống rung: TẮT",
+            role_on="success",
+            role_off="toggle_muted",
+            tooltip=pa7_tip,
+        ),
+        0,
+        0,
+        "nsew",
+        0,
+        row_gap,
+        columnspan=2,
+    )
     app.btn_vib_est = _gw(make_btn(b1, "Ước lượng", app.estimate_pose_vibration_freqs, role="neutral", compact=cd), 1, 0, "nsew", (0, 3), 0)
     app.btn_vib_reset = _gw(make_btn(b1, "Mặc định", app.reset_vib_defaults, role="neutral", compact=cd), 1, 1, "nsew", (3, 0), 0)
-    delay_var = _ensure_str_var(app, "vib_shaper_delay_var", "150.5 ms")
+
+    delay_var = _ensure_str_var(app, "vib_shaper_delay_var", "231.5 ms")
     mode_var = _ensure_str_var(app, "vib_filter_mode_var", "2-Mode ZVD")
     vf_badge_var = _ensure_str_var(app, "vib_vf_badge_var", "V(fn1)=0.0% · V(fn2)=0.0%")
-    t1_var = _ensure_str_var(app, "vib_tier1_desc_var", "2-Mode ZVD · Q31 (0 trôi bước)")
+    t1_var = _ensure_str_var(app, "vib_tier1_desc_var", "2-Mode ZVD · PC 6 trục đồng bộ (0 trôi)")
     t2_var = _ensure_str_var(app, "vib_tier2_desc_var", "5 tầng RBJ · Q=4.5 (K1 · K2 · K3×3)")
     t3_var = _ensure_str_var(app, "vib_tier3_desc_var", "Tự hạ tốc Campbell (75%–100%)")
-    _, b2 = _make_card_at(left_col, "THÔNG SỐ BỘ LỌC (SHAPER & NOTCH)", 1, 0, "nsew", 0, 0, pad=card_pad, compact=False)
+    rob_imp_var = _ensure_str_var(app, "vib_rob_imp_var", "9 xung Q31 · ΣA = 1.0000 (0 trôi)")
+    rob_lim_var = _ensure_str_var(app, "vib_rob_lim_var", "231.5 / 511 ms (45% — ĐẠT)")
+    rob_tol_var = _ensure_str_var(app, "vib_rob_tol_var", "fn1 ±15%: — · fn2 ±15%: —")
+    rob_notch_var = _ensure_str_var(app, "vib_rob_notch_var", "fn1=7.50 · fn2=10.20 · fn3=25.79 Hz")
+
+    _, b2 = _make_card_at(left_col, "THÔNG SỐ BỘ LỌC (SHAPER & NOTCH)", 1, 0, "ew", 0, card_gap, pad=card_pad, compact=True)
     b2.columnconfigure(0, weight=1)
-    p_grid = _gw(tk.Frame(b2, bg=ISA_BG_CARD), 0, 0, "ew", 0, (0, 8))
+    p_grid = _gw(tk.Frame(b2, bg=ISA_BG_CARD), 0, 0, "ew", 0, (0, 5))
     p_grid.columnconfigure(0, weight=33, uniform="vp_c")
     p_grid.columnconfigure(1, weight=25, uniform="vp_c")
     p_grid.columnconfigure(2, weight=42, uniform="vp_c")
@@ -767,38 +927,102 @@ def build_tab_vibration_only(app, parent, compliance_choices = ("Tắt (0%)", "5
     san_v = (lambda: app.sanitize_vib_entries(auto_send=True)) if hasattr(app, "sanitize_vib_entries") else None
     app.vib_param_entries = []
     for ri_p, ci_p, plbl, lw, pvar, px_p, ptip in (
-        (0, 0, "fn1", 4, app.vib_fn1_var, (0, 3), "fn1 (Hz): Tần số dao động riêng bậc 1 của kết cấu tay máy (mặc định PA7 = 12.252 Hz)."),
+        (0, 0, "fn1", 4, app.vib_fn1_var, (0, 3), "fn1 (Hz): Tần số dao động riêng bậc 1 thực đo của kết cấu tay máy (mặc định = 7.50 Hz)."),
         (0, 1, "ζ1", 3, app.vib_zeta1_var, (3, 3), "ζ1 (Damping Ratio): Hệ số tắt dần dao động tương ứng với tần số riêng bậc 1 fn1 (mặc định 0.035)."),
         (0, 2, "Notch Q", 7, app.vib_notch_q_var, (3, 0), "Notch Q (Quality Factor): Độ sắc nét của bộ lọc khía Biquad Notch triệt tần số cộng hưởng (Q cao → dải cắt hẹp hơn, mặc định 4.5)."),
-        (1, 0, "fn2", 4, app.vib_fn2_var, (0, 3), "fn2 (Hz): Tần số dao động riêng bậc 2 của kết cấu tay máy (mặc định PA7 = 14.539 Hz)."),
+        (1, 0, "fn2", 4, app.vib_fn2_var, (0, 3), "fn2 (Hz): Tần số dao động riêng bậc 2 thực đo của kết cấu tay máy (mặc định = 10.20 Hz)."),
         (1, 1, "ζ2", 3, app.vib_zeta2_var, (3, 3), "ζ2 (Damping Ratio): Hệ số tắt dần dao động tương ứng với tần số riêng bậc 2 fn2 (mặc định 0.035)."),
     ):
-        box_p, ev = make_addon_entry(p_grid, plbl, pvar, ent_width=5, lbl_width=lw, bind_fn=san_v, tooltip=ptip, compact=cd)
-        _gw(box_p, ri_p, ci_p, "nsew", px_p, (0, 6) if ri_p == 0 else 0)
+        box_p, ev = make_addon_entry(p_grid, plbl, pvar, ent_width=5, lbl_width=lw, bind_fn=san_v, tooltip=ptip, compact=True)
+        _gw(box_p, ri_p, ci_p, "nsew", px_p, (0, 5) if ri_p == 0 else 0)
         app.vib_param_entries.append(ev)
     delay_tip = "Độ trễ Shaper T = Td1 + Td2 (ms): Tổng thời gian chập 9 xung của bộ Input Shaper 2-Mode ZVD (tự tính từ fn1, ζ1, fn2, ζ2)."
-    box_td, app.lbl_vib_delay_chip = _make_addon_readonly(p_grid, "Trễ T", delay_var, lbl_width=7, tooltip=delay_tip, compact=cd)
+    box_td, app.lbl_vib_delay_chip = _make_addon_readonly(p_grid, "Trễ T", delay_var, lbl_width=7, tooltip=delay_tip, compact=True)
     _gw(box_td, 1, 2, "nsew", (3, 0), 0)
-    _gw(tk.Frame(b2, bg=ISA_BG_BTN_HOVER, height=1), 1, 0, "ew", 0, (0, 7))
-    _gw(tk.Label(b2, text="3 TẦNG CHỐNG RUNG PA7", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_MUTED, anchor="w"), 2, 0, "ew", 0, (0, 5))
-    tier_tbl = _gw(tk.Frame(b2, bg=ISA_BORDER_CARD, bd=0), 3, 0, "nsew")
-    tier_tbl.columnconfigure(0, weight=0, minsize=102 if cd else 112)
+
+    # Hàng bù trễ pha từng trục driver_delay_ms (K1..K6, mặc định 0 ms) — 1 hàng 6 ô gọn không tràn 1366x768
+    if not hasattr(app, "driver_delay_vars"):
+        app.driver_delay_vars = [tk.StringVar(master=parent.winfo_toplevel(), value="0") for _ in range(6)]
+    dd_tip = "Bù trễ pha từng trục driver_delay_ms (ms, [-100..100], mặc định 0): Dịch sớm q_j(t + delay_j) khi bấm [TÍNH] để bù trễ đáp ứng giữa các driver/hộp số (giữ nguyên điểm đầu/cuối, 0 trôi xung)."
+    dd_row = _gw(tk.Frame(b2, bg=ISA_BG_CARD), 1, 0, "ew", 0, (0, 5))
+    dd_row.columnconfigure(0, weight=0)
+    for ci_d in range(1, 7):
+        dd_row.columnconfigure(ci_d, weight=1, uniform="drv_dly6")
+    dd_row.rowconfigure(0, minsize=23 if hi_dpi else 24)
+    lbl_dd = _gw(tk.Label(dd_row, text="Trễ pha (ms):", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY, anchor="w"), 0, 0, "w", (0, 4))
+    attach_tooltip(lbl_dd, dd_tip)
+    san_dd = (lambda: app.sanitize_driver_delay_entries()) if hasattr(app, "sanitize_driver_delay_entries") else None
+    app.driver_delay_entries = []
+    for idx_d in range(6):
+        px_d = (0, 2) if idx_d < 5 else (0, 0)
+        box_d, ed = make_addon_entry(dd_row, f"K{idx_d + 1}", app.driver_delay_vars[idx_d], ent_width=3, lbl_width=2, bind_fn=san_dd, tooltip=dd_tip, compact=True)
+        _gw(box_d, 0, idx_d + 1, "nsew", px_d, 0)
+        app.driver_delay_entries.append(ed)
+
+    _gw(tk.Frame(b2, bg=ISA_BG_BTN_HOVER, height=1), 2, 0, "ew", 0, (0, 5))
+    _gw(tk.Label(b2, text="3 TẦNG CHỐNG RUNG PA7", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_MUTED, anchor="w"), 3, 0, "ew", 0, (0, 4))
+    tier_tbl = _gw(tk.Frame(b2, bg=ISA_BORDER_CARD, bd=0), 4, 0, "ew")
+    tier_tbl.columnconfigure(0, weight=0, minsize=98 if cd else 106)
     tier_tbl.columnconfigure(1, weight=1)
     for ti_r, (t_lbl, t_var, t_tip) in enumerate((
         ("Input Shaper:", t1_var, "Tầng 1 (Input Shaper 2-Mode ZVD): Chập 9 xung định dạng Q31 trực tiếp trên dòng quỹ đạo để triệt đồng thời fn1 và fn2 (0 trôi xung)."),
         ("Biquad Notch:", t2_var, "Tầng 2 (Biquad Notch RBJ): 5 bộ lọc khía bậc 2 triệt nhiễu cộng hưởng cơ khí tại các khớp K1, K2 và K3."),
         ("ResGuard:", t3_var, "Tầng 3 (ResGuard): Tự động hạ tỷ lệ vận tốc xuống 75%–100% khi phát hiện rung động cộng hưởng tiến gần ngưỡng cảnh báo."),
     )):
-        tier_tbl.rowconfigure(ti_r, weight=1, minsize=28 if hi_dpi else 32)
+        tier_tbl.rowconfigure(ti_r, weight=0, minsize=25 if hi_dpi else 27)
         r_bg = ISA_BG_CARD if (ti_r % 2 == 0) else ISA_BG_SURFACE
-        l_k = _gw(tk.Label(tier_tbl, text=t_lbl, font=FONT_UI_SM_BOLD, bg=r_bg, fg=ISA_TEXT_SECONDARY, anchor="w", padx=7, pady=4), ti_r, 0, "nsew", (1, 1), (1 if ti_r == 0 else 0, 1))
+        l_k = _gw(tk.Label(tier_tbl, text=t_lbl, font=FONT_UI_SM_BOLD, bg=r_bg, fg=ISA_TEXT_SECONDARY, anchor="w", padx=6, pady=2), ti_r, 0, "nsew", (1, 1), (1 if ti_r == 0 else 0, 1))
         attach_tooltip(l_k, t_tip)
-        _gw(tk.Label(tier_tbl, textvariable=t_var, font=FONT_UI_SM, bg=r_bg, fg=ISA_TEXT_PRIMARY, anchor="w", padx=7, pady=4), ti_r, 1, "nsew", (0, 1), (1 if ti_r == 0 else 0, 1))
-    b2.rowconfigure(3, weight=1)
-    right_col = _gw(tk.Frame(main_g, bg=ISA_BG_WINDOW), 0, 1, "nsew", (4 if cd else 6, 0))
+        _gw(tk.Label(tier_tbl, textvariable=t_var, font=FONT_UI_SM, bg=r_bg, fg=ISA_TEXT_PRIMARY, anchor="w", padx=6, pady=2), ti_r, 1, "nsew", (0, 1), (1 if ti_r == 0 else 0, 1))
+
+    # Card 3 trái (weight=1): Tóm tắt tính năng & độ bền Shaper PA7 -> cân đối hoàn hảo với V(f) bên phải
+    _, b3 = _make_card_at(left_col, "TÓM TẮT TÍNH NĂNG & ĐỘ BỀN SHAPER PA7", 2, 0, "nsew", 0, 0, pad=card_pad, compact=True)
+    b3.columnconfigure(0, weight=1)
+    b3.rowconfigure(0, weight=1)
+    rob_tbl = _gw(tk.Frame(b3, bg=ISA_BORDER_CARD, bd=0), 0, 0, "nsew", 0, (0, 6))
+    rob_tbl.columnconfigure(0, weight=0, minsize=122 if cd else 132)
+    rob_tbl.columnconfigure(1, weight=1)
+    app._vib_rob_val_labels = {}
+    for ri_s, (rk_s, rlbl_s, rvar_s) in enumerate((
+        ("imp", "Xung chập Q31:", rob_imp_var),
+        ("lim", "Trễ vs trần 511 ms:", rob_lim_var),
+        ("tol", "Rung dư lệch ±15%:", rob_tol_var),
+        ("notch", "Tần số khía Notch:", rob_notch_var),
+    )):
+        rob_tbl.rowconfigure(ri_s, weight=1, minsize=24)
+        r_bg = ISA_BG_CARD if (ri_s % 2 == 0) else ISA_BG_SURFACE
+        _gw(tk.Label(rob_tbl, text=rlbl_s, font=FONT_UI_SM_BOLD, bg=r_bg, fg=ISA_TEXT_SECONDARY, anchor="w", padx=6, pady=2), ri_s, 0, "nsew", (1, 1), (1 if ri_s == 0 else 0, 1))
+        lv_s = _gw(tk.Label(rob_tbl, textvariable=rvar_s, font=FONT_UI_SM_BOLD if rk_s in ("lim", "tol") else FONT_UI_SM, bg=r_bg, fg=ISA_TEXT_PRIMARY, anchor="w", padx=6, pady=2), ri_s, 1, "nsew", (0, 1), (1 if ri_s == 0 else 0, 1))
+        app._vib_rob_val_labels[rk_s] = lv_s
+    _gw(
+        tk.Label(
+            b3,
+            text="Mẹo: Đo fn1 / fn2 thực tế bằng gõ xung tại Tab 4b → bấm [Áp thẳng vào Tab 3] để đồng bộ tự động.",
+            font=FONT_UI_SM,
+            bg=ISA_BG_SURFACE,
+            fg=ISA_TEXT_MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=420,
+            padx=7,
+            pady=4,
+            highlightthickness=1,
+            highlightbackground=ISA_BG_BTN_HOVER,
+        ),
+        1,
+        0,
+        "ew",
+        0,
+        0,
+    )
+
+    # --- Phải (62%): 3 KPI + Đặc tuyến V(f) giãn đầy chiều cao ---
+    right_col = _gw(tk.Frame(main_g, bg=ISA_BG_WINDOW), 0, 1, "nsew", (col_gap, 0))
     right_col.columnconfigure(0, weight=1)
+    right_col.rowconfigure(0, weight=0)
     right_col.rowconfigure(1, weight=1)
-    _, b_kpi = _make_card_at(right_col, "TRẠNG THÁI BỘ LỌC CHỐNG RUNG", 0, 0, "ew", 0, card_gap, pad=card_pad, compact=cd)
+
+    _, b_kpi = _make_card_at(right_col, "TRẠNG THÁI BỘ LỌC CHỐNG RUNG", 0, 0, "ew", 0, card_gap, pad=card_pad, compact=True)
     t3_kpi = _gw(tk.Frame(b_kpi, bg=ISA_BG_CARD), 0, 0, "ew")
     _cfg_cols(t3_kpi, (1, 1, 1), uniform="t3_kpi3")
     for ci, (attr, ktitle, kvar, ktip) in enumerate((
@@ -807,19 +1031,22 @@ def build_tab_vibration_only(app, parent, compliance_choices = ("Tắt (0%)", "5
         ("lbl_vib_shaper_delay", "ĐỘ TRỄ SHAPER", delay_var, delay_tip),
     )):
         px_k = (0, 4) if ci == 0 else ((4, 0) if ci == 2 else (4, 4))
-        _, lbl_v = _make_kpi_tile(t3_kpi, ktitle, kvar, ci, px=px_k, compact=cd, tooltip=ktip)
+        _, lbl_v = _make_kpi_tile(t3_kpi, ktitle, kvar, ci, px=px_k, compact=True, tooltip=ktip)
         setattr(app, attr, lbl_v)
+
     vf_tip = "Đường cong độ nhạy V(f) (%): Phần trăm dao động dư còn lại theo tần số riêng thực tế của tay máy sau khi qua Input Shaper PA7."
     def _build_vf_hdr(hdr):
         app.lbl_vib_vf_summary = _pw(tk.Label(hdr, textvariable=vf_badge_var, font=FONT_UI_SM_BOLD, bg=ISA_BG_SURFACE, fg=ISA_TEXT_MUTED, padx=6, pady=2), "right", (4, 6), 1)
-    c_vf, b_vf = _make_card_at(right_col, "ĐẶC TUYẾN TRIỆT RUNG V(f) — PA7", 1, 0, "nsew", 0, 0, pad=card_pad, compact=cd, rows=((0, 1),), header_builder=_build_vf_hdr)
+    c_vf, b_vf = _make_card_at(right_col, "ĐẶC TUYẾN TRIỆT RUNG V(f) — PA7", 1, 0, "nsew", 0, 0, pad=card_pad, compact=True, rows=((0, 1),), header_builder=_build_vf_hdr)
     attach_tooltip(c_vf._title_lbl, vf_tip)
-    cvs = app.cvs_vib_vf = _gw(tk.Canvas(b_vf, bg=ISA_BG_CARD, height=195 if hi_dpi else (210 if cd else 225), bd=0, highlightthickness=1, highlightbackground=ISA_BG_BTN_HOVER, takefocus=0), 0, 0, "nsew")
+    cvs = app.cvs_vib_vf = _gw(tk.Canvas(b_vf, bg=ISA_BG_CARD, height=260, bd=0, highlightthickness=1, highlightbackground=ISA_BG_BTN_HOVER, takefocus=0), 0, 0, "nsew")
+
     def _parse_v(var, dft, lo, hi):
         with suppress(Exception):
             fv = float(str(var.get() or "").strip().replace(",", "."))
             if math.isfinite(fv): return max(lo, min(hi, fv))
         return float(dft)
+
     def _refresh_vib_vf_ui(*_a):
         with suppress(Exception):
             en = bool(app.vib_enabled_var.get()) if hasattr(app, "vib_enabled_var") else True
@@ -828,7 +1055,8 @@ def build_tab_vibration_only(app, parent, compliance_choices = ("Tắt (0%)", "5
             fn2 = _parse_v(app.vib_fn2_var, PA7_FN2_HZ, 1.5, 250.0)
             z2 = _parse_v(app.vib_zeta2_var, PA7_ZETA2, 0.0, 0.85)
             nq = _parse_v(app.vib_notch_q_var, PA7_NOTCH_Q, 1.0, 20.0)
-            _, td_ms, vf_fn = _compute_2mode_zvd_pure(fn1, z1, fn2, z2)
+            imps, td_ms, vf_fn = _compute_2mode_zvd_pure(fn1, z1, fn2, z2)
+            sum_a = sum(a for a, _ in imps)
             mode_var.set("2-Mode ZVD" if en else "TẮT")
             delay_var.set(f"{td_ms:.1f} ms" if en else "0.0 ms")
             t1_var.set(f"2-Mode ZVD · {fn1:.2f}/{fn2:.2f} Hz · Q31 (0 trôi)" if en else "Đang TẮT (không lọc đầu vào)")
@@ -836,105 +1064,213 @@ def build_tab_vibration_only(app, parent, compliance_choices = ("Tắt (0%)", "5
             t3_var.set("Tự hạ tốc Campbell (75%–100%)" if en else "Đang TẮT (100% Feed)")
             v_f1, v_f2 = (vf_fn(fn1), vf_fn(fn2)) if en else (100.0, 100.0)
             vf_badge_var.set(f"V(fn1)={v_f1:.1f}% · V(fn2)={v_f2:.1f}%" if en else "Chống rung TẮT · V(f)=100%")
+
+            # Cập nhật Card 3 Tóm tắt độ bền Shaper PA7
+            rob_imp_var.set(f"{len(imps)} xung Q31 · ΣA = {sum_a:.4f} (0 trôi bước)" if en else "Đang TẮT (bypass 1:1)")
+            pct_lim = 100.0 * td_ms / 511.0 if en else 0.0
+            over_lim = bool(en and td_ms > 511.0)
+            rob_lim_var.set((f"{td_ms:.1f} / 511 ms ({pct_lim:.0f}% — {'VƯỢT TRẦN!' if over_lim else 'ĐẠT'})") if en else "0.0 / 511 ms (Tắt)")
+            if en:
+                v1_15 = max(vf_fn(max(0.5, fn1 * 0.85)), vf_fn(fn1 * 1.15))
+                v2_15 = max(vf_fn(max(0.5, fn2 * 0.85)), vf_fn(fn2 * 1.15))
+                rob_tol_var.set(f"fn1 ±15%: {v1_15:.1f}% · fn2 ±15%: {v2_15:.1f}%")
+            else:
+                rob_tol_var.set("100.0% (không lọc)")
+            rob_notch_var.set(f"fn1={fn1:.2f} · fn2={fn2:.2f} · fn3={PA7_FN3_HZ:.2f} Hz (Q={nq:.1f})")
+            if isinstance(lbls_r := getattr(app, "_vib_rob_val_labels", None), dict):
+                if (w_lim := lbls_r.get("lim")) is not None:
+                    w_lim.configure(fg=ISA_ALARM_RED if over_lim else (ISA_READY_GREEN if en else ISA_TEXT_MUTED))
+                if (w_tol := lbls_r.get("tol")) is not None:
+                    w_tol.configure(fg=(ISA_READY_GREEN if (en and max(v1_15, v2_15) <= 5.0) else (ISA_WARN_AMBER if en else ISA_TEXT_MUTED)))
+
             if not cvs.winfo_exists(): return
-            w, h = max(260, int(cvs.winfo_width())), max(140, int(cvs.winfo_height()))
+            w, h = max(280, int(cvs.winfo_width())), max(180, int(cvs.winfo_height()))
             cvs.delete("all")
-            pad_l, pad_r, pad_t, pad_b = 46, 16, 16, 38
-            pw, ph = max(80, w - pad_l - pad_r), max(60, h - pad_t - pad_b)
-            f_lo, f_hi, y_hi = 2.0, 26.0, 105.0
-            sx = lambda f: pad_l + (max(f_lo, min(f_hi, float(f))) - f_lo) / (f_hi - f_lo) * pw
+            pad_l, pad_r, pad_t, pad_b = 46, 18, 20, 38
+            pw, ph = max(80, w - pad_l - pad_r), max(80, h - pad_t - pad_b)
+            f_min_m = min(fn1, fn2)
+            f_max_m = max(fn1, fn2)
+            f_lo = 1.0 if f_min_m < 6.0 else 2.0
+            f_hi = min(80.0, max(26.0, math.ceil(f_max_m * 1.40 / 2.0) * 2.0))
+            y_hi = 105.0
+            sx = lambda f: pad_l + (max(f_lo, min(f_hi, float(f))) - f_lo) / max(1e-6, f_hi - f_lo) * pw
             sy = lambda v: pad_t + ph - (max(0.0, min(y_hi, float(v))) / y_hi) * ph
+
             cvs.create_rectangle(pad_l, pad_t, pad_l + pw, pad_t + ph, fill=ISA_BG_CARD, outline=ISA_BORDER_CARD, width=1)
+            # Tô nền xanh nhạt vùng triệt ≤ 5%
+            y5 = sy(5.0)
+            cvs.create_rectangle(pad_l + 1, y5, pad_l + pw - 1, pad_t + ph - 1, fill="#dcfce7", outline="")
+            # Tô dải vàng nhạt ±15% lệch tư thế quanh fn1 / fn2
+            if en:
+                for fm in (fn1, fn2):
+                    x_a, x_b = sx(max(f_lo, fm * 0.85)), sx(min(f_hi, fm * 1.15))
+                    if x_b > x_a + 2:
+                        cvs.create_rectangle(x_a, pad_t + 1, x_b, pad_t + ph - 1, fill="#fef9c3", stipple="gray25", outline="")
+
             for yv in (0, 20, 40, 60, 80, 100):
                 yy = sy(yv)
                 if 0 < yv < 105: cvs.create_line(pad_l + 1, yy, pad_l + pw - 1, yy, fill=ISA_BG_BTN_HOVER, width=1)
                 cvs.create_text(pad_l - 6, yy, text=f"{yv}%", anchor="e", font=FONT_UI_SM, fill=ISA_TEXT_MUTED)
-            for fv in (2, 6, 10, 14, 18, 22, 26):
+
+            step_f = 2 if (f_hi - f_lo) <= 18 else (4 if (f_hi - f_lo) <= 32 else 8)
+            fv_cur = f_lo
+            ticks = [f_lo]
+            nxt = math.ceil((f_lo + 0.01) / step_f) * step_f
+            while nxt < f_hi - 0.5:
+                ticks.append(nxt)
+                nxt += step_f
+            ticks.append(f_hi)
+            for fv in ticks:
                 xx = sx(fv)
                 if f_lo < fv < f_hi: cvs.create_line(xx, pad_t + 1, xx, pad_t + ph - 1, fill=ISA_BG_BTN_HOVER, width=1)
-                cvs.create_text(xx, pad_t + ph + 4, text=f"{fv}", anchor="n", font=FONT_UI_SM, fill=ISA_TEXT_MUTED)
+                cvs.create_text(xx, pad_t + ph + 4, text=f"{fv:g}", anchor="n", font=FONT_UI_SM, fill=ISA_TEXT_MUTED)
+
             cvs.create_text(pad_l + pw // 2, h - 3, text="Tần số riêng f (Hz)", anchor="s", font=FONT_UI_SM_BOLD, fill=ISA_TEXT_SECONDARY)
-            y5 = sy(5.0)
-            cvs.create_line(pad_l + 1, y5, pad_l + pw - 1, y5, fill=ISA_WARN_AMBER, width=1, dash=(4, 3))
-            cvs.create_text(pad_l + pw - 4, y5 - 3, text="Ngưỡng 5%", anchor="se", font=FONT_UI_SM, fill=ISA_WARN_AMBER)
+            cvs.create_line(pad_l + 1, y5, pad_l + pw - 1, y5, fill=ISA_WARN_AMBER, width=1.2, dash=(4, 3))
+            cvs.create_text(pad_l + pw - 5, y5 - 3, text="Ngưỡng 5% (vùng triệt xanh)", anchor="se", font=FONT_UI_SM, fill=ISA_WARN_AMBER)
+
             if not en:
                 y100 = sy(100.0)
                 cvs.create_line(pad_l + 1, y100, pad_l + pw - 1, y100, fill=ISA_OFF_GRAY, width=2, dash=(6, 4))
                 cvs.create_text(pad_l + pw // 2, pad_t + ph // 2, text="Chống rung PA7 đang TẮT — Dao động dư V(f) = 100% (không lọc)", font=FONT_UI_BOLD, fill=ISA_TEXT_MUTED)
                 return
+
             pts = []
-            n_pts = 121
+            n_pts = 181
             for i in range(n_pts):
                 ff = f_lo + (f_hi - f_lo) * (i / (n_pts - 1))
                 pts.extend((sx(ff), sy(min(y_hi, vf_fn(ff)))))
-            cvs.create_line(*pts, fill=ISA_ACCENT, width=2.2, smooth=False)
+            cvs.create_line(*pts, fill="#0369a1", width=2.2, smooth=False)
+
             markers = []
             if f_lo <= fn1 <= f_hi: markers.append((fn1, v_f1, f"fn1={fn1:.2f} Hz"))
             if f_lo <= fn2 <= f_hi: markers.append((fn2, v_f2, f"fn2={fn2:.2f} Hz"))
             for idx_m, (fm, vm, mlbl) in enumerate(markers):
                 xm, ym = sx(fm), sy(vm)
-                cvs.create_line(xm, pad_t + 1, xm, pad_t + ph - 1, fill=ISA_READY_GREEN, width=1, dash=(3, 3))
+                cvs.create_line(xm, pad_t + 1, xm, pad_t + ph - 1, fill=ISA_READY_GREEN, width=1.1, dash=(3, 3))
                 cvs.create_oval(xm - 4, ym - 4, xm + 4, ym + 4, fill=ISA_READY_GREEN, outline=ISA_BG_CARD, width=1)
-                lbl_x = (xm - 5) if (len(markers) == 2 and idx_m == 0 and markers[0][0] <= markers[1][0]) else (xm + 5)
-                lbl_anch = "ne" if lbl_x < xm else "nw"
+                if len(markers) == 2 and abs(sx(markers[1][0]) - sx(markers[0][0])) < 95:
+                    lbl_x = (xm - 5) if (idx_m == 0 and markers[0][0] <= markers[1][0]) else (xm + 5)
+                    lbl_anch = "ne" if lbl_x < xm else "nw"
+                else:
+                    lbl_x = xm + 5 if xm < pad_l + pw - 95 else xm - 5
+                    lbl_anch = "nw" if lbl_x > xm else "ne"
                 cvs.create_text(lbl_x, pad_t + 4, text=mlbl, anchor=lbl_anch, font=FONT_UI_SM_BOLD, fill=ISA_READY_GREEN)
+
+            # Đồng bộ đồ thị V(f) nhúng ở Tab 4a nếu đã khởi tạo
+            if callable(fn_r4 := getattr(app, "_tab4a_refresh_chart", None)):
+                fn_r4(force=False, if_visible=False)
+
     app._refresh_vib_vf_ui = _refresh_vib_vf_ui
     cvs.bind("<Configure>", _refresh_vib_vf_ui, add="+")
     for v_tr in (app.vib_fn1_var, app.vib_zeta1_var, app.vib_fn2_var, app.vib_zeta2_var, app.vib_notch_q_var, app.vib_enabled_var):
         _bind_var_trace(cvs, v_tr, _refresh_vib_vf_ui)
     return outer
+
+
 def build_tab_vib_analysis(app, parent):
-    """Tab 4 — Thuần 100% Đo đạc, Phổ FFT & Campbell: 38% Trái (Đo đạc + Bảng dải tránh) | 62% Phải (3 KPI + Bảng 6 khớp + Campbell)."""
+    """Tab 4 — Notebook con gồm 4a (Giám sát + Campbell + Phổ FFT & V(f) nhúng trực tiếp) & 4b (Đo tần số riêng Gõ xung lazy-load)."""
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    outer, tab = _wrap_auto_vscroll(parent, cd, pad=(6, 6) if cd else (8, 8), expand_row1=False)
-    row_gap, card_gap = (0, 5 if hi_dpi else 7), (0, 6 if cd else 8)
-    rh1, rh2, rh3 = (30 if hi_dpi else 34), (27 if hi_dpi else 30), (27 if hi_dpi else 30)
-    card_pad = (8, 6) if cd else (10, 8)
-    main_g = _gw(tk.Frame(tab, bg=ISA_BG_WINDOW), 0, 0, "nsew")
-    main_g.columnconfigure(0, weight=38, uniform="t4_cols")
-    main_g.columnconfigure(1, weight=62, uniform="t4_cols")
-    main_g.rowconfigure(0, weight=1)
-    left_col = _gw(tk.Frame(main_g, bg=ISA_BG_WINDOW), 0, 0, "nsew", (0, 4 if cd else 6))
-    left_col.columnconfigure(0, weight=1)
-    left_col.rowconfigure(1, weight=1)
-    _, b1 = _make_card_at(left_col, "ĐO ĐẠC & PHÂN TÍCH", 0, 0, "ew", 0, card_gap, pad=card_pad, compact=False)
-    _cfg_cols(b1, (1, 1), uniform="an2")
-    b1.rowconfigure(0, minsize=rh1, weight=0)
-    b1.rowconfigure(1, minsize=rh3, weight=0)
-    app.chk_vib_autopoll = _gw(make_toggle_btn(b1, "Đọc 4 Hz", app.lqr_autopoll_var, compact=cd, text_on="● Đọc 4 Hz", text_off="○ Đọc 4 Hz", role_on="success", role_off="toggle_muted"), 0, 0, "nsew", (0, 3), row_gap)
-    app.btn_vib_fft = _gw(make_btn(b1, "Phổ FFT", app.open_vibration_fft_window, role="neutral", compact=cd, tooltip="FFT (Fast Fourier Transform): Biến đổi Fourier nhanh phân tích phổ tần số dao động 6 khớp và đường cong độ nhạy V(f)."), 0, 1, "nsew", (3, 0), row_gap)
-    app.btn_res_apply_feed = _gw(make_btn(b1, "Áp Feed an toàn", app.apply_safe_resonance_feed, role="neutral", compact=cd, tooltip="Tự động đặt tỷ lệ Feed Override an toàn để đưa vận tốc khớp ra khỏi vùng cộng hưởng Campbell."), 1, 0, "nsew", 0, 0, columnspan=2)
+    outer_root = ttk.Frame(parent, style="App.TFrame")
+    outer_root.columnconfigure(0, weight=1)
+    outer_root.rowconfigure(0, weight=1)
+    app.vib_analysis_nb = _gw(ttk.Notebook(outer_root, style="HMI.TNotebook"), 0, 0, "nsew", (2, 2), (2, 0))
+
+    # --- Sub-tab 4a: Giám sát & Campbell + Đồ thị FFT/V(f) trực tiếp ---
+    tab4a = ttk.Frame(app.vib_analysis_nb, style="App.TFrame", padding=(4, 3) if cd else (6, 4))
+    tab4a.columnconfigure(0, weight=1)
+    tab4a.rowconfigure(0, weight=0)
+    tab4a.rowconfigure(1, weight=1)
+    app.tab_vib_campbell = tab4a
+
+    card_pad = (7, 4) if cd else (8, 5)
+    col_gap = 4 if cd else 6
+    rh_btn = 26 if hi_dpi else 28
+
+    top_g = _gw(tk.Frame(tab4a, bg=ISA_BG_WINDOW), 0, 0, "ew", 0, (0, 5))
+    top_g.columnconfigure(0, weight=38, uniform="t4_cols")
+    top_g.columnconfigure(1, weight=62, uniform="t4_cols")
+    top_g.rowconfigure(0, weight=1)
+
+    # Trái (38%): 1 Card gọn ĐIỀU KHIỂN & DẢI CẤM CAMPBELL (K1/K2/K3)
     campbell_tip = "Biểu đồ Campbell: Xác định dải vận tốc khớp dễ kích thích cộng hưởng cơ khí (bội tần bước trùng tần số riêng fn1/fn2)."
-    c_band, b2 = _make_card_at(left_col, "DẢI VẬN TỐC CỘNG HƯỞNG CẦN TRÁNH (K1/K2/K3)", 1, 0, "nsew", 0, 0, pad=card_pad, compact=False)
-    attach_tooltip(c_band._title_lbl, campbell_tip)
-    b2.columnconfigure(0, weight=1)
-    btbl = _gw(tk.Frame(b2, bg=ISA_BORDER_CARD, bd=0), 0, 0, "ew", 0, (0, 8))
+    c_left, b_left = _make_card_at(top_g, "ĐIỀU KHIỂN & DẢI CẤM CAMPBELL (K1/K2/K3)", 0, 0, "nsew", (0, col_gap), 0, pad=card_pad, compact=True)
+    attach_tooltip(c_left._title_lbl, campbell_tip)
+    b_left.columnconfigure(0, weight=1)
+    b_left.rowconfigure(1, weight=1)
+
+    btn_row = _gw(tk.Frame(b_left, bg=ISA_BG_CARD), 0, 0, "ew", 0, (0, 5))
+    _cfg_cols(btn_row, (1, 1, 1), uniform="an3")
+    btn_row.rowconfigure(0, minsize=rh_btn)
+    app.chk_vib_autopoll = _gw(make_toggle_btn(btn_row, "Đọc 4 Hz", app.lqr_autopoll_var, compact=True, text_on="● Đọc 4 Hz", text_off="○ Đọc 4 Hz", role_on="success", role_off="toggle_muted"), 0, 0, "nsew", (0, 3), 0)
+    app.btn_res_apply_feed = _gw(make_btn(btn_row, "Áp Feed an toàn", app.apply_safe_resonance_feed, role="neutral", compact=True, tooltip="Tự động đặt tỷ lệ Feed Override an toàn để đưa vận tốc khớp ra khỏi vùng cộng hưởng Campbell."), 0, 1, "nsew", (2, 2), 0)
+    app.btn_vib_fft = _gw(make_btn(btn_row, "Phổ rời ↗", app.open_vibration_fft_window, role="neutral", compact=True, tooltip="FFT (Fast Fourier Transform): Mở cửa sổ Phổ FFT & V(f) rời cỡ lớn có bắt điểm và zoom chi tiết."), 0, 2, "nsew", (3, 0), 0)
+
+    btbl = _gw(tk.Frame(b_left, bg=ISA_BORDER_CARD, bd=0), 1, 0, "nsew", 0, (0, 4))
     btbl.columnconfigure(0, weight=24, uniform="cb_c")
     btbl.columnconfigure(1, weight=52, uniform="cb_c")
     btbl.columnconfigure(2, weight=24, uniform="cb_c")
     for ci, htxt, anch in ((0, "Trục", "w"), (1, "Dải cấm (°/s)", "w"), (2, "Khuyên dùng", "center")):
-        _gw(tk.Label(btbl, text=htxt, font=FONT_UI_SM_BOLD, bg=ISA_BG_BTN_HOVER, fg=ISA_TEXT_PRIMARY, anchor=anch, padx=6, pady=4), 0, ci, "nsew", (1 if ci == 0 else 0, 1), (1, 1))
+        _gw(tk.Label(btbl, text=htxt, font=FONT_UI_SM_BOLD, bg=ISA_BG_BTN_HOVER, fg=ISA_TEXT_PRIMARY, anchor=anch, padx=5, pady=2), 0, ci, "nsew", (1 if ci == 0 else 0, 1), (1, 1))
     for r_i, (ax_s, ban_s, ok_s) in enumerate((
         ("K1 (Lắc đế)", "2.02–3.51 · 52.07–70.45", "6.0–42.0"),
         ("K2 (Vai)", "1.06–3.39 · 15.89–21.50 · 31.78–42.99", "4.5–15.0"),
         ("K3 (Khuỷu)", "1.01–3.23 · 11.12–15.05 · 19.73–30.10", "4.0–11.0"),
     ), start=1):
-        btbl.rowconfigure(r_i, minsize=28 if hi_dpi else 32)
+        btbl.rowconfigure(r_i, weight=1, minsize=23 if hi_dpi else 24)
         r_bg = ISA_BG_CARD if (r_i % 2 == 1) else ISA_BG_SURFACE
-        _gw(tk.Label(btbl, text=ax_s, font=FONT_UI_SM_BOLD, bg=r_bg, fg=ISA_TEXT_SECONDARY, anchor="w", padx=6, pady=4), r_i, 0, "nsew", (1, 1), (0, 1))
-        _gw(tk.Label(btbl, text=ban_s, font=FONT_UI_SM, bg=r_bg, fg=ISA_TEXT_PRIMARY, anchor="w", padx=6, pady=4), r_i, 1, "nsew", (0, 1), (0, 1))
-        _gw(tk.Label(btbl, text=ok_s, font=FONT_UI_SM_BOLD, bg=r_bg, fg=ISA_READY_GREEN, anchor="center", padx=5, pady=4), r_i, 2, "nsew", (0, 1), (0, 1))
-    b2.rowconfigure(1, weight=1)
-    lbl_enc_note = _gw(tk.Label(b2, text="Đo trực tiếp từ 6 Encoder (HPF 1.5 Hz + EWMA RMS + Goertzel 8 tần số / 250 ms).", font=FONT_UI_SM, bg=ISA_BG_SURFACE, fg=ISA_TEXT_MUTED, anchor="w", justify="left", padx=8, pady=5, highlightthickness=1, highlightbackground=ISA_BG_BTN_HOVER), 2, 0, "sew", 0, 0)
+        _gw(tk.Label(btbl, text=ax_s, font=FONT_UI_SM_BOLD, bg=r_bg, fg=ISA_TEXT_SECONDARY, anchor="w", padx=5, pady=2), r_i, 0, "nsew", (1, 1), (0, 1))
+        _gw(tk.Label(btbl, text=ban_s, font=FONT_UI_SM, bg=r_bg, fg=ISA_TEXT_PRIMARY, anchor="w", padx=5, pady=2), r_i, 1, "nsew", (0, 1), (0, 1))
+        _gw(tk.Label(btbl, text=ok_s, font=FONT_UI_SM_BOLD, bg=r_bg, fg=ISA_READY_GREEN, anchor="center", padx=4, pady=2), r_i, 2, "nsew", (0, 1), (0, 1))
+
+    lbl_enc_note = _gw(
+        tk.Label(
+            b_left,
+            text="Đo từ 6 Encoder: HPF 1.5 Hz + EWMA RMS + Goertzel 250 ms.",
+            font=FONT_UI_SM,
+            bg=ISA_BG_SURFACE,
+            fg=ISA_TEXT_MUTED,
+            anchor="w",
+            padx=6,
+            pady=2,
+            highlightthickness=1,
+            highlightbackground=ISA_BG_BTN_HOVER,
+        ),
+        2,
+        0,
+        "ew",
+        0,
+        0,
+    )
     attach_tooltip(lbl_enc_note, "HPF 1.5 Hz (High-Pass Filter): Lọc bỏ chuyển động chậm để tách riêng dao động rung; EWMA RMS: Tính biên độ hiệu dụng trượt; Goertzel: Tính phổ biên độ nhanh tại 8 tần số đặc trưng mỗi 250 ms.")
-    right_col = _gw(tk.Frame(main_g, bg=ISA_BG_WINDOW), 0, 1, "nsew", (4 if cd else 6, 0))
-    right_col.columnconfigure(0, weight=1)
-    right_col.rowconfigure(1, weight=1)
-    _, b_vib = _make_card_at(right_col, "GIÁM SÁT DAO ĐỘNG 6 KHỚP (K1..K6)", 0, 0, "ew", 0, card_gap, pad=card_pad, compact=cd, rows=((0, 0), (1, 0)))
+
+    # Phải (62%): 1 Card gọn GIÁM SÁT DAO ĐỘNG 6 KHỚP (K1..K6) (kèm badge Campbell ở header & báo cáo 2 dòng)
+    def _build_vib_mon_hdr(hdr):
+        app.lbl_res_badge = _pw(
+            tk.Label(
+                hdr,
+                textvariable=app.res_warning_badge_var,
+                font=FONT_UI_SM_BOLD,
+                bg=ISA_BG_CARD,
+                fg=ISA_TEXT_SECONDARY,
+                relief="flat",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=ISA_BG_BTN_HOVER,
+                padx=7,
+                pady=1,
+            ),
+            "right",
+            (4, 6),
+            2,
+        )
+        attach_tooltip(app.lbl_res_badge, campbell_tip)
+
+    _, b_vib = _make_card_at(top_g, "GIÁM SÁT DAO ĐỘNG 6 KHỚP (K1..K6)", 0, 1, "nsew", (col_gap, 0), 0, pad=card_pad, compact=True, rows=((0, 0), (1, 0), (2, 1)), header_builder=_build_vib_mon_hdr)
     rms_max_var = _ensure_str_var(app, "vib_rms_max_var", "—°")
     safe_feed_var = _ensure_str_var(app, "res_safe_feed_var", "100%")
     _ensure_str_var(app, "vib_summary_kpi_var", "Mẫu FFT: 0  |  RMS lớn nhất: —°  |  Tần số đỉnh: — Hz")
-    vkpi_bar = _gw(tk.Frame(b_vib, bg=ISA_BG_CARD), 0, 0, "ew", 0, (0, 8 if not cd else 6))
+    vkpi_bar = _gw(tk.Frame(b_vib, bg=ISA_BG_CARD), 0, 0, "ew", 0, (0, 5))
     _cfg_cols(vkpi_bar, (1, 1, 1), uniform="t4_kpi3")
     rms_tip = "Rung RMS (Root Mean Square): Biên độ dao động hiệu dụng của khớp quanh quỹ đạo mục tiêu (độ)."
     for ci, (attr, ktitle, kvar, ktip) in enumerate((
@@ -942,25 +1278,89 @@ def build_tab_vib_analysis(app, parent):
         ("lbl_vib_dom", "ĐỈNH FFT", app.vib_dom_peak_var, "Tần số đỉnh (Hz) có biên độ dao động mạnh nhất trong phổ FFT đo từ Encoder 6 khớp."),
         ("lbl_res_safe_feed", "FEED AN TOÀN", safe_feed_var, "Tỷ lệ Feed Override an toàn đề xuất từ phân tích cộng hưởng Campbell (tự cập nhật mỗi khi bấm TÍNH)."),
     )):
-        px_k = (0, 4) if ci == 0 else ((4, 0) if ci == 2 else (4, 4))
-        _, lbl_v = _make_kpi_tile(vkpi_bar, ktitle, kvar, ci, px=px_k, compact=cd, tooltip=ktip)
+        px_k = (0, 3) if ci == 0 else ((3, 0) if ci == 2 else (3, 3))
+        _, lbl_v = _make_kpi_tile(vkpi_bar, ktitle, kvar, ci, px=px_k, compact=True, tooltip=ktip)
         setattr(app, attr, lbl_v)
-    pad_l, pad_v = (8 if cd else 10, 3), (5, 3)
-    app.vib_diag_cells = _build_diag_grid(b_vib, "Dao động / Khớp", "K{}", 142 if cd else 156, "vib_jcol", (
-        ("rms", "Rung RMS (°)"),
-        ("peak_hz", "Đỉnh FFT (Hz)"),
-    ), app.vib_diag_vars, FONT_UI_BOLD, hdr_pad=pad_l, lbl_pad=pad_l, cell_pad=pad_v, center_keys=("rms", "peak_hz"), row_in_parent=1, row_minsize=28 if hi_dpi else 32, expand_rows=False, row_tooltips={"rms": rms_tip, "peak_hz": "Tần số đỉnh dao động mạnh nhất (Hz) đo bằng phân tích FFT trên từng khớp."})
+
+    pad_l, pad_v = (7, 2), (4, 2)
+    app.vib_diag_cells = _build_diag_grid(
+        b_vib,
+        "Dao động / Khớp",
+        "K{}",
+        136 if cd else 148,
+        "vib_jcol",
+        (("rms", "Rung RMS (°)"), ("peak_hz", "Đỉnh FFT (Hz)")),
+        app.vib_diag_vars,
+        FONT_UI_SM_BOLD,
+        hdr_pad=pad_l,
+        lbl_pad=pad_l,
+        cell_pad=pad_v,
+        center_keys=("rms", "peak_hz"),
+        row_in_parent=1,
+        row_minsize=24 if hi_dpi else 25,
+        expand_rows=False,
+        row_tooltips={"rms": rms_tip, "peak_hz": "Tần số đỉnh dao động mạnh nhất (Hz) đo bằng phân tích FFT trên từng khớp."},
+    )
     if isinstance(getattr(app, "lqr_diag_cells", None), dict):
         app.lqr_diag_cells["vib_rms"], app.lqr_diag_cells["peak_hz"] = app.vib_diag_cells["rms"], app.vib_diag_cells["peak_hz"]
-    def _build_res_hdr(hdr):
-        app.lbl_res_badge = _pw(tk.Label(hdr, textvariable=app.res_warning_badge_var, font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY, relief="flat", bd=0, highlightthickness=1, highlightbackground=ISA_BG_BTN_HOVER, padx=6 if cd else 8, pady=1 if hi_dpi else 2), "right", (4, 6), 2)
-        attach_tooltip(app.lbl_res_badge, campbell_tip)
-    c_res, b_res = _make_card_at(right_col, "PHÂN TÍCH CỘNG HƯỞNG CAMPBELL (K1/K2/K3)", 1, 0, "nsew", 0, 0, pad=card_pad, compact=cd, rows=((0, 1),), header_builder=_build_res_hdr)
-    attach_tooltip(c_res._title_lbl, campbell_tip)
-    app.txt_res_report, app.scr_res_report = _build_scrolled_view(b_res, tk.Text, r=0, c=0, width=32 if cd else 38, height=5, wrap="word", font=FONT_UI, bg=ISA_BG_SURFACE, fg=ISA_TEXT_PRIMARY, relief="flat", bd=0, highlightthickness=1, highlightbackground=ISA_BG_BTN_HOVER, padx=8, pady=5)
-    app.txt_res_report.insert("1.0", ("Dải vận tốc cộng hưởng cần tránh (4000 PPR) — tự động phân tích mỗi khi bấm [TÍNH]:\n" "• K1 (lắc đế): tránh [2.02..3.51] & [52.07..70.45] °/s | Khuyên dùng: 6.0..42.0 °/s\n" "• K2 (vai): tránh [1.06..3.39], [15.89..21.50] & [31.78..42.99] °/s | Khuyên dùng: 4.5..15.0 °/s\n" "• K3 (khuỷu): tránh [1.01..3.23], [11.12..15.05] & [19.73..30.10] °/s | Khuyên dùng: 4.0..11.0 °/s"))
+
+    res_wrap = _gw(tk.Frame(b_vib, bg=ISA_BG_CARD), 2, 0, "nsew", 0, (5, 0))
+    res_wrap.columnconfigure(0, weight=1)
+    res_wrap.rowconfigure(0, weight=1)
+    app.txt_res_report, app.scr_res_report = _build_scrolled_view(
+        res_wrap,
+        tk.Text,
+        r=0,
+        c=0,
+        width=36,
+        height=2,
+        wrap="word",
+        font=FONT_UI_SM,
+        bg=ISA_BG_SURFACE,
+        fg=ISA_TEXT_PRIMARY,
+        relief="flat",
+        bd=0,
+        highlightthickness=1,
+        highlightbackground=ISA_BG_BTN_HOVER,
+        padx=7,
+        pady=3,
+    )
+    app.txt_res_report.insert(
+        "1.0",
+        "Campbell (4000 PPR): tự động kiểm tra cộng hưởng mỗi khi bấm [TÍNH] ở Tab 1.\n"
+        "Chưa có quỹ đạo — bấm [TÍNH] để kiểm tra dải cấm K1/K2/K3 và nhận Feed an toàn.",
+    )
     app.txt_res_report.configure(state="disabled")
-    return outer
+
+    # Hàng dưới (weight=1): Đồ thị Phổ FFT & Độ nhạy V(f) nhúng trực tiếp
+    _, b_fft_plot = _make_card_at(tab4a, "PHỔ DAO ĐỘNG FFT & ĐỘ NHẠY V(f) TRỰC TIẾP", 1, 0, "nsew", 0, 0, pad=(7, 4), compact=True, rows=((0, 1),))
+    from modules import hmi_inline_charts as _hic
+    panel4a = _hic.EmbeddedVibFftPanel(app, b_fft_plot)
+    app._tab4a_panel = panel4a
+    app._tab4a_ensure_canvas = panel4a.ensure_canvas
+    app._tab4a_refresh_chart = panel4a.refresh_now
+    app._tab4a_set_visible = panel4a.set_visible
+    app._tab4a_cleanup = panel4a.cleanup
+
+    # --- Sub-tab 4b: Đo tần số riêng (Gõ xung) ---
+    from modules import hmi_vib_measure_tab as _hvm
+    app.tab_vib_measure = _hvm.build_tab_vib_measure(app, app.vib_analysis_nb)
+    app.vib_analysis_nb.add(app.tab_vib_campbell, text="4a. Giám sát & Campbell")
+    app.vib_analysis_nb.add(app.tab_vib_measure, text="4b. Đo tần số riêng (Gõ xung)")
+
+    def _on_subtab_changed(_ev=None):
+        with suppress(Exception):
+            sel_sub = str(app.vib_analysis_nb.select())
+            nb_main = getattr(app, "notebook", None)
+            in_tab4 = nb_main is not None and nb_main.winfo_exists() and str(nb_main.select()) == str(outer_root)
+            if sel_sub == str(app.tab_vib_campbell):
+                panel4a.set_visible(bool(in_tab4))
+            else:
+                panel4a.set_visible(False)
+                if sel_sub == str(app.tab_vib_measure) and callable(fn_ec := getattr(app, "_vib_measure_ensure_canvas", None)):
+                    fn_ec()
+    app.vib_analysis_nb.bind("<<NotebookTabChanged>>", _on_subtab_changed, add="+")
+    return outer_root
 build_tab_lqr_vib_unified = build_tab_lqr_encoder = build_tab_lqr_only
 # ======================================================================
 # Lazy-Loaded Runtime Controllers (giữ cold import robot_control < 150 ms)
@@ -1006,11 +1406,12 @@ def app_flash_stm32_latest(app, base_python_dir, bat_path = None, *, show_dialog
             if prev_proc.poll() is None: return _log_ret(app, "Trình nạp Firmware STM32 đang chạy — vui lòng chờ cửa sổ nạp hoàn tất.", "STM32")
     if bat_path:
         target_bat = os.path.normpath(bat_path)
-        m = re.search(r"v(\d+)", os.path.basename(target_bat).lower())
-        ver_tag = f"v{m.group(1)}" if m else (f"v{hv}" if (hv := _read_stm32_header_version_num(os.path.dirname(target_bat))) is not None else None)
+        m = re.search(r"v(\d+(?:_\d+)?)", os.path.basename(target_bat).lower())
+        pv = parse_app_version_tag(m.group(1)) if m else None
+        ver_tag = format_app_version(pv) if pv is not None else (format_app_version(hv) if (hv := _read_stm32_header_version_num(os.path.dirname(target_bat))) is not None else None)
     else:
         target_bat, ver_tag = find_latest_stm32_flash_bat(base_python_dir)
-        if hasattr(app, "flash_btn_label_var"): app.flash_btn_label_var.set(f"NẠP {ver_tag}" if ver_tag else "NẠP FW")
+        if hasattr(app, "flash_btn_label_var"): app.flash_btn_label_var.set(f"NẠP {ver_tag or HMI_APP_VERSION}")
     if not target_bat or not os.path.isfile(target_bat):
         expected_dir = os.path.normpath(os.path.join(base_python_dir, "..", "stm", "ENCODER"))
         if show_dialog:
@@ -1019,11 +1420,19 @@ def app_flash_stm32_latest(app, base_python_dir, bat_path = None, *, show_dialog
     if show_dialog:
         confirmed = False
         with suppress(Exception):
-            confirmed = bool(__import__("tkinter.messagebox", fromlist=["askyesno"]).askyesno("Xác nhận nạp Firmware STM32", f"Bạn có chắc muốn ngắt cổng COM hiện tại và nạp Firmware STM32 ({ver_tag or os.path.basename(target_bat)})?\n\nTệp nạp: {target_bat}\nĐảm bảo robot đã dừng hẳn, tắt ON và đã khóa PHANH PB14.", parent=app.root))
+            confirmed = bool(__import__("tkinter.messagebox", fromlist=["askyesno"]).askyesno("Xác nhận nạp Firmware STM32", f"Bạn có chắc muốn ngắt cổng COM hiện tại và nạp Firmware STM32 ({ver_tag or os.path.basename(target_bat)})?\n\nChế độ cứu hộ SWD 4 tầng tự động: 480→240→100 kHz, tự nới IWDG & xóa lỗi Flash kể cả sau lần nạp rớt giữa chừng.\nTệp nạp: {target_bat}\nĐảm bảo robot đã dừng hẳn, tắt ON và đã khóa PHANH PB14.", parent=app.root))
         if not confirmed: return _log_ret(app, "Đã hủy thao tác nạp Firmware STM32 theo xác nhận người vận hành.", "STM32")
     if app._is_link_open() or getattr(app, "connected", False) or (getattr(app, "link", None) is not None and app.link.is_open):
-        app._log(f"Đang tự ngắt cổng COM trước khi nạp Firmware STM32 ({ver_tag or 'mới nhất'})...", "STM32")
-        app.disconnect(silent=False, save_disconnect_pose=False)
+        app._log(f"Đang tự ngắt cổng COM trước khi nạp Firmware STM32 ({ver_tag or HMI_APP_VERSION})...", "STM32")
+        try:
+            app.disconnect(silent=False, save_disconnect_pose=False)
+        except Exception as exc_dc:
+            app._log(f"CẢNH BÁO: Ngắt COM gặp lỗi ({exc_dc}) — đặt lại trạng thái an toàn và vẫn tiếp tục nạp cứu hộ SWD!", "STM32")
+            with suppress(Exception):
+                if getattr(app, "link", None) is not None:
+                    app.link.close()
+            with suppress(Exception):
+                app._reset_failsafe_state()
     try:
         import subprocess
         kw_p = {"creationflags": getattr(subprocess, "CREATE_NEW_CONSOLE", 0)} if sys.platform == "win32" else {}
@@ -1066,6 +1475,8 @@ def app_apply_lqr_diag_dict(app, d, stamp):
         if (ring := app._ensure_lqr_vib_ring()) is not None and not bool(getattr(app, "paused", False)) and (t0_h := getattr(app, "_host_t0_s", None)) is not None and wcet >= 0 and all(math.isfinite(x) for vec in (tau, dhat, e_enc, wtrim, vrms) for x in vec):
             t_rel = max(0.0, float(stamp) - float(t0_h) - float(getattr(app, "_mcu_paused_total_ms", 0) or 0) * 1e-3)
             if math.isfinite(t_rel): ring.push_lqr_diag(t_rel, tau, dhat, e_enc, wtrim, vrms, float(wcet))
+    if callable(fn_r2 := getattr(app, "_tab2_refresh_chart", None)):
+        with suppress(Exception): fn_r2(force=False, if_visible=True)
 def app_apply_vib_diag_dict(app, d, _stamp):
     app._last_vib_diag = dict(d)
     sm, fl = _safe_int_nonneg(d.get("shaper_mode", d.get("mode", 0)), 0), _safe_int_nonneg(d.get("flags", 0), 0)
@@ -1095,6 +1506,8 @@ def app_apply_vib_diag_dict(app, d, _stamp):
         if cells_r and j < len(cells_r):
             rbg, rfg = _tier_colors(vrms[j], 0.15, 0.45) if math.isfinite(vrms[j]) else (ISA_BG_SURFACE, ISA_TEXT_MUTED)
             cells_r[j].configure(bg=rbg, fg=rfg)
+    if callable(fn_r4 := getattr(app, "_tab4a_refresh_chart", None)):
+        with suppress(Exception): fn_r4(force=False, if_visible=True)
 def app_apply_resonance_report(app, report):
     app._last_resonance_check = dict(report)
     sev, safe_scale, has_warn = str(report.get("severity", "OK")).upper(), float(report.get("safe_feed_scale", 1.0)), bool(report.get("has_warning", False))
@@ -1152,114 +1565,315 @@ def _resolve_test_sample_path(app, raw_sel):
     return fname, os.path.join(app._du_lieu_test_dir(), fname)
 def app_build_frame_dieu_khien(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    frm, body = app._create_collapsible_section(parent, "ĐIỀU KHIỂN", "btn_toggle_dieu_khien", body_padding=(5, 2))
-    app.frm_dieu_khien, hw_px, dk_py, en_py = _gw(frm, 3, 0, "ew"), (3 if cd else 5), (0 if hi_dpi else (2 if cd else 3)), (0 if hi_dpi else (1 if cd else 2))
+    frm, body = app._create_collapsible_section(parent, "ĐIỀU KHIỂN", "btn_toggle_dieu_khien", body_padding=(6, 3))
+    app.frm_dieu_khien = _gw(frm, 3, 0, "ew", 0, 0)
+    hw_px = 2 if cd else 4
+    hw_kw = {"font": FONT_UI_SM_BOLD, "pady": 0} if cd else {"pady": 1}
+    rh_en = 27 if hi_dpi else 28
+    rh_hw = 26 if hi_dpi else 27
+    rh_run = 27 if hi_dpi else 28
     body.columnconfigure(0, weight=1)
-    ctl_r0 = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 0, "ew", 0, (0, 2))
-    _cfg_cols(ctl_r0, (1, 1, 1, 1), uniform="ctl4")
-    for ci, (attr, txt, bg_c, cmd, dis, tip_s) in enumerate((("btn_on", "ON", ISA_OFF_GRAY, app.toggle_on, False, None), ("btn_brake", "PHANH", ISA_OFF_GRAY, app.toggle_brake, False, None), ("btn_set_home", "ĐẶT GỐC", ISA_OFF_GRAY, app.set_home_origin, False, None), ("btn_home", "HOME", ISA_OFF_GRAY, app.return_home, False, None))):
-        setattr(app, attr, _gw(make_hw_btn(ctl_r0, txt, cmd, bg=bg_c, padx=hw_px, pady=dk_py, disabled=dis, tooltip=tip_s), 0, ci, "ew", (0 if ci == 0 else 3, 0), 0))
-    ctl_r1 = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "ew", 0, 0)
-    _cfg_cols(ctl_r1, (1, 1, 1), uniform="ctl3")
-    for ci, (attr, txt, bg_c, cmd, dis, tip_s) in enumerate((("btn_run_qd", "CHẠY QĐ", ISA_OFF_GRAY, app.run_trajectory, False, None), ("btn_pause", "TẠM DỪNG", ISA_OFF_GRAY, app.toggle_pause_resume, True, None), ("btn_en_all", "EN ALL", ISA_OFF_GRAY, app.toggle_all_drivers, False, "EN ALL (Enable All): Bật hoặc tắt đồng loạt nguồn kích 6 bộ điều khiển động cơ (Driver EN1..EN6)."))):
-        setattr(app, attr, _gw(make_hw_btn(ctl_r1, txt, cmd, bg=bg_c, padx=hw_px, pady=dk_py, disabled=dis, tooltip=tip_s), 0, ci, "ew", (0 if ci == 0 else 3, 0), 0))
+    body.rowconfigure(0, minsize=rh_en, weight=0)
+    body.rowconfigure(1, minsize=rh_hw, weight=0)
+    body.rowconfigure(3, minsize=rh_run, weight=0)
+
+    # Tầng 1 (Hàng 0): Kích hoạt Driver — [EN ALL] | [EN1..EN6]
+    en_row = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 0, "nsew", 0, (0, 3))
+    en_row.columnconfigure(0, weight=16, minsize=54)
+    en_row.columnconfigure(1, weight=0, minsize=1)
+    for ci in range(2, 8):
+        en_row.columnconfigure(ci, weight=10, uniform="en6_u")
+    en_row.rowconfigure(0, weight=1)
+    app.btn_en_all = _gw(
+        make_hw_btn(en_row, "EN ALL", app.toggle_all_drivers, bg=ISA_OFF_GRAY, font=FONT_UI_SM_BOLD, padx=2, pady=0, tooltip="EN ALL (Enable All): Bật hoặc tắt đồng loạt nguồn kích 6 bộ điều khiển động cơ (Driver EN1..EN6)."),
+        0,
+        0,
+        "nsew",
+        0,
+        0,
+    )
+    _gw(tk.Frame(en_row, bg=ISA_BORDER_CARD, width=1), 0, 1, "ns", 4, 1)
+    app.btn_en = [
+        _gw(
+            make_hw_btn(en_row, f"EN{idx + 1}", lambda ax=idx: app.toggle_driver(ax), bg=ISA_OFF_GRAY, font=FONT_UI_SM_BOLD, padx=1, pady=0, tooltip=f"EN{idx + 1} (Enable Driver khớp K{idx + 1}): Bật/tắt tín hiệu kích hoạt Driver động cơ trục K{idx + 1}."),
+            0,
+            idx + 2,
+            "nsew",
+            (0 if idx == 0 else 2, 0),
+            0,
+        )
+        for idx in range(6)
+    ]
+
+    # Tầng 2 (Hàng 1): Phần cứng & Gốc tọa độ — [PHANH] [ON] | [ĐẶT GỐC] [HOME] (1:1:1:1 đúng trình tự khóa liên động)
+    ctl_r1 = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "nsew", 0, 0)
+    ctl_r1.columnconfigure(0, weight=1, uniform="ctl4_u")
+    ctl_r1.columnconfigure(1, weight=1, uniform="ctl4_u")
+    ctl_r1.columnconfigure(2, weight=0, minsize=1)
+    ctl_r1.columnconfigure(3, weight=1, uniform="ctl4_u")
+    ctl_r1.columnconfigure(4, weight=1, uniform="ctl4_u")
+    ctl_r1.rowconfigure(0, weight=1)
+    app.btn_brake = _gw(make_hw_btn(ctl_r1, "PHANH", app.toggle_brake, bg=ISA_OFF_GRAY, padx=hw_px, **hw_kw), 0, 0, "nsew", (0, 3), 0)
+    app.btn_on = _gw(make_hw_btn(ctl_r1, "ON", app.toggle_on, bg=ISA_OFF_GRAY, padx=hw_px, **hw_kw), 0, 1, "nsew", 0, 0)
+    _gw(tk.Frame(ctl_r1, bg=ISA_BORDER_CARD, width=1), 0, 2, "ns", 4, 1)
+    app.btn_set_home = _gw(make_hw_btn(ctl_r1, "ĐẶT GỐC", app.set_home_origin, bg=ISA_OFF_GRAY, padx=hw_px, **hw_kw), 0, 3, "nsew", (0, 3), 0)
+    app.btn_home = _gw(make_hw_btn(ctl_r1, "HOME", app.return_home, bg=ISA_OFF_GRAY, padx=hw_px, **hw_kw), 0, 4, "nsew", 0, 0)
+
+    _gw(ttk.Separator(body, orient="horizontal"), 2, 0, "ew", 0, (3, 3))
+
+    # Tầng 3 (Hàng 3, đáy): Thực thi quỹ đạo nổi bật — [CHẠY QĐ] (3) · [TẠM DỪNG] (2)
+    ctl_r2 = _gw(ttk.Frame(body, style="Card.TFrame"), 3, 0, "nsew", 0, 0)
+    _cfg_cols(ctl_r2, (3, 2))
+    ctl_r2.rowconfigure(0, weight=1)
+    app.btn_run_qd = _gw(make_hw_btn(ctl_r2, "CHẠY QĐ", app.run_trajectory, bg=ISA_OFF_GRAY, padx=hw_px, **hw_kw), 0, 0, "nsew", (0, 4), 0)
+    app.btn_pause = _gw(make_hw_btn(ctl_r2, "TẠM DỪNG", app.toggle_pause_resume, bg=ISA_OFF_GRAY, padx=hw_px, disabled=True, **hw_kw), 0, 1, "nsew", 0, 0)
     app.btn_resume, app.btn_start_qd, app.btn_return_home = app.btn_pause, app.btn_run_qd, app.btn_home
-    _gw(ttk.Separator(body, orient="horizontal"), 2, 0, "ew", 0, (2 if hi_dpi else 3))
-    en_row = _gw(ttk.Frame(body, style="Card.TFrame"), 3, 0, "ew")
-    _cfg_cols(en_row, (1,) * 6, uniform="en6")
-    app.btn_en = [_gw(make_hw_btn(en_row, f"EN{idx + 1}", lambda ax=idx: app.toggle_driver(ax), bg=ISA_OFF_GRAY, padx=hw_px, pady=en_py, tooltip=f"EN{idx + 1} (Enable Driver khớp K{idx + 1}): Bật/tắt tín hiệu kích hoạt Driver động cơ trục K{idx + 1}."), 0, idx, "ew", (0 if idx == 0 else 3, 0)) for idx in range(6)]
+
+
 def app_build_frame_chay_tay(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    row_py = 1 if hi_dpi else 2
-    frm, body = app._create_collapsible_section(parent, "CHẠY TAY", "btn_toggle_chay_tay", body_padding=(6, 4), extra_header_builder=lambda hdr: _set_aliases(app, _pw(make_btn(hdr, "TT/ENC: TT", app.toggle_theta_sync_source, role="neutral", compact=True, tooltip="Chọn nguồn góc đồng bộ cho ô chạy tay: TT (góc Tính toán) hoặc ENC (góc đọc từ Encoder thực tế)."), "right", (4, 6 if not cd else 4), 2 if not hi_dpi else 1), "btn_st_enc", "btn_sync_source"))
-    app.frm_chay_tay = _gw(frm, 0, 0, "nsew")
-    pm_min = 34 if hi_dpi else (36 if cd else 40)
-    body.columnconfigure(0, weight=0, minsize=28)
-    body.columnconfigure(1, weight=3)
-    body.columnconfigure(2, weight=0, minsize=pm_min, uniform="jog_pm")
-    body.columnconfigure(3, weight=0, minsize=pm_min, uniform="jog_pm")
-    _gw(ttk.Label(body, text="", style="Hdr.TLabel"), 0, 0, "w")
-    _gw(ttk.Label(body, text="θ (°)", style="Hdr.TLabel"), 0, 1, "n", 0, (0, 2))
-    step_row = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 2, "ew", 0, (0, 2), columnspan=2)
-    step_row.columnconfigure(1, weight=1)
-    _gw(ttk.Label(step_row, text="Bước°", style="Hdr.TLabel"), 0, 0, "w", (0, 3))
-    step_ent = _gw(ttk.Entry(step_row, textvariable=app.jog_step_deg_var, width=5, justify="center", exportselection=0), 0, 1, "ew")
-    _set_aliases(app, step_ent, "ent_jog_step_deg", "ent_joint_jog_deg", "entry_joint_jog_deg")
+    def _build_ct_hdr(hdr):
+        _set_aliases(
+            app,
+            _pw(
+                make_btn(hdr, "TT/ENC: TT", app.toggle_theta_sync_source, role="neutral", compact=True, style="UI.NeutralTight.TButton", tooltip="Chọn nguồn góc đồng bộ cho ô chạy tay: TT (góc Tính toán) hoặc ENC (góc đọc từ Encoder thực tế)."),
+                "right",
+                (2, 4 if not cd else 3),
+                1,
+            ),
+            "btn_st_enc",
+            "btn_sync_source",
+        )
+        step_ent = _pw(ttk.Entry(hdr, textvariable=app.jog_step_deg_var, width=3 if cd else 4, justify="center", exportselection=0), "right", (2, 2), 1)
+        _set_aliases(app, step_ent, "ent_jog_step_deg", "ent_joint_jog_deg", "entry_joint_jog_deg")
+        lbl_buoc = app._lbl_chay_tay_step = _pw(tk.Label(hdr, text="Δ°:", font=FONT_UI_SM_BOLD, bg=ISA_BG_SURFACE, fg=ISA_TEXT_SECONDARY), "right", (2, 0), 0)
+        step_tip = "Bước góc mỗi lần bấm nút (-) / (+) khi chạy tay từng khớp (đơn vị độ)."
+        attach_tooltip(lbl_buoc, step_tip)
+        attach_tooltip(step_ent, step_tip)
+
+    frm, body = app._create_collapsible_section(
+        parent,
+        "CHẠY TAY",
+        "btn_toggle_chay_tay",
+        body_padding=(6, 3),
+        hdr_height=27 if cd else 28,
+        extra_header_builder=_build_ct_hdr,
+    )
+    app.frm_chay_tay = _gw(frm, 0, 0, "new")
+    hdr_r_h = 25 if cd else 24
+    rh_row = 33 if cd else 32
+    body.columnconfigure(0, weight=1)
+    body.rowconfigure(0, weight=0)
+    body.rowconfigure(1, minsize=36 if cd else 35, weight=0)
+
+    tbl = _gw(tk.Frame(body, bg=ISA_BORDER_CARD, bd=0), 0, 0, "ew")
+    tbl.columnconfigure(0, weight=0, minsize=30 if cd else 32)
+    tbl.columnconfigure(1, weight=1, minsize=38, uniform="j_pm")
+    tbl.columnconfigure(2, weight=2, minsize=76)
+    tbl.columnconfigure(3, weight=1, minsize=38, uniform="j_pm")
+    tbl.rowconfigure(0, minsize=hdr_r_h, weight=0)
+    for ci, htxt in enumerate(("Khớp", "Giảm", "Góc θ (°)", "Tăng")):
+        _gw(tk.Label(tbl, text=htxt, font=FONT_UI_SM_BOLD, bg=ISA_BG_BTN_HOVER, fg=ISA_TEXT_PRIMARY, anchor="center", padx=3, pady=1), 0, ci, "nsew", (1 if ci == 0 else 0, 1), (1, 1))
+
     app.ent_theta, app.btn_minus, app.btn_plus = [], [], []
     def _mark_edit(_e=None):
         app._theta_dirty, app._theta_from_enc_unmodified = True, False
     for idx, h_def in enumerate(("0", "90", "0", "0", "-90", "0")):
-        _gw(ttk.Label(body, text=f"K{idx + 1}", style="Hdr.TLabel"), idx + 1, 0, "w", (0, 4), row_py)
-        et = _gw(ttk.Entry(body, width=8 if cd else 10, justify="center", exportselection=0), idx + 1, 1, "ew", (0, 8), row_py)
+        r_idx = idx + 1
+        tbl.rowconfigure(r_idx, minsize=rh_row, weight=0)
+        r_bg = ISA_BG_CARD if (r_idx % 2 == 1) else ISA_BG_SURFACE
+        _gw(tk.Label(tbl, text=f"K{r_idx}", font=FONT_UI_SM_BOLD, bg=r_bg, fg=ISA_TEXT_SECONDARY, anchor="center", padx=3, pady=1), r_idx, 0, "nsew", (1, 1), (0, 1))
+
+        c_m = _gw(tk.Frame(tbl, bg=r_bg, bd=0, highlightthickness=0), r_idx, 1, "nsew", (0, 1), (0, 1))
+        c_m.columnconfigure(0, weight=1)
+        c_m.rowconfigure(0, weight=1)
+        b_m = _gw(make_btn(c_m, "-", lambda ax=idx: app.jog_joint_step(ax, -1.0), role="neutral", compact=True), 0, 0, "ew", 3, 0)
+        app.btn_minus.append(b_m)
+
+        c_t = _gw(tk.Frame(tbl, bg=r_bg, bd=0, highlightthickness=0), r_idx, 2, "nsew", (0, 1), (0, 1))
+        c_t.columnconfigure(0, weight=1)
+        c_t.rowconfigure(0, weight=1)
+        et = _gw(ttk.Entry(c_t, width=7, justify="center", exportselection=0), 0, 0, "ew", 4, 0)
         et.insert(0, h_def)
         _bind_events(et, ("<KeyRelease>", "<<Paste>>"), _mark_edit)
         app.ent_theta.append(et)
-        for col_b, txt_b, sgn, px, lst in ((2, "-", -1.0, (0, 2), app.btn_minus), (3, "+", +1.0, (2, 0), app.btn_plus)): lst.append(_gw(make_btn(body, txt_b, lambda ax=idx, s=sgn: app.jog_joint_step(ax, s), role="neutral", compact=True, width=3), idx + 1, col_b, "nsew", px, row_py))
-    act_box = _gw(ttk.Frame(body, style="Card.TFrame"), 7, 0, "ew", 0, (4 if cd else 6, 0), columnspan=4)
+
+        c_p = _gw(tk.Frame(tbl, bg=r_bg, bd=0, highlightthickness=0), r_idx, 3, "nsew", (0, 1), (0, 1))
+        c_p.columnconfigure(0, weight=1)
+        c_p.rowconfigure(0, weight=1)
+        b_p = _gw(make_btn(c_p, "+", lambda ax=idx: app.jog_joint_step(ax, +1.0), role="neutral", compact=True), 0, 0, "ew", 3, 0)
+        app.btn_plus.append(b_p)
+
+    act_box = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "nsew", 0, (5, 0))
     _cfg_cols(act_box, (1, 1), uniform="man_act")
-    for ci, (attr, txt, role_a, cmd, px) in enumerate((("btn_save_angle", "LƯU GÓC", "neutral", app.save_current_angle_as_origin, (0, 3)), ("btn_run", "CHẠY", "primary", app.run_manual_angles, (3, 0)))): setattr(app, attr, _gw(make_btn(act_box, txt, cmd, role=role_a, compact=cd), 0, ci, "ew", px, row_py, ipady=2 if not hi_dpi else 0))
-    _gw(ttk.Separator(body, orient="horizontal"), 8, 0, "ew", 0, (4 if cd else 6, 4 if cd else 6), columnspan=4)
-    cj_box = _gw(ttk.Frame(body, style="Card.TFrame"), 9, 0, "ew", 0, 0, columnspan=4)
-    _cfg_cols(cj_box, (1,) * 6, uniform="cj_col")
-    cj_hdr = _gw(ttk.Frame(cj_box, style="Card.TFrame"), 0, 0, "ew", 0, (0, 4), columnspan=6)
-    lbl_jog_tcp = _pw(ttk.Label(cj_hdr, text="Jog TCP:", style="Hdr.TLabel"), "left", (0, 8))
-    attach_tooltip(lbl_jog_tcp, "Jog TCP (Tool Center Point): Nhích từng bước điểm đầu ngòi bút theo tọa độ không gian Đề-các (X, Y, Z) và góc nghiêng (R, P, Yw).")
-    for lbl_s, attr, alias, var, px, jtip in (
-        ("Δmm", "ent_jog_mm", "entry_cart_jog_mm", app.cart_jog_step_mm_var, (3, 10), "Bước dịch chuyển tịnh tiến mỗi lần nhấn Jog TCP theo trục X, Y, Z (đơn vị mm)."),
-        ("Δ°", "ent_jog_deg", "entry_cart_jog_deg", app.cart_jog_step_deg_var, (3, 0), "Bước xoay góc định hướng mỗi lần nhấn Jog TCP theo Roll (R), Pitch (P), Yaw (Yw) (đơn vị độ)."),
-    ):
-        jlbl = _pw(ttk.Label(cj_hdr, text=lbl_s, style="Hdr.TLabel"), "left", 0)
-        jent = _pw(ttk.Entry(cj_hdr, textvariable=var, width=4 if cd else 5, justify="center", exportselection=0), "left", px)
-        attach_tooltip(jlbl, jtip)
-        attach_tooltip(jent, jtip)
-        _set_aliases(app, jent, attr, alias)
+    act_box.rowconfigure(0, weight=1)
+    for ci, (attr, txt, role_a, cmd, px) in enumerate((
+        ("btn_save_angle", "LƯU GÓC", "neutral", app.save_current_angle_as_origin, (0, 3)),
+        ("btn_run", "CHẠY", "primary", app.run_manual_angles, (3, 0)),
+    )):
+        setattr(app, attr, _gw(make_btn(act_box, txt, cmd, role=role_a, compact=True), 0, ci, "nsew", px, 0))
+
+
+def app_build_jog_tcp_strip(app, parent):
+    """Card JOG KHÔNG GIAN TCP cân bằng 50%|50% (12 nút rộng bằng nhau 100%, khớp đáy Cột 0)."""
+    cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
+    card = app.frm_jog_tcp = _gw(
+        tk.Frame(parent, bg=ISA_BG_CARD, highlightbackground=ISA_BORDER_CARD, highlightthickness=1, bd=0),
+        1,
+        0,
+        "nsew",
+        0,
+        (4, 0),
+    )
+    hdr = tk.Frame(card, bg=ISA_BG_SURFACE, height=23 if hi_dpi else 24, bd=0, highlightthickness=0)
+    hdr.pack_propagate(False)
+    hdr.pack(side="top", fill="x")
+    lbl_hdr = tk.Label(hdr, text="JOG KHÔNG GIAN TCP", font=FONT_UI_SM_BOLD, bg=ISA_BG_SURFACE, fg=ISA_TEXT_PRIMARY, anchor="w", padx=8)
+    lbl_hdr.pack(side="left", fill="y")
+    attach_tooltip(lbl_hdr, "Jog TCP (Tool Center Point): Nhích điểm đầu ngòi bút theo tọa độ Đề-các X/Y/Z (mm) và góc định hướng Roll/Pitch/Yaw (°).")
+    tk.Frame(card, bg=ISA_BG_BTN_HOVER, height=1, bd=0, highlightthickness=0).pack(side="top", fill="x")
+
+    body = ttk.Frame(card, style="Card.TFrame", padding=(6, 4) if cd else (8, 4))
+    body.pack(side="top", fill="both", expand=True)
+    body.columnconfigure(0, weight=1, uniform="jog_half")
+    body.columnconfigure(1, weight=0, minsize=1)
+    body.columnconfigure(2, weight=1, uniform="jog_half")
+    body.rowconfigure(0, weight=1)
+
+    _gw(tk.Frame(body, bg=ISA_BG_BTN_HOVER, width=1), 0, 1, "ns", 7 if cd else 9, 2)
+
+    left_h = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 0, "ew")
+    left_h.columnconfigure(0, weight=1)
+    left_h.rowconfigure(0, minsize=24, weight=0)
+    left_h.rowconfigure(1, minsize=33 if cd else 32, weight=0)
+
+    lh_top = _gw(ttk.Frame(left_h, style="Card.TFrame"), 0, 0, "ew")
+    lh_top.columnconfigure(0, weight=1)
+    _gw(tk.Label(lh_top, text="Tịnh tiến (mm)", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_PRIMARY, anchor="w"), 0, 0, "w")
+    tip_mm = "Bước dịch chuyển tịnh tiến mỗi lần nhấn Jog TCP theo trục X, Y, Z (đơn vị mm)."
+    lbl_mm = _gw(tk.Label(lh_top, text="Bước Δmm:", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY), 0, 1, "e", (6, 3))
+    ent_mm = _gw(ttk.Entry(lh_top, textvariable=app.cart_jog_step_mm_var, width=5, justify="center", exportselection=0), 0, 2, "e")
+    attach_tooltip(lbl_mm, tip_mm)
+    attach_tooltip(ent_mm, tip_mm)
+    _set_aliases(app, ent_mm, "ent_jog_mm", "entry_cart_jog_mm")
+
+    lh_btns = _gw(ttk.Frame(left_h, style="Card.TFrame"), 1, 0, "nsew", 0, (4, 0))
+    _cfg_cols(lh_btns, (1,) * 6, uniform="jog_btn_l")
+    lh_btns.rowconfigure(0, weight=1)
+
+    right_h = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 2, "ew")
+    right_h.columnconfigure(0, weight=1)
+    right_h.rowconfigure(0, minsize=24, weight=0)
+    right_h.rowconfigure(1, minsize=33 if cd else 32, weight=0)
+
+    rh_top = _gw(ttk.Frame(right_h, style="Card.TFrame"), 0, 0, "ew")
+    rh_top.columnconfigure(0, weight=1)
+    _gw(tk.Label(rh_top, text="Xoay hướng (°)", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_PRIMARY, anchor="w"), 0, 0, "w")
+    tip_deg = "Bước xoay góc định hướng mỗi lần nhấn Jog TCP theo Roll, Pitch, Yaw (đơn vị độ)."
+    lbl_dg = _gw(tk.Label(rh_top, text="Bước Δ°:", font=FONT_UI_SM_BOLD, bg=ISA_BG_CARD, fg=ISA_TEXT_SECONDARY), 0, 1, "e", (6, 3))
+    ent_dg = _gw(ttk.Entry(rh_top, textvariable=app.cart_jog_step_deg_var, width=5, justify="center", exportselection=0), 0, 2, "e")
+    attach_tooltip(lbl_dg, tip_deg)
+    attach_tooltip(ent_dg, tip_deg)
+    _set_aliases(app, ent_dg, "ent_jog_deg", "entry_cart_jog_deg")
+
+    rh_btns = _gw(ttk.Frame(right_h, style="Card.TFrame"), 1, 0, "nsew", 0, (4, 0))
+    _cfg_cols(rh_btns, (1,) * 6, uniform="jog_btn_r")
+    rh_btns.rowconfigure(0, weight=1)
+
     _orient_tips = {
-        "-R": "Roll (R): Xoay đầu bút quanh trục X của hệ tọa độ công cụ.", "+R": "Roll (R): Xoay đầu bút quanh trục X của hệ tọa độ công cụ.",
-        "-P": "Pitch (P): Nghiêng đầu bút quanh trục Y của hệ tọa độ công cụ.", "+P": "Pitch (P): Nghiêng đầu bút quanh trục Y của hệ tọa độ công cụ.",
-        "-Yw": "Yaw (Yw): Xoay hướng đầu bút quanh trục Z của hệ tọa độ công cụ.", "+Yw": "Yaw (Yw): Xoay hướng đầu bút quanh trục Z của hệ tọa độ công cụ.",
+        "-R": "Roll (-): Xoay đầu bút ngược chiều quanh trục X của hệ tọa độ công cụ.",
+        "+R": "Roll (+): Xoay đầu bút thuận chiều quanh trục X của hệ tọa độ công cụ.",
+        "-P": "Pitch (-): Nghiêng đầu bút ngược chiều quanh trục Y của hệ tọa độ công cụ.",
+        "+P": "Pitch (+): Nghiêng đầu bút thuận chiều quanh trục Y của hệ tọa độ công cụ.",
+        "-Yw": "Yaw (-): Xoay hướng đầu bút ngược chiều quanh trục Z của hệ tọa độ công cụ.",
+        "+Yw": "Yaw (+): Xoay hướng đầu bút thuận chiều quanh trục Z của hệ tọa độ công cụ.",
     }
-    app.cart_jog_buttons = {lbl_j: _gw(make_btn(cj_box, lbl_j, lambda a=ax_j, s=sgn_j: app.jog_tcp(a, s), role="neutral", compact=True, tooltip=_orient_tips.get(lbl_j)), row_i, col_i, "ew", 1, py) for row_i, py, specs in ((1, row_py, (("-X", "x", -1.0), ("+X", "x", 1.0), ("-Y", "y", -1.0), ("+Y", "y", 1.0), ("-Z", "z", -1.0), ("+Z", "z", 1.0))), (2, 0, (("-R", "roll", -1.0), ("+R", "roll", 1.0), ("-P", "pitch", -1.0), ("+P", "pitch", 1.0), ("-Yw", "yaw", -1.0), ("+Yw", "yaw", 1.0)))) for col_i, (lbl_j, ax_j, sgn_j) in enumerate(specs)}
+    app.cart_jog_buttons = {}
+    for col_i, (key_j, disp_j, ax_j, sgn_j) in enumerate((
+        ("-X", "-X", "x", -1.0), ("+X", "+X", "x", 1.0),
+        ("-Y", "-Y", "y", -1.0), ("+Y", "+Y", "y", 1.0),
+        ("-Z", "-Z", "z", -1.0), ("+Z", "+Z", "z", 1.0),
+    )):
+        app.cart_jog_buttons[key_j] = _gw(make_btn(lh_btns, disp_j, lambda a=ax_j, s=sgn_j: app.jog_tcp(a, s), role="neutral", compact=True, style="UI.NeutralTight.TButton"), 0, col_i, "nsew", (0 if col_i == 0 else 3, 0), 0)
+    for col_i, (key_j, disp_j, ax_j, sgn_j) in enumerate((
+        ("-R", "-Roll", "roll", -1.0), ("+R", "+Roll", "roll", 1.0),
+        ("-P", "-Pitch", "pitch", -1.0), ("+P", "+Pitch", "pitch", 1.0),
+        ("-Yw", "-Yaw", "yaw", -1.0), ("+Yw", "+Yaw", "yaw", 1.0),
+    )):
+        app.cart_jog_buttons[key_j] = _gw(make_btn(rh_btns, disp_j, lambda a=ax_j, s=sgn_j: app.jog_tcp(a, s), role="neutral", compact=True, style="UI.NeutralTight.TButton", tooltip=_orient_tips.get(key_j)), 0, col_i, "nsew", (0 if col_i == 0 else 3, 0), 0)
+
+
 def app_build_frame_goc(app, parent, goc_row_keys):
+    del goc_row_keys
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
     def _build_goc_hdr(hdr):
-        app.lbl_singularity_hud = tk.Label(hdr, textvariable=_ensure_str_var(app, "singularity_hud_var", ""), font=FONT_UI_BOLD, bg=ISA_WARN_SOFT, fg=ISA_WARN_AMBER, padx=4, pady=0, relief="flat", bd=0)
+        app.lbl_singularity_hud = tk.Label(hdr, textvariable=_ensure_str_var(app, "singularity_hud_var", ""), font=FONT_UI_SM_BOLD, bg=ISA_WARN_SOFT, fg=ISA_WARN_AMBER, padx=5, pady=0, relief="flat", bd=0)
         attach_tooltip(app.lbl_singularity_hud, "Cảnh báo cận kỳ dị cổ tay (|q5| < 8°): tốc độ quay K4/K6 có thể tăng đột biến.")
-    frm, body = app._create_collapsible_section(parent, "GÓC", "btn_toggle_goc", initial_open=True, body_padding=(4, 3) if cd else (6, 4), extra_header_builder=_build_goc_hdr)
-    app.frm_goc = _gw(frm, 0, 0, "nsew")
+
+    frm, body = app._create_collapsible_section(
+        parent,
+        "GÓC",
+        "btn_toggle_goc",
+        display_title="GÓC KHỚP & TỌA ĐỘ TCP",
+        initial_open=True,
+        body_padding=(6, 3),
+        hdr_height=27 if cd else 28,
+        extra_header_builder=_build_goc_hdr,
+    )
+    app.frm_goc = _gw(frm, 0, 0, "new", 0, 0)
     body.columnconfigure(0, weight=1)
-    body.rowconfigure(0, weight=1)
-    tbl = _gw(tk.Frame(body, bg=ISA_BORDER_CARD, bd=0), 0, 0, "nsew")
-    tbl.columnconfigure(0, weight=0, minsize=26 if cd else 30)
-    _cfg_cols(tbl, (1, 1), uniform="goc_col", start=1)
-    for ci, txt, anch, htip in (
-        (0, "", "center", None),
-        (1, "TÍNH TOÁN", "center", "Góc khớp và tọa độ TCP (X, Y, Z, R, P, Y) tính toán lý thuyết từ quỹ đạo / động học thuận."),
-        (2, "ENCODER", "center", "Góc khớp và tọa độ TCP đo phản hồi thực tế từ 6 bộ mã hóa vòng quay (Encoder) trên robot."),
-    ):
-        hlbl = _gw(tk.Label(tbl, text=txt, font=FONT_UI_BOLD, bg=ISA_BG_BTN_HOVER, fg=ISA_TEXT_PRIMARY, anchor=anch, padx=4, pady=2 if cd else 3), 0, ci, "nsew", (1 if ci == 0 else 0, 1), (1, 1))
-        if htip: attach_tooltip(hlbl, htip)
+    body.rowconfigure(0, weight=0)
+    body.rowconfigure(1, minsize=36 if cd else 35, weight=0)
+
+    pair = _gw(tk.Frame(body, bg=ISA_BG_CARD), 0, 0, "ew")
+    pair.columnconfigure(0, weight=1, uniform="goc_pair")
+    pair.columnconfigure(1, weight=1, uniform="goc_pair")
+    pair.rowconfigure(0, weight=0)
+
     app.lbl_goc_step, app.lbl_goc_enc = {}, {}
-    for r_idx, row_key in enumerate(goc_row_keys, start=1):
-        tbl.rowconfigure(r_idx, weight=1)
-        is_tcp, is_sep = (row_key in ("R", "P", "Y", "x", "y", "z")), (row_key in ("R", "x"))
-        r_py = (2 if is_sep else 0, 1)
-        lbl_bg = ISA_BG_SURFACE if is_tcp else ISA_BG_CARD
-        _gw(tk.Label(tbl, text=row_key, font=FONT_UI_BOLD if is_tcp else FONT_UI, bg=lbl_bg, fg=ISA_TEXT_SECONDARY if is_tcp else ISA_TEXT_PRIMARY, anchor="center", padx=3, pady=1), r_idx, 0, "nsew", (1, 1), r_py)
-        for col_i, vmap, store, bg_col in ((1, app.goc_step_vars, app.lbl_goc_step, ISA_BG_CARD if not is_tcp else ISA_BG_SURFACE), (2, app.goc_enc_vars, app.lbl_goc_enc, ISA_BG_SURFACE if not is_tcp else ISA_BG_CARD)):
-            store[row_key] = _gw(tk.Label(tbl, textvariable=vmap[row_key], font=FONT_UI_BOLD if is_tcp else FONT_UI, bg=bg_col, fg=ISA_TEXT_PRIMARY, anchor="e", bd=0, padx=4 if cd else 6, pady=1), r_idx, col_i, "nsew", (0, 1), r_py)
-    btn_bar = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "ew", 0, (4 if cd else 6, 0))
-    _cfg_cols(btn_bar, (58, 42))
-    for ci, (attr, txt, role_g, cmd, px) in enumerate((("btn_open_3d_robot", "3D / MÔ PHỎNG", "neutral", app.open_3d_robot_window, (0, 3)), ("btn_open_charts", "BIỂU ĐỒ", "primary", app.open_charts_window, (3, 0)))): setattr(app, attr, _gw(make_btn(btn_bar, txt, cmd, role=role_g, compact=True), 0, ci, "ew", px, 0, ipady=2 if not hi_dpi else 0))
+    hdr_r_h = 25 if cd else 24
+    rh_row = 33 if cd else 32
+    tip_calc = "Giá trị tính toán lý thuyết từ quỹ đạo / động học thuận."
+    tip_enc = "Giá trị phản hồi đo thực tế từ 6 bộ mã hóa vòng quay (Encoder) trên robot."
+
+    def _build_sub_table(col_idx, px_tbl, corner_lbl, min_c0, rows_spec):
+        tbl = _gw(tk.Frame(pair, bg=ISA_BORDER_CARD, bd=0), 0, col_idx, "ew", px_tbl, 0)
+        tbl.columnconfigure(0, weight=0, minsize=min_c0)
+        _cfg_cols(tbl, (1, 1), uniform=f"goc_c{col_idx}", start=1)
+        tbl.rowconfigure(0, minsize=hdr_r_h, weight=0)
+        for ci, txt, anch, htip in ((0, corner_lbl, "center", None), (1, "TÍNH TOÁN", "center", tip_calc), (2, "ENCODER", "center", tip_enc)):
+            hlbl = _gw(tk.Label(tbl, text=txt, font=FONT_UI_SM_BOLD, bg=ISA_BG_BTN_HOVER, fg=ISA_TEXT_PRIMARY, anchor=anch, padx=3, pady=1), 0, ci, "nsew", (1 if ci == 0 else 0, 1), (1, 1))
+            if htip: attach_tooltip(hlbl, htip)
+        for r_idx, (rk, disp_lbl) in enumerate(rows_spec, start=1):
+            tbl.rowconfigure(r_idx, minsize=rh_row, weight=0)
+            r_bg = ISA_BG_CARD if (r_idx % 2 == 1) else ISA_BG_SURFACE
+            _gw(tk.Label(tbl, text=disp_lbl, font=FONT_UI_SM_BOLD, bg=r_bg, fg=ISA_TEXT_SECONDARY, anchor="center", padx=3, pady=1), r_idx, 0, "nsew", (1, 1), (0, 1))
+            for col_i, vmap, store in ((1, app.goc_step_vars, app.lbl_goc_step), (2, app.goc_enc_vars, app.lbl_goc_enc)):
+                store[rk] = _gw(tk.Label(tbl, textvariable=vmap[rk], font=FONT_UI_SM_BOLD if col_idx == 1 else FONT_UI_SM, bg=r_bg, fg=ISA_TEXT_PRIMARY, anchor="e", bd=0, padx=4, pady=1), r_idx, col_i, "nsew", (0, 1), (0, 1))
+
+    _build_sub_table(0, (0, 3), "Khớp", 32 if cd else 34, tuple((f"K{j}", f"K{j}") for j in range(1, 7)))
+    _build_sub_table(1, (3, 0), "TCP", 38 if cd else 40, (("x", "X"), ("y", "Y"), ("z", "Z"), ("R", "Roll"), ("P", "Pitch"), ("Y", "Yaw")))
+
+    btn_bar = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "nsew", 0, (5, 0))
+    _cfg_cols(btn_bar, (1, 1), uniform="goc_btn")
+    btn_bar.rowconfigure(0, weight=1)
+    for ci, (attr, txt, role_g, cmd, px) in enumerate((
+        ("btn_open_3d_robot", "3D / MÔ PHỎNG", "neutral", app.open_3d_robot_window, (0, 4)),
+        ("btn_open_charts", "BIỂU ĐỒ", "primary", app.open_charts_window, (4, 0)),
+    )):
+        setattr(app, attr, _gw(make_btn(btn_bar, txt, cmd, role=role_g, compact=True), 0, ci, "nsew", px, 0))
     app.btn_sim = app.btn_open_3d_robot
+
+
 def app_build_frame_cau_hinh_nang_cao(app, parent, choices):
     """Tab 1 Cấu hình nâng cao gọn 1 hàng ngang duy nhất (6 mục phần cứng/vận hành — phần tối ưu quỹ đạo đã tự chạy trong [TÍNH])."""
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    ry = 1 if hi_dpi else 2
-    frm, body = app._create_collapsible_section(parent, "CẤU HÌNH NÂNG CAO", "btn_toggle_cau_hinh_nang_cao", initial_open=False, body_padding=(4, 2) if hi_dpi else ((6, 2) if cd else (8, 4)))
-    app.frm_cau_hinh_nang_cao = app.frm_adv_config = _gw(frm, 2, 0, "ew", 0, (0, 1), columnspan=4)
+    ry = 1
+    frm, body = app._create_collapsible_section(parent, "CẤU HÌNH NÂNG CAO", "btn_toggle_cau_hinh_nang_cao", initial_open=False, body_padding=(4, 2) if cd else (6, 2))
+    app.frm_cau_hinh_nang_cao = app.frm_adv_config = _gw(frm, 2, 0, "ew", 0, (0, 1), columnspan=2)
     app.btn_toggle_adv = app.btn_toggle_cau_hinh_nang_cao
     body.columnconfigure(12, weight=1, minsize=8)
-    rh = 25 if hi_dpi else 28
+    rh = 25 if cd else 26
     body.rowconfigure(0, minsize=rh)
     px_l = (0, 5 if cd else 6)
     w_ppr, w_d6, w_num = (7 if hi_dpi else 8), (15 if hi_dpi else (16 if cd else 17)), (5 if hi_dpi else 6)
@@ -1316,10 +1930,52 @@ def app_build_frame_thong_bao(app, parent):
     app.frm_thong_bao = _gw(frm, 0, 0, "nsew")
     body.columnconfigure(0, weight=1)
     body.rowconfigure(0, weight=1)
-    app.txt_log, app.scr_log = _build_scrolled_view(body, tk.Text, r=0, c=0, height=2, wrap="word", font=FONT_UI, bg=ISA_BG_SURFACE, fg=ISA_TEXT_PRIMARY, relief="flat", bd=0, highlightthickness=1, highlightbackground=ISA_BORDER_CARD, padx=4 if cd else 6, pady=1 if cd else 2, state="disabled")
+    app.txt_log, app.scr_log = _build_scrolled_view(body, tk.Text, r=0, c=0, height=2, wrap="word", font=FONT_UI, bg=ISA_BG_SURFACE, fg=ISA_TEXT_PRIMARY, relief="flat", bd=0, highlightthickness=1, highlightbackground=ISA_BORDER_CARD, padx=4 if cd else 6, pady=1 if cd else 2, state="normal", cursor="xterm", exportselection=True)
     for tag, kw in (("info", {"foreground": ISA_TEXT_PRIMARY}), ("success", {"foreground": ISA_READY_GREEN, "font": FONT_UI_BOLD}), ("warning", {"foreground": ISA_WARN_AMBER, "background": ISA_WARN_BG, "font": FONT_UI_BOLD}), ("error", {"foreground": ISA_ALARM_DARK, "background": ISA_ALARM_SOFT, "font": FONT_UI_BOLD})):
         app.txt_log.tag_configure(tag, **kw)
-    for ev, fn in (("<MouseWheel>", app._on_log_mousewheel), ("<Button-4>", lambda _e: app._scroll_log_units(-3)), ("<Button-5>", lambda _e: app._scroll_log_units(3))): app.txt_log.bind(ev, fn)
+    _nav_keys = frozenset(("Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next", "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R"))
+    def _on_log_key(ev):
+        ks = str(getattr(ev, "keysym", "") or "")
+        ctrl = bool(int(getattr(ev, "state", 0) or 0) & 0x4)
+        if ctrl and ks.lower() == "c":
+            app.copy_log_selection()
+            return "break"
+        if ctrl and ks.lower() == "a":
+            with suppress(Exception):
+                app.txt_log.tag_add("sel", "1.0", "end-1c")
+                app.txt_log.mark_set("insert", "end-1c")
+            return "break"
+        if ks in _nav_keys:
+            return None
+        return "break"
+    def _on_log_copy(_ev=None):
+        app.copy_log_selection()
+        return "break"
+    log_menu = app._log_context_menu = tk.Menu(app.txt_log, tearoff=0)
+    log_menu.add_command(label="Sao chép vùng chọn", command=app.copy_log_selection)
+    log_menu.add_command(label="Sao chép tất cả", command=app.copy_log)
+    def _show_log_menu(ev):
+        has_sel = False
+        with suppress(Exception):
+            has_sel = bool(app.txt_log.tag_ranges("sel"))
+        with suppress(Exception):
+            log_menu.entryconfigure(0, state="normal" if has_sel else "disabled")
+            log_menu.tk_popup(ev.x_root, ev.y_root)
+            log_menu.grab_release()
+        return "break"
+    for ev, fn in (
+        ("<MouseWheel>", app._on_log_mousewheel),
+        ("<Button-4>", lambda _e: app._scroll_log_units(-3)),
+        ("<Button-5>", lambda _e: app._scroll_log_units(3)),
+        ("<Key>", _on_log_key),
+        ("<Control-c>", _on_log_copy),
+        ("<Control-C>", _on_log_copy),
+        ("<<Paste>>", lambda _e: "break"),
+        ("<<Cut>>", lambda _e: "break"),
+        ("<Button-2>", lambda _e: "break"),
+        ("<Button-3>", _show_log_menu),
+    ):
+        app.txt_log.bind(ev, fn)
 _APP_HELPER_EXPORTS = frozenset((
     "app_apply_base_pad_and_d6", "app_apply_preset", "app_build_feed_and_hw_strip", "app_build_frame_canh_bao", "app_build_frame_ket_noi", "app_build_frame_quy_dao", "app_build_frame_thong_so", "app_build_ui", "app_check_trajectory", "app_clear_estop_latch", "app_close_charts_window",
     "app_compose_quick_vietnamese_text", "app_compute_planned_xyz_rpy_cached", "app_compute_trajectory", "app_create_collapsible_section", "app_get_live_or_sim_fft", "app_get_lqr_config_params", "app_get_lqr_plot_snapshot", "app_get_vib_config_params", "app_invalidate_bg_jobs", "app_jog_cartesian_openloop", "app_load_raw_d2_file", "app_load_selected_test_sample",

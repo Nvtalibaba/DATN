@@ -82,6 +82,13 @@ def _extract_diag_metrics(diag):
     return (dma_fill_us, isr_pct, u_fr, u_ov, u_no, u_dma, u_tot)
 
 
+def _extract_usb_diag_snapshot(diag):
+    """Trích an toàn trường chẩn đoán USB-C (tương thích cả gói 120 B cũ lẫn 132 B v527)."""
+    if not isinstance(diag, dict): return None
+    keys = ("transport_mode", "transport_label", "usb_configured", "usb_dtr", "usb_suspended", "usb_rx_total", "usb_tx_drops", "usb_rx_drops", "usb_tx_total")
+    return {k: diag[k] for k in keys if diag.get(k) is not None} or None
+
+
 def capture_app_config_snapshot(app):
     """Chụp toàn bộ cấu hình hiện hành của giao diện (an toàn khi offline/online)."""
     adv = {}
@@ -105,6 +112,20 @@ def capture_app_config_snapshot(app):
     link = getattr(app, "link", None)
     is_open = bool(getattr(app, "_is_link_open", lambda: False)())
     baud = int(getattr(link, "active_baud", 0) or 0) if is_open else _si(_gv("baud_var", 460800), 460800)
+    port_str = str(_gv("port_var", "") or "")
+    if is_open and link is not None:
+        is_usb_link = bool(getattr(link, "is_usb_cdc", False))
+    else:
+        meta_map = getattr(app, "_port_meta_by_dev", None)
+        p_dev = port_str.split("[", 1)[0].split("(", 1)[0].strip().split()[0] if port_str.strip() else ""
+        if isinstance(meta_map, dict) and p_dev in meta_map:
+            is_usb_link = bool(meta_map[p_dev].get("is_usb_cdc", False))
+        else:
+            is_usb_link = "[USB-C" in port_str.upper()
+    transport = "USB-C" if is_usb_link else "UART"
+    usb_diag = _extract_usb_diag_snapshot(getattr(app, "last_diagnostic", None))
+    if isinstance(usb_diag, dict) and "usb" in str(usb_diag.get("transport_label") or "").lower():
+        transport = "USB-C"
     res_chk = getattr(app, "_last_resonance_check", None)
     campbell_sum = str(res_chk.get("summary_vi", "")) if isinstance(res_chk, dict) else ""
     durs = getattr(app, "durations", None)
@@ -116,11 +137,17 @@ def capture_app_config_snapshot(app):
     if d6_mm <= 0.0 and callable(getattr(app, "_active_d6_mm", None)):
         with suppress(Exception):
             d6_mm = float(app._active_d6_mm())
+    from modules import hmi_lqr_vib_panels as _hmi
+    fw_v = getattr(app, "app_version", None)
     return {
         "connected": bool(getattr(app, "connected", False)),
-        "fw_ver": getattr(app, "app_version", None),
+        "transport": transport,
+        "usb_diag": usb_diag,
+        "hmi_version": _hmi.HMI_APP_VERSION,
+        "fw_ver": fw_v,
+        "fw_ver_str": _hmi.format_app_version(fw_v),
         "status_fw_ver": getattr(app, "firmware_version", None),
-        "port": str(_gv("port_var", "") or ""),
+        "port": port_str,
         "baud": int(baud),
         "motor_ppr": [float(x) for x in (adv.get("axis_pprs") or (4000.0,) * 6)],
         "scales": [round(float(x), 6) for x in (getattr(app, "scales", ()) or ())],
@@ -128,22 +155,24 @@ def capture_app_config_snapshot(app):
         "d6_mm": round(float(d6_mm), 4),
         "base_offset_mm": round(_sf(adv.get("base_pad_mm"), _sf(_gv("base_pad_mm_var", 0.0), 0.0)), 4),
         "brush_lag_mm": round(_sf(adv.get("pen_delay_mm"), _sf(_gv("brush_lag_var", 0.0), 0.0)), 4),
+        "driver_delay_ms": [round(_sf(x, 0.0), 3) for x in (adv.get("driver_delay_ms") or tuple(_sf(v.get(), 0.0) for v in (getattr(app, "driver_delay_vars", ()) or ())) or (0.0,) * 6)][:6],
         "feed_pct": int(_si(_gv("feed_override_var", 100), 100)),
         "lqr_enabled": bool(_gv("lqr_enabled_var", True)),
         "lqr_mode": int(lqr.get("mode", 0)),
         "lqr_flags": int(lqr.get("flags", 0)),
-        "lqr_gain": round(_sf(lqr.get("gain_scale"), 1.20), 4),
+        "lqr_gain": round(_sf(lqr.get("gain_scale"), 1.00), 4),
         "lqr_kp": [round(float(m) * 0.001, 4) for m in (lqr.get("axis_kp_milli") or (1000,) * 6)],
         "lqr_compliance": str(_gv("compliance_ff_var", "Tắt (0%)") or ""),
         "enc_strict": bool(enc_strict),
         "vib_enabled": bool(_gv("vib_enabled_var", True)),
         "vib_shaper_mode": int(vib.get("shaper_mode", 0)),
         "vib_flags": int(vib.get("flags", 0)),
-        "vib_fn1": round(_sf(vib.get("fn1_hz"), 12.252), 4),
+        "vib_fn1": round(_sf(vib.get("fn1_hz"), 7.50), 4),
         "vib_z1": round(_sf(vib.get("zeta1"), 0.035), 4),
-        "vib_fn2": round(_sf(vib.get("fn2_hz"), 14.539), 4),
+        "vib_fn2": round(_sf(vib.get("fn2_hz"), 10.20), 4),
         "vib_z2": round(_sf(vib.get("zeta2"), 0.035), 4),
         "vib_notch_q": round(_sf(vib.get("notch_q"), 4.5), 3),
+        "pc_shaper_mode": str(adv.get("shaper_mode", "OFF") or "OFF"),
         "toppra": bool(_gv("use_toppra_var", True)),
         "g2": str(_gv("corner_blend_var", "0.5") or ""),
         "pvt_dt_mode": str(_gv("pvt_dt_var", "Tự động") or ""),
@@ -241,9 +270,15 @@ class BlackBoxRecorder:
         self._last_diag_metrics = (0.0, 0.0, 0, 0, 0, 0, 0)
         self._uart_err_start = None
         self._uart_err_end = None
+        self._last_usb_diag = None
         self._last_pump_ts = None
+        self._stream_active = False
+        self._stream_pumped_any = False
+        self._stream_tail_drain = False
+        self._status_stream_phase = []
         self._status_truncated = False
         self._pvt_truncated = False
+        self._config_changes_count = 0
 
     def start(self, app):
         with self._lock:
@@ -251,6 +286,7 @@ class BlackBoxRecorder:
             self._started_wall = time.strftime("%Y-%m-%dT%H:%M:%S")
             self._config_start = capture_app_config_snapshot(app)
             self._status_rows.clear()
+            self._status_stream_phase.clear()
             self._diag_rows.clear()
             self._pvt_rows.clear()
             self._events.clear()
@@ -258,10 +294,15 @@ class BlackBoxRecorder:
             self._batch_counter = 0
             self._prev_pc_t = self._prev_mcu_ms = self._prev_q_cmd = self._prev_q_enc = None
             self._last_pump_ts = None
+            self._stream_active = False
+            self._stream_pumped_any = False
+            self._stream_tail_drain = False
             self._status_truncated = self._pvt_truncated = False
+            self._config_changes_count = 0
             # Khởi tạo baseline từ snapshot hiện có của app
             last_diag = getattr(app, "last_diagnostic", None)
             self._last_diag_metrics = _extract_diag_metrics(last_diag)
+            self._last_usb_diag = _extract_usb_diag_snapshot(last_diag)
             if isinstance(last_diag, dict):
                 _, _, fr, ov, no, dm, tot = self._last_diag_metrics
                 self._uart_err_start = {"framing": fr, "overrun": ov, "noise": no, "dma_rx_err": dm, "total": tot}
@@ -299,6 +340,30 @@ class BlackBoxRecorder:
         with self._lock:
             if not self.active:
                 return
+            t_u, m_l = str(tag).upper(), str(message).lower()
+            if t_u == "STREAM_START":
+                self._stream_active = True
+                self._stream_pumped_any = False
+                self._stream_tail_drain = False
+                self._last_pump_ts = None
+            elif t_u == "STREAM_DONE":
+                self._stream_active = False
+                self._stream_tail_drain = True
+                self._last_pump_ts = None
+            elif t_u in ("STREAM_CANCEL", "STREAM_ABORT"):
+                self._stream_active = False
+                self._stream_pumped_any = False
+                self._stream_tail_drain = False
+                self._last_pump_ts = None
+            elif t_u == "TX_CMD" and ("kind=0x03" in m_l or "kind=0x08" in m_l):
+                # STOP (0x03) / ARM (0x08) mở chu kỳ mới -> xóa mốc _last_pump_ts tránh báo STALL giả giữa 2 lượt
+                self._last_pump_ts = None
+                if "kind=0x03" in m_l:
+                    self._stream_active = False
+                    self._stream_pumped_any = False
+                    self._stream_tail_drain = False
+            if t_u == "CONFIG" or (t_u in ("LOG:LQR", "LOG:CHỐNG RUNG", "LOG:CẤU HÌNH", "LOG:THÔNG SỐ") and not m_l.startswith("chưa kết nối com: không thể đọc")) or (t_u == "LOG:ĐIỀU KHIỂN" and ("feed override" in m_l or "cảnh báo topp-ra" in m_l)):
+                self._config_changes_count += 1
             self._append_event_locked(self._rel_t(stamp), tag, message)
 
     def on_stream_pump(self, seq_first, seq_last, seg_count, mcu_queued, inflight_len, *, stamp=None):
@@ -308,8 +373,11 @@ class BlackBoxRecorder:
             if not self.active:
                 return
             now = time.monotonic() if stamp is None else float(stamp)
-            gap_ms = ((now - self._last_pump_ts) * 1000.0) if self._last_pump_ts is not None else 0.0
+            gap_ms = ((now - self._last_pump_ts) * 1000.0) if (self._stream_active and self._last_pump_ts is not None) else 0.0
             self._last_pump_ts = now
+            self._stream_active = True
+            self._stream_pumped_any = True
+            self._stream_tail_drain = False
             stall_s = f" [STALL {gap_ms:.1f}ms]" if gap_ms > 30.0 else ""
             self._append_event_locked(max(0.0, now - self._t0_mono), "STREAM_TX", f"pump seq={seq_first}..{seq_last} segs={seg_count} mcu_q={mcu_queued} inflight={inflight_len}{stall_s}")
 
@@ -322,6 +390,8 @@ class BlackBoxRecorder:
             prev_tot = self._last_diag_metrics[6]
             dm = _extract_diag_metrics(diag_dict)
             self._last_diag_metrics = dm
+            if (u_d := _extract_usb_diag_snapshot(diag_dict)) is not None:
+                self._last_usb_diag = u_d
             u_snap = {"framing": dm[2], "overrun": dm[3], "noise": dm[4], "dma_rx_err": dm[5], "total": dm[6]}
             if self._uart_err_start is None:
                 self._uart_err_start = dict(u_snap)
@@ -465,12 +535,34 @@ class BlackBoxRecorder:
                 u_fr, u_ov, u_no, u_dma, u_tot, self._last_wcet_us, self._last_res_guard_pct,
                 *cmd_raw, *enc_raw, *q_cmd, *q_enc, *err_deg, *dq_cmd, *dq_enc,
             ))
-            if moving and (queued == 0 or buffer_ms <= 0.0):
+            # Phân tách pha ARM khởi động / giữa lượt đang bơm / xả đuôi sau STREAM_DONE để không báo giả UNDERRUN
+            if not moving:
+                self._stream_tail_drain = False
+                if not self._stream_active:
+                    self._last_pump_ts = None
+            link_obj = getattr(app, "link", None)
+            host_has_rem = False
+            if link_obj is not None:
+                segs_l = getattr(link_obj, "_stream_segments", None)
+                if segs_l is not None:
+                    host_has_rem = True
+            if self._stream_active and self._stream_pumped_any:
+                phase_tag = "streaming"
+            elif self._stream_tail_drain:
+                phase_tag = "tail_drain"
+            elif self._stream_active and (not self._stream_pumped_any):
+                phase_tag = "arm"
+            elif host_has_rem:
+                phase_tag = "streaming"
+            else:
+                phase_tag = "tail_drain" if moving else "idle"
+            self._status_stream_phase.append(phase_tag)
+            if moving and phase_tag == "streaming" and (queued == 0 or buffer_ms <= 0.0):
                 self._append_event_locked(pc_t, "UNDERRUN", f"mcu_ms={mcu_ms} moving=1 queued={queued} buffer_ms={buffer_ms:.1f}")
             elif moving and (dt_mcu_ms > 35.0 or dt_pc_ms > 45.0):
                 self._append_event_locked(pc_t, "STALL", f"mcu_ms={mcu_ms} dt_mcu={dt_mcu_ms:.1f}ms dt_pc={dt_pc_ms:.1f}ms queued={queued}")
 
-    def _compute_anomalies(self, status_rows, diag_rows, pvt_rows, events, duration_s, uart_start, uart_end):
+    def _compute_anomalies(self, status_rows, diag_rows, pvt_rows, events, duration_s, uart_start, uart_end, status_phases=None):
         n_st = len(status_rows)
         n_lqr = sum(1 for r in diag_rows if r[1] == "LQR_0xB1")
         n_vib = sum(1 for r in diag_rows if r[1] == "VIB_0xB3")
@@ -479,6 +571,8 @@ class BlackBoxRecorder:
         min_buf_mv = None
         min_q_mv = None
         underruns = 0
+        tail_drain_frames = 0
+        arm_frames = 0
         max_dma_us = 0.0
         max_isr_pct = 0.0
         max_wcet = 0
@@ -498,6 +592,7 @@ class BlackBoxRecorder:
         for idx, r in enumerate(status_rows):
             pc_t, mcu_ms, dt_pc, dt_mcu = r[0], r[1], r[2], r[3]
             moving, queued, buf_ms = r[7], r[8], r[9]
+            phase_i = status_phases[idx] if (status_phases is not None and idx < len(status_phases)) else "streaming"
             if idx > 0:
                 if dt_pc > max_dt_pc:
                     max_dt_pc = dt_pc
@@ -512,12 +607,17 @@ class BlackBoxRecorder:
             if 0.0 < r[19] < min_rg:
                 min_rg = r[19]
             if moving:
-                if min_buf_mv is None or buf_ms < min_buf_mv:
-                    min_buf_mv = buf_ms
-                if min_q_mv is None or queued < min_q_mv:
-                    min_q_mv = queued
-                if queued == 0 or buf_ms <= 0.0:
-                    underruns += 1
+                if phase_i == "streaming":
+                    if min_buf_mv is None or buf_ms < min_buf_mv:
+                        min_buf_mv = buf_ms
+                    if min_q_mv is None or queued < min_q_mv:
+                        min_q_mv = queued
+                    if queued == 0 or buf_ms <= 0.0:
+                        underruns += 1
+                elif phase_i == "tail_drain":
+                    tail_drain_frames += 1
+                elif phase_i == "arm":
+                    arm_frames += 1
 
             cur_ddq_c = [0.0] * 6
             cur_ddq_e = [0.0] * 6
@@ -548,7 +648,7 @@ class BlackBoxRecorder:
                 peak_dd_c = abs(cur_ddq_c[best_j_c])
                 peak_dd_e = abs(cur_ddq_e[best_j_e])
                 u_jump = (r[17] - prev_r[17]) if prev_r is not None else 0
-                is_und = bool(moving and (queued == 0 or buf_ms <= 0.0))
+                is_und = bool(moving and phase_i == "streaming" and (queued == 0 or buf_ms <= 0.0))
                 score = 0.0
                 kind_ev = None
                 ax_ev = best_j_e + 1
@@ -648,6 +748,8 @@ class BlackBoxRecorder:
             "min_buffer_ms_while_moving": (round(min_buf_mv, 2) if min_buf_mv is not None else None),
             "min_queued_while_moving": (int(min_q_mv) if min_q_mv is not None else None),
             "underrun_frames_while_moving": int(underruns),
+            "tail_drain_frames": int(tail_drain_frames),
+            "arm_frames": int(arm_frames),
             "uart_err_start": u_st,
             "uart_err_end": u_en,
             "uart_err_delta": u_dl,
@@ -673,6 +775,7 @@ class BlackBoxRecorder:
             duration_s = max(0.0, time.monotonic() - self._t0_mono)
             self._append_event_locked(duration_s, "RECORDER", "Dừng ghi và xuất tệp .zip hộp đen")
             status_rows = list(self._status_rows)
+            status_phases = list(self._status_stream_phase)
             diag_rows = list(self._diag_rows)
             pvt_rows = list(self._pvt_rows)
             events = list(self._events)
@@ -680,14 +783,20 @@ class BlackBoxRecorder:
             started_wall = self._started_wall
             uart_start = dict(self._uart_err_start) if self._uart_err_start is not None else None
             uart_end = dict(self._uart_err_end) if self._uart_err_end is not None else None
+            last_usb_diag = dict(self._last_usb_diag) if isinstance(self._last_usb_diag, dict) else None
+            cfg_chg_cnt = int(self._config_changes_count)
+            self._config_changes_count = 0
             self._status_rows.clear()
+            self._status_stream_phase.clear()
             self._diag_rows.clear()
             self._pvt_rows.clear()
             self._events.clear()
             self._seen_pvt_batch_ids.clear()
+            self._stream_active = self._stream_pumped_any = self._stream_tail_drain = False
+            self._last_pump_ts = None
 
         cfg_end = capture_app_config_snapshot(app)
-        anomalies = self._compute_anomalies(status_rows, diag_rows, pvt_rows, events, duration_s, uart_start, uart_end)
+        anomalies = self._compute_anomalies(status_rows, diag_rows, pvt_rows, events, duration_s, uart_start, uart_end, status_phases=status_phases)
         pc_dec_bad = 0
         with suppress(Exception):
             dec = getattr(getattr(app, "link", None), "_decoder", None)
@@ -695,13 +804,20 @@ class BlackBoxRecorder:
                 pc_dec_bad = int(getattr(dec, "bad", 0) or 0)
         anomalies["pc_decoder_bad"] = pc_dec_bad
 
+        usb_diag_final = cfg_end.get("usb_diag") or last_usb_diag or cfg_start.get("usb_diag")
+        transport_final = cfg_end.get("transport") or cfg_start.get("transport") or "UART"
         meta = {
             "schema_version": "1.0",
+            "hmi_version": cfg_end.get("hmi_version") or cfg_start.get("hmi_version"),
+            "fw_ver_str": cfg_end.get("fw_ver_str") or cfg_start.get("fw_ver_str"),
             "started_at": started_wall,
             "stopped_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "duration_s": round(duration_s, 3),
+            "transport": transport_final,
+            "usb_diag": usb_diag_final,
             "config_start": cfg_start,
             "config_end": cfg_end,
+            "config_changes_count": cfg_chg_cnt,
             "anomalies": anomalies,
         }
 

@@ -84,8 +84,15 @@ try {
     $appVer = 'UNKNOWN'
     if (Test-Path $verFile) {
         $verTxt = [System.IO.File]::ReadAllText($verFile)
-        if ($verTxt -match '#define\s+ROBOT_APP_VERSION\s+(\d+)') {
-            $appVer = "v$($Matches[1])"
+        if ($verTxt -match '#define\s+ROBOT_APP_VERSION_STR\s+"([^"]+)"') {
+            $appVer = $Matches[1]
+        } elseif ($verTxt -match '#define\s+ROBOT_APP_VERSION\s+(\d+)') {
+            $n = [int]$Matches[1]
+            if ($n -ge 1000) {
+                $appVer = "v$([int][math]::Floor($n / 1000))_$($n % 1000)"
+            } else {
+                $appVer = "v$n"
+            }
         }
     }
 

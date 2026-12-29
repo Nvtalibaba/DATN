@@ -30,15 +30,16 @@ LQR_FLAG_NOTCH, LQR_FLAG_ZVD = int(_pg("LQR_FLAG_NOTCH", 0x20)), int(_pg("LQR_FL
 _RETRYABLE_CTRL_KINDS = frozenset((CMD_LQR_CONFIG, CMD_VIB_CONFIG, CMD_LQR_DIAG, CMD_VIB_DIAG, DIAGNOSTIC, CMD_AXIS_SCALE_CONFIG, CMD_AXIS_SCALE_QUERY, CMD_SOFT_LIMITS_CONFIG, CMD_SOFT_LIMITS_QUERY, HOME, FEED_OVERRIDE, GET_DISCONNECT_POSE, CLEAR_DISCONNECT_POSE, STREAM_SEQ_LOCK))
 STATUS_FLAG_PAUSED, STATUS_FLAG_PAUSING = int(_pg("STATUS_FLAG_PAUSED", 0x40)), int(_pg("STATUS_FLAG_PAUSING", 0x80))
 FIRMWARE_VERSION, SUPPORTED_BAUDS = _proto.FIRMWARE_VERSION, _pg("SUPPORTED_BAUDS", (460800, 921600, 2000000))
+HMI_APP_VERSION = _hmi.HMI_APP_VERSION
 DEFAULT_BAUD, QUEUE_CAP = int(_pg("DEFAULT_BAUD", SUPPORTED_BAUDS[0])), int(_pg("QUEUE_CAP", 64))
 HOME_ANGLE, DEFAULT_MOTOR_PPR = tuple(float(x) for x in Q_HOME_DO), 4000
 DEFAULT_SCALES = tuple(float(x) for x in step_scales(float(DEFAULT_MOTOR_PPR)))
 DEFAULT_ENC_SCALES = tuple(float(x) for x in encoder_counts_per_degree())
-DEFAULT_SAFE_V_RPS, DEFAULT_SAFE_A_RPS2 = (4.5, 11.7, 13.9, 11.9, 11.7, 1.5), (6.0, 25.0, 30.0, 30.0, 29.0, 4.0)
+DEFAULT_SAFE_V_RPS, DEFAULT_SAFE_A_RPS2 = (4.5, 11.7, 13.9, 2.2, 11.7, 1.5), (6.0, 25.0, 30.0, 12.0, 29.0, 4.0)
 PPR_CHOICES = ("400", "800", "1000", "1600", "3200", "4000", "6400")
 K6_PPR_CHOICES = ("Theo chung",) + PPR_CHOICES
 PVT_PERIOD_CHOICES = ("Tự động", "4 ms (250 Hz)", "5 ms (200 Hz)", "10 ms (100 Hz)", "20 ms (50 Hz)")
-SHAPER_CHOICES = ("Tắt", "ZV (2 xung)", "ZVD (12.25 Hz)", "EI 5% (PA7 chuẩn)", "2-Mode ZVD (12.25/14.54)", "Biquad Notch", "ZVD (16.6 Hz)")
+SHAPER_CHOICES = ("Tắt", "ZV (2 xung)", "ZVD (3 xung)", "EI 5% (PA7 chuẩn)", "2-Mode ZVD", "Biquad Notch", "ZVD (16.6 Hz)")
 CORNER_BLEND_CHOICES, COMPLIANCE_CHOICES = ("0.0 (Gốc)", "0.2", "0.5", "1.0"), ("Tắt (0%)", "50%", "100%", "125%")
 _get_file_default_d6_mm = lambda: float(getattr(_tsr, "get_file_default_d6_mm", lambda: float(_tsr.D_MM[5]))())
 _format_d6_mm = lambda val: f"{float(val):.4f}".rstrip("0").rstrip(".") or "0"
@@ -219,6 +220,8 @@ class CompactSerialLink:
         self._stream_unacked_counts, self._ctrl_inflight, self._pending_ctrl_seqs, self._ctrl_kind_by_seq, self._aborted_stream_nacks = {}, {}, {}, {}, {}
         self.max_inflight, self.ack_timeout_s, self.max_retries = self.MAX_INFLIGHT_FRAMES, self.ACK_TIMEOUT_S, self.MAX_STREAM_RETRIES
         self.tx_chunk_max_bytes, self.tx_chunk_pacing_s, self.ctrl_retry_timeout_s, self.ctrl_max_retries = self.TX_CHUNK_MAX_BYTES, self.TX_CHUNK_PACING_S, self.CTRL_RETRY_TIMEOUT_S, self.CTRL_MAX_RETRIES
+        self.is_usb_cdc, self.transport_kind, self.active_port_device = False, "UART", ""
+        self._saved_uart_tx_params = None
         self._queue_full_backoff_until = self._last_tx_ts = self.last_rx_ts = self.last_ping_tx_ts = 0.0
         self._queue_full_backoff_s, self._bg_heartbeat_interval_s = 0.040, 0.060
         self._mcu_queued_bg = self._conn_id = self._urgent_stop_gen = self._dropped_status_events = self._urgent_stop_depth = 0
@@ -324,7 +327,8 @@ class CompactSerialLink:
         self._stream_paused = self._stream_completed_bg = self._stream_seq_locked = self._queue_full_retry_pending = False
         self._stream_seq_lock_seq, self._stream_seq_lock_acked, self._queue_full_backoff_until = None, True, 0.0
     def _queue_full_watermark(self):
-        return max(0, min(QUEUE_CAP, max(8, int(self.max_inflight))) - 4)
+        cap = min(QUEUE_CAP, max(24, int(self.max_inflight))) if (int(self._stream_cmd_kind) == PVT_Q46 and int(self.max_inflight) >= 16) else min(QUEUE_CAP, max(8, int(self.max_inflight)))
+        return max(0, cap - 4)
     def _arm_queue_full_backoff_locked(self, seq):
         bo_s, wm = max(0.030, min(0.050, float(getattr(self, "_queue_full_backoff_s", 0.040)))), self._queue_full_watermark()
         self._queue_full_backoff_until, self._queue_full_retry_pending = max(float(self._queue_full_backoff_until), time.monotonic() + bo_s), True
@@ -381,23 +385,53 @@ class CompactSerialLink:
             port_obj.write(raw[off : off + c_max])
             self._last_tx_ts = time.perf_counter()
         return n
-    def _open_port_obj(self, port_name, baud):
-        p_s, b_i, kw = str(port_name), int(baud), {"timeout": 0.015, "write_timeout": 0.08}
+    def _open_port_obj(self, port_name, baud, *, is_usb_cdc = False):
+        p_s = _hah.extract_com_device(port_name) or str(port_name or "").strip()
+        b_i, usb_mode, kw = int(baud), bool(is_usb_cdc), {"timeout": 0.015, "write_timeout": 0.08}
         if (factory := self._serial_factory) is not None:
             try:
-                return factory(port=p_s, baudrate=b_i, **kw)
-            except TypeError: return factory(p_s, b_i)
+                p = factory(port=p_s, baudrate=b_i, **kw)
+            except TypeError:
+                p = factory(p_s, b_i)
+            with suppress(Exception):
+                p.dtr = usb_mode
+                p.rts = usb_mode
+            return p
         ser_cls = _get_serial_module().Serial
-        if not getattr(ser_cls, "__module__", "").startswith("serial"): return ser_cls(port=p_s, baudrate=b_i, **kw)
+        if not getattr(ser_cls, "__module__", "").startswith("serial"):
+            p = ser_cls(port=p_s, baudrate=b_i, **kw)
+            with suppress(Exception):
+                p.dtr = usb_mode
+                p.rts = usb_mode
+            return p
         p = ser_cls(None, b_i, rtscts=False, dsrdtr=False, **kw)
         p.port = p_s
-        with suppress(Exception): p.dtr = p.rts = False
+        with suppress(Exception):
+            p.dtr = usb_mode
+            p.rts = usb_mode
         p.open()
+        if usb_mode:
+            with suppress(Exception):
+                p.dtr = True
+                p.rts = True
         return p
-    def open(self, port_name, baud):
+    def open(self, port_name, baud, *, is_usb_cdc = None):
         self.close()
+        usb_mode = ("[USB-C" in str(port_name or "").upper()) if is_usb_cdc is None else bool(is_usb_cdc)
+        dev_name = _hah.extract_com_device(port_name) or str(port_name or "").strip()
+        if usb_mode:
+            if self._saved_uart_tx_params is None:
+                self._saved_uart_tx_params = (int(self.tx_chunk_max_bytes), float(self.tx_chunk_pacing_s))
+            self.tx_chunk_max_bytes = 256
+            self.tx_chunk_pacing_s = 0.0
+        elif self._saved_uart_tx_params is not None:
+            self.tx_chunk_max_bytes, self.tx_chunk_pacing_s = self._saved_uart_tx_params
+            self._saved_uart_tx_params = None
+        self.is_usb_cdc = usb_mode
+        self.transport_kind = "USB-C" if usb_mode else "UART"
+        self.active_port_device = dev_name
         if sys.platform == "win32" and self._win_hires_timer is None: self._init_win_hires_pacing()
-        p = self._open_port_obj(port_name, baud)
+        p = self._open_port_obj(dev_name, baud, is_usb_cdc=usb_mode)
         with self.lock:
             self._conn_id += 1
             conn_id, self.port, self.active_baud, self.running = self._conn_id, p, int(baud), True
@@ -424,7 +458,7 @@ class CompactSerialLink:
                 self.running, p, self.port, th, self._reader_thread = False, self.port, None, self._reader_thread, None
                 self._reset_link_counters_locked()
             if p is not None:
-                for fn_nm in ("cancel_read", "close"):
+                for fn_nm in ("cancel_read", "cancel_write", "close"):
                     if callable(fn := getattr(p, fn_nm, None)):
                         with suppress(Exception): fn()
             if th is not None and th is not threading.current_thread() and th.is_alive():
@@ -589,11 +623,14 @@ class CompactSerialLink:
     def cancel_stream(self, *, send_unlock = True):
         self._set_stream_timer_boost(False)
         with self._stream_lock:
+            was_active = self._stream_segments is not None
             was_locked, self._stream_segments, self._stream_pvt_arr, self._stream_cmd_kind = bool(self._stream_seq_locked), None, None, MOVE
             self._reset_stream_state_locked()
             with self.lock: self._purge_ctrl_kind_locked(STREAM_SEQ_LOCK)
             if send_unlock and was_locked and self.is_open:
                 with suppress(Exception): self._send_stream_seq_lock_locked(enable=False, start_seq=0)
+            if was_active and (rec := getattr(self, "_diag_recorder", None)) is not None and rec.active:
+                rec.on_event("STREAM_CANCEL", f"send_unlock={int(bool(send_unlock))}")
     def consume_bg_stream_done(self):
         with self._stream_lock:
             done, self._stream_completed_bg = bool(self._stream_completed_bg), False
@@ -684,9 +721,12 @@ class CompactSerialLink:
             if self._stream_paused: return False
             done = bool(self._stream_segments is not None and self._stream_idx >= len(self._stream_segments) and not self._inflight and not self._unacked_move_seqs)
             if done:
+                total_segs = len(self._stream_segments)
                 self._stream_segments = self._stream_pvt_arr = None
                 self._set_stream_timer_boost(False)
                 if self._stream_seq_locked and self.is_open: self._send_stream_seq_lock_locked(enable=False, start_seq=0)
+                if (rec := getattr(self, "_diag_recorder", None)) is not None and rec.active:
+                    rec.on_event("STREAM_DONE", f"segs={total_segs} last_seq={s_int}")
             return done
     def pump_move_stream(self, mcu_queued):
         if not self.is_open: return self.cancel_stream(send_unlock=False) or 0
@@ -698,14 +738,19 @@ class CompactSerialLink:
                 self._mcu_queued_bg = int(mcu_queued)
                 was_bo, resent_bo = self._check_queue_full_backoff_locked(time.monotonic(), int(mcu_queued))
                 if (was_bo and (not resent_bo or self._inflight)) or self._stream_paused or (self._stream_seq_locked and not self._stream_seq_lock_acked) or not (segs := self._stream_segments): return 0
-                pvt_arr, rem, mcu_cap = self._stream_pvt_arr, len(segs) - self._stream_idx, max(1, min(int(self.max_inflight), 16))
-                wire_cap = min(mcu_cap, 12) if int(self._stream_cmd_kind) == PVT_Q46 else mcu_cap
+                pvt_arr, rem, cmd_k = self._stream_pvt_arr, len(segs) - self._stream_idx, int(self._stream_cmd_kind)
+                if cmd_k == PVT_Q46:
+                    mcu_cap = min(QUEUE_CAP, max(24, int(self.max_inflight))) if int(self.max_inflight) >= 16 else max(1, int(self.max_inflight))
+                    wire_cap, lo_wm, hi_wm = min(mcu_cap, 12), min(10, max(1, mcu_cap - 4)), min(22, mcu_cap)
+                else:
+                    mcu_cap = max(1, min(int(self.max_inflight), 16))
+                    wire_cap, lo_wm, hi_wm = mcu_cap, min(6, max(1, mcu_cap - 2)), min(14, mcu_cap)
                 if rem <= 0 or (frame_budget := max(0, wire_cap - len(self._inflight))) <= 0: return 0
                 in_flight_slots = sum(self._stream_unacked_counts.values()) if self._stream_unacked_counts else len(self._inflight)
                 pacing_fn = getattr(_proto, "compute_lookahead_queue_pacing_batch", None)
-                n_send = pacing_fn(int(mcu_queued), int(in_flight_slots), rem, queue_cap=min(QUEUE_CAP, mcu_cap), low_watermark=min(6, max(1, mcu_cap - 2)), high_watermark=min(14, mcu_cap), max_batch=min(8, frame_budget)) if callable(pacing_fn) else min(rem, 8, max(0, mcu_cap - int(mcu_queued) - int(in_flight_slots)))
+                n_send = pacing_fn(int(mcu_queued), int(in_flight_slots), rem, queue_cap=min(QUEUE_CAP, mcu_cap), low_watermark=lo_wm, high_watermark=hi_wm, max_batch=min(8, frame_budget)) if callable(pacing_fn) else min(rem, 8, max(0, mcu_cap - int(mcu_queued) - int(in_flight_slots)))
                 if (n_send := min(int(n_send), max(0, mcu_cap - int(mcu_queued) - int(in_flight_slots)))) <= 0: return 0
-                cmd_k, items = int(self._stream_cmd_kind), []
+                items = []
                 if cmd_k == MOVE: items = [(MOVE, struct.pack("<I6i", int(dt_us), *(int(x) for x in dp)), 1) for dt_us, dp in segs[self._stream_idx : self._stream_idx + min(n_send, frame_budget)]]
                 elif cmd_k == PVT_BATCH:
                     left, src_seq, pack_b, pack_s, cur_i = n_send, (pvt_arr if pvt_arr is not None else segs), getattr(_proto, "pack_pvt_batch_frames", None), getattr(_proto, "pack_pvt_frames_batch", None), self._stream_idx
@@ -797,6 +842,8 @@ class CompactSerialLink:
         _maybe_pump = lambda: self.pump_move_stream(self._mcu_queued_bg) if (self._stream_segments is not None and not self._stream_paused) else 0
         while _alive():
             try:
+                if not getattr(port_obj, "is_open", False):
+                    raise OSError("Cổng USB-C/COM đã bị đóng đột ngột")
                 now_s = time.monotonic()
                 _maybe_ping(now_s)
                 chunk = port_obj.read(max(64, int(getattr(port_obj, "in_waiting", 0) or 0)))
@@ -848,10 +895,10 @@ class RealtimeGonApp:
     def __init__(self, root, *, serial_factory=None, auto_scan = True):
         from collections import deque as _deque
         self.root, self._auto_scan = root, bool(auto_scan)
-        _set_attrs(self, False, "_wrote_temp_disconnect_pose _theta_dirty _theta_from_enc_unmodified _suppress_feed_scale_cb _closed _closing_charts_win _d6_edit_unlocked _awaiting_reconnect_pose_dialog _pending_home_clear_disconnect_pose _has_pending_disconnect_pose_clear _pending_home_is_origin _mcu_shaper_suppressed_for_pc_traj _user_dragged_log_sash _live_chart_ring_checked _ppr_rehome_required _post_connect_resync_pending _v515_scale_limits_queried _v515_resync_awaiting_ver _lqr_resync_awaiting_ver _deferred_resync_after_enc_fault _soft_limits_sync_pending _pending_home_after_clear_held _pending_home_clear_acked _soft_limits_opt_in_enabled _axis_scale_nacked _axis_scale_auto_pushed _soft_limits_auto_pushed _soft_limits_nacked _log_expanded _syncing_gain_slider _bg_job_active _clear_held_for_estop _wrote_temp_last_com _lqr_cfg_dirty _vib_cfg_dirty connected on brake_released bypass_warnings estop_bypass homed running paused pausing firmware_moving commissioning_locked")
+        _set_attrs(self, False, "_k6_speed_active _wrote_temp_disconnect_pose _theta_dirty _theta_from_enc_unmodified _suppress_feed_scale_cb _closed _closing_charts_win _d6_edit_unlocked _awaiting_reconnect_pose_dialog _pending_home_clear_disconnect_pose _has_pending_disconnect_pose_clear _pending_home_is_origin _mcu_shaper_suppressed_for_pc_traj _user_dragged_log_sash _live_chart_ring_checked _ppr_rehome_required _post_connect_resync_pending _v515_scale_limits_queried _v515_resync_awaiting_ver _lqr_resync_awaiting_ver _deferred_resync_after_enc_fault _soft_limits_sync_pending _pending_home_after_clear_held _pending_home_clear_acked _soft_limits_opt_in_enabled _axis_scale_nacked _axis_scale_auto_pushed _soft_limits_auto_pushed _soft_limits_nacked _log_expanded _syncing_gain_slider _bg_job_active _clear_held_for_estop _wrote_temp_last_com _lqr_cfg_dirty _vib_cfg_dirty connected on brake_released bypass_warnings estop_bypass homed running paused pausing firmware_moving commissioning_locked")
         self._dpi_scale = max(1.0, min(1.5, float(root.winfo_fpixels("1i")) / 96.0))
         self._compact_dpi = bool(self._dpi_scale >= 1.15)
-        self.root.title("Điều Khiển Robot 6-DOF STM32H723 — LQR & Chống Rung")
+        self.root.title(f"Điều Khiển Robot 6-DOF STM32H723 — LQR & Chống Rung ({HMI_APP_VERSION})")
         self.root.configure(bg=CLR_BG_APP)
         self.root.minsize(960, 580) if self._compact_dpi else self.root.minsize(1020, 620)
         self.events = queue.Queue(maxsize=2048)
@@ -859,32 +906,35 @@ class RealtimeGonApp:
         self.driver_states, self.alarm_states, self.scales, self.enc_cpr, self.enc_scales = [False] * 6, [False] * 6, DEFAULT_SCALES, (4000,) * 6, DEFAULT_ENC_SCALES
         self.commanded, self._last_enc_raw, self._encoder_origin_deg = tuple(int(round(HOME_ANGLE[i] * self.scales[i])) for i in range(6)), (0,) * 6, HOME_ANGLE
         _set_attrs(self, 0, "queue_estimate faults _watchdog_miss_count _mcu_paused_total_ms _bg_job_gen _last_soft_limits_tripped_mask _estop_retry_left _telemetry_csv_part_idx")
-        _set_attrs(self, 0.0, "_pause_latched_until _pause_cleared_until _estop_guard_until _clear_held_sent_ts _arm_sent_ts _pause_sent_ts _resume_sent_ts _bypass_sent_ts _estop_bypass_sent_ts last_status_ts last_ping_ack_ts _last_ping_tx_ts _connected_at_ts _live_chart_paused_total_s _last_valid_base_pad_mm _last_diag_poll_ts _last_diag_0a_poll_ts")
+        _set_attrs(self, 0.0, "_pause_latched_until _pause_cleared_until _estop_guard_until _clear_held_sent_ts _arm_sent_ts _pause_sent_ts _resume_sent_ts _bypass_sent_ts _estop_bypass_sent_ts last_status_ts last_ping_ack_ts _last_ping_tx_ts _connected_at_ts _live_chart_paused_total_s _last_valid_base_pad_mm _last_diag_poll_ts _last_diag_0a_poll_ts _last_feed_warn_ts")
         self._link_watchdog_timeout_s, self.jog_step_deg, self._pending_motion_cmd_kind = 0.58, 5.0, MOVE
         self._active_motion_mode, self.theta_sync_source, self.last_note, self._bg_job_label, self._last_connected_port, self._dropped_com_port = "idle", "STEP", "", "", "", ""
-        _set_attrs(self, None, "_temp_telemetry_csv_created _telemetry_csv_base_path _raw_disconnect_pose_payload _estop_pending_seq _estop_retry_after_id _lqr_resync_fallback_after_id _lqr_autosend_after_id _vib_autosend_after_id _diag_recorder _last_diag_zip_path _ena_all_acked_at _brake_released_acked_at _motion_defer_after_id _deferred_motion_payload firmware_version app_version last_diagnostic last_target last_actual _last_known_pose_deg _pending_jog_tcp_angles _esc_bind_id laptop_disconnect_pose stm32_disconnect_pose disconnect_pose_dialog _prev_encoder_origin_before_home on_pending_seq on_pending brake_pending driver_pending bypass_pending estop_bypass_pending set_home_seq _pending_home_steps _pending_home_angles arm_seq _pending_motion_segments _active_motion_points _last_computed_use_pvt pause_seq resume_seq clear_held_seq _planned_home_from_steps _last_mcu_uptime_ms _mcu_t0_ms _host_t0_s _mcu_pause_started_ms _bg_job_thread _bg_job_after_id excel_path raw_d2 checked_points points segments pvt_segments durations trajectory_info _planned_fk_cache telemetry_csv_path _csv_writer _last_tracking_rms_deg _last_tracking_max_deg _live_chart_t0 _live_chart_pause_started_s _charts_win _charts_state _log_flush_after_id _feed_send_after_id _lqr_vib_ring _vib_monitor _last_lqr_diag _last_vib_diag _last_resonance_check _lqr_cfg_pending_seq _vib_cfg_pending_seq _flash_proc _pending_home_args _pending_status_ui_uptime _pending_status_live_stamp _axis_scale_cfg_pending_seq _soft_limits_cfg_pending_seq _last_axis_scale_resp _last_soft_limits_resp _soft_limits_ui_cfg _ppr_before_change _last_confirmed_mcu_ppr")
+        self._saved_uart_baud = str(DEFAULT_BAUD)
+        _set_attrs(self, None, "_temp_telemetry_csv_created _telemetry_csv_base_path _raw_disconnect_pose_payload _estop_pending_seq _estop_retry_after_id _lqr_resync_fallback_after_id _lqr_autosend_after_id _vib_autosend_after_id _diag_recorder _last_diag_zip_path _ena_all_acked_at _brake_released_acked_at _motion_defer_after_id _deferred_motion_payload firmware_version app_version last_diagnostic last_target last_actual _last_known_pose_deg _pending_jog_tcp_angles _esc_bind_id laptop_disconnect_pose stm32_disconnect_pose disconnect_pose_dialog _prev_encoder_origin_before_home on_pending_seq on_pending brake_pending driver_pending bypass_pending estop_bypass_pending set_home_seq _pending_home_steps _pending_home_angles arm_seq _pending_motion_segments _active_motion_points _last_computed_use_pvt pause_seq resume_seq clear_held_seq _planned_home_from_steps _last_mcu_uptime_ms _mcu_t0_ms _host_t0_s _mcu_pause_started_ms _bg_job_thread _bg_job_after_id excel_path raw_d2 checked_points points segments pvt_segments durations trajectory_info _planned_fk_cache telemetry_csv_path _csv_writer _last_tracking_rms_deg _last_tracking_max_deg _live_chart_t0 _live_chart_pause_started_s _charts_win _charts_state _log_flush_after_id _feed_send_after_id _last_feed_warn_sig _lqr_vib_ring _vib_monitor _last_lqr_diag _last_vib_diag _last_resonance_check _lqr_cfg_pending_seq _vib_cfg_pending_seq _flash_proc _pending_home_args _pending_status_ui_uptime _pending_status_live_stamp _axis_scale_cfg_pending_seq _soft_limits_cfg_pending_seq _last_axis_scale_resp _last_soft_limits_resp _soft_limits_ui_cfg _ppr_before_change _last_confirmed_mcu_ppr")
         self.telemetry_rows, self._live_chart_history, self._temp_telemetry_csv_paths = [], [], []
-        for _da in "pending disconnect_pose_buttons _bg_job_callbacks cart_jog_buttons _brake_pending_by_seq _on_pending_by_seq _driver_pending_by_seq lbl_goc_step lbl_goc_enc _goc_cell_style_cache collapsible_frames section_toggle_buttons section_bodies section_open_vars".split(): setattr(self, _da, {})
+        for _da in "pending disconnect_pose_buttons _bg_job_callbacks cart_jog_buttons _brake_pending_by_seq _on_pending_by_seq _driver_pending_by_seq lbl_goc_step lbl_goc_enc _goc_cell_style_cache collapsible_frames section_toggle_buttons section_bodies section_open_vars _port_meta_by_dev".split(): setattr(self, _da, {})
         self._bg_job_queue, self._log_queue, self._dh_d6_choices = queue.Queue(), _deque(maxlen=2000), _get_dh_d6_choices()
         self._default_dh_label = self._last_valid_dh_profile = self._dh_d6_choices[0]
-        self._last_vib_shaper_sig = (4, True, round(_hmi.PA7_FN1_HZ, 3), round(_hmi.PA7_FN2_HZ, 3), round(_hmi.PA7_NOTCH_Q, 1), False)
+        self._last_offline_lqr_sig = (4, 0xFF, 1.00, (1000,) * 6)
+        self._last_vib_shaper_sig = (4, True, round(_hmi.PA7_FN1_HZ, 3), round(_hmi.PA7_ZETA1, 3), round(_hmi.PA7_FN2_HZ, 3), round(_hmi.PA7_ZETA2, 3), round(_hmi.PA7_NOTCH_Q, 1), False)
         str_init = {
             "_bg_job_status_var": "", "singularity_hud_var": "", "theta_sync_source_var": "STEP", "conn_status_var": "CHƯA", "port_var": "", "baud_var": str(DEFAULT_BAUD), "step_mm_var": "2", "seg_times_var": "",
-            "motor_ppr_var": "4000", "k6_ppr_var": "Theo chung", "brush_lag_var": "0.0", "pvt_dt_var": "Tự động", "shaper_mode_var": "Tắt", "corner_blend_var": "0.5", "compliance_ff_var": "Tắt (0%)", "dh_profile_var": self._default_dh_label,
+            "motor_ppr_var": "4000", "k6_ppr_var": "Theo chung", "brush_lag_var": "0.0", "pvt_dt_var": "Tự động", "shaper_mode_var": "2-Mode ZVD", "corner_blend_var": "0.5", "compliance_ff_var": "Tắt (0%)", "dh_profile_var": self._default_dh_label,
             "base_pad_mm_var": "0.0", "feed_pct_label_var": "100%", "tracking_rms_var": "Δq RMS: — / Max: —", "mcu_cushion_var": "Đệm MCU: 0 ms", "hw_status_var": f"H723 @ 550MHz | DMA fill: 0.0 µs | ISR CPU: 0.0% | UART: {DEFAULT_BAUD} bps | --°C | --V | HW: offline | Q46",
             "jog_step_deg_var": "5.0", "cart_jog_step_mm_var": "2.0", "cart_jog_step_deg_var": "2.0", "hdr_lqr_pill_var": "LQR: BẬT", "hdr_wcet_pill_var": "WCET: — µs", "hdr_vib_pill_var": "Chống rung: BẬT", "hdr_fw_pill_var": "FW: —", "quick_compose_text_var": "VIỆT NAM",
-            "test_sample_file_var": "", "test_samples_count_label_var": "Mẫu (0):", "lqr_mode_label_var": _hmi.LQR_MODE_CHOICES[4], "lqr_gain_scale_var": "1.20", "flash_btn_label_var": "NẠP FW",
+            "test_sample_file_var": "", "test_samples_count_label_var": "Mẫu (0):", "lqr_mode_label_var": _hmi.LQR_MODE_CHOICES[4], "lqr_gain_scale_var": "1.00", "flash_btn_label_var": f"NẠP {HMI_APP_VERSION}",
             "lqr_diag_mode_var": "Chưa kết nối", "lqr_diag_wcet_var": "— µs", "lqr_enc_rms_var": "—°", "vib_mode_label_var": _hmi.VIB_MODE_CHOICES[4],
             "vib_fn1_var": f"{_hmi.PA7_FN1_HZ:.3f}", "vib_zeta1_var": f"{_hmi.PA7_ZETA1:.3f}", "vib_fn2_var": f"{_hmi.PA7_FN2_HZ:.3f}", "vib_zeta2_var": f"{_hmi.PA7_ZETA2:.3f}", "vib_notch_q_var": f"{_hmi.PA7_NOTCH_Q:.1f}", "vib_resguard_scale_var": "100%", "vib_dom_peak_var": "— Hz", "vib_rms_max_var": "—°", "res_safe_feed_var": "100%", "vib_summary_kpi_var": "Mẫu FFT: 0  |  RMS lớn nhất: —°  |  Tần số đỉnh: — Hz", "res_warning_badge_var": "Campbell: Chưa phân tích",
         }
         for attr, val in str_init.items(): setattr(self, attr, tk.StringVar(master=root, value=val))
-        for attr, val in (("manual_time_var", False), ("use_pvt_var", True), ("use_adaptive_pvt_var", True), ("use_host_q46_var", True), ("use_zvd_var", False), ("use_toppra_var", True), ("telemetry_csv_var", False), ("soft_limits_var", False), ("lqr_autopoll_var", True), ("auto_scroll_var", True), ("lqr_enabled_var", True), ("vib_enabled_var", True), ("diag_record_var", False)):
+        for attr, val in (("manual_time_var", False), ("use_pvt_var", True), ("use_adaptive_pvt_var", True), ("use_host_q46_var", True), ("use_zvd_var", True), ("use_toppra_var", True), ("telemetry_csv_var", False), ("soft_limits_var", False), ("lqr_autopoll_var", True), ("auto_scroll_var", True), ("lqr_enabled_var", True), ("vib_enabled_var", True), ("diag_record_var", False)):
             setattr(self, attr, tk.BooleanVar(master=root, value=val))
+        self.driver_delay_vars = [tk.StringVar(master=root, value="0") for _ in range(6)]
         self.ppr_k6_var = self.k6_ppr_var
         self._tooltips = {}
         self.root._app_tooltips = self._tooltips
         self._last_motor_ppr_val, self._last_k6_ppr_val = str(self.motor_ppr_var.get()), str(self.k6_ppr_var.get())
-        self.feed_override_var, self.lqr_gain_slider_var, self.joint_jog_step_deg_var = tk.IntVar(master=root, value=100), tk.DoubleVar(master=root, value=1.20), self.jog_step_deg_var
+        self.feed_override_var, self.lqr_gain_slider_var, self.joint_jog_step_deg_var = tk.IntVar(master=root, value=100), tk.DoubleVar(master=root, value=1.00), self.jog_step_deg_var
         self.goc_step_vars, self.goc_enc_vars = ({k: tk.StringVar(master=root, value="0.00 mm" if k in ("x", "y", "z") else "0.00°") for k in GOC_ROW_KEYS} for _ in range(2))
         self.last_step_xyz_mm, self.last_enc_xyz_mm, self.last_step_rpy, self.last_enc_rpy = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (180.0, 0.0, 0.0), (180.0, 0.0, 0.0)
         self.lqr_flag_vars = {k: tk.BooleanVar(master=root, value=True) for k in ("mlp", "torsion", "backlash", "preview", "enc_fb", "notch", "zvd", "res_guard")}
@@ -924,9 +974,17 @@ class RealtimeGonApp:
         with suppress(Exception):
             if (nv := getattr(self, "status_note_var", None)) is not None: nv.set("")
             if (txt := getattr(self, "txt_log", None)) is not None:
-                txt.configure(state="normal")
                 txt.delete("1.0", "end")
-                txt.configure(state="disabled")
+    def copy_log_selection(self):
+        self._flush_log_queue()
+        content = ""
+        with suppress(Exception):
+            if (txt := getattr(self, "txt_log", None)) is not None and txt.tag_ranges("sel"):
+                content = txt.get("sel.first", "sel.last")
+                self.root.clipboard_clear()
+                self.root.clipboard_append(content)
+                self.root.update_idletasks()
+        return content
     def copy_log(self):
         self._flush_log_queue()
         content = ""
@@ -942,8 +1000,13 @@ class RealtimeGonApp:
     def _on_log_mousewheel(self, event):
         if (delta := int(getattr(event, "delta", 0) or 0)) != 0: self._scroll_log_units((-1 if delta > 0 else 1) * max(1, abs(delta) // 120) * 2)
         return "break"
+    def _get_current_robot_angles_deg(self):
+        for src in (self.last_actual, self.last_target, self._last_known_pose_deg, HOME_ANGLE):
+            if isinstance(src, (tuple, list)) and len(src) == 6 and all(math.isfinite(float(x)) for x in src):
+                return tuple(float(x) for x in src)
+        return tuple(float(x) for x in HOME_ANGLE)
     def _is_motion_busy(self):
-        return bool(self.running or self.paused or self.pausing or self.firmware_moving or int(self.queue_estimate or 0) > 0 or self.clear_held_seq is not None or bool(getattr(self, "_pending_home_after_clear_held", False)))
+        return bool(self.running or self.paused or self.pausing or self.firmware_moving or bool(getattr(self, "_k6_speed_active", False)) or int(self.queue_estimate or 0) > 0 or self.clear_held_seq is not None or bool(getattr(self, "_pending_home_after_clear_held", False)))
     _format_operator_error_vi = staticmethod(_format_operator_error_vi)
     @staticmethod
     def _parse_and_clamp_float(raw_val, default, lo, hi):
@@ -968,6 +1031,11 @@ class RealtimeGonApp:
     def sanitize_brush_lag_entry(self):
         _fmt = lambda v: (f"{v:.2f}".rstrip("0").rstrip(".") if abs(v - round(v, 1)) > 1e-6 else f"{v:.1f}") or "0.0"
         return self._sanitize_var_specs((("Bù trễ bút (mm)", self.brush_lag_var, 0.0, 0.0, 6.0, _fmt),), "Đã chuẩn hóa Bù trễ bút [0.0, 6.0] mm", "CẤU HÌNH")[0][0]
+    def sanitize_driver_delay_entries(self):
+        _fmt = lambda v: "0" if abs(v) < 1e-6 else (f"{v:.1f}".rstrip("0").rstrip(".") or "0")
+        specs = tuple((f"Trễ pha K{i + 1} (ms)", self.driver_delay_vars[i], 0.0, -100.0, 100.0, _fmt) for i in range(6))
+        vals, _ = self._sanitize_var_specs(specs, "Đã chuẩn hóa Bù trễ pha driver [-100, 100] ms", "CHỐNG RUNG")
+        return tuple(float(x) for x in vals)
     def _check_enc_step_divergence(self, cur_q, action_lbl, threshold = 0.25):
         return _log_ret(self, f"CHẶN {action_lbl} (TT/ENC: ENC): Góc ENCODER lệch Tính toán {max_diff:.2f}° (> {threshold:g}°) — hãy bấm LƯU GÓC để đồng bộ mốc trước khi chạy!", "CHẠY TAY") if (getattr(self, "theta_sync_source", "STEP") == "ENCODER" and self._is_link_open() and isinstance(self.last_actual, (tuple, list)) and len(self.last_actual) == 6 and (max_diff := max(abs(float(cur_q[i]) - float(self.last_actual[i])) for i in range(6))) > float(threshold)) else True
     def _enforce_lqr_enc_ppr_guard(self, axis_pprs):
@@ -977,7 +1045,7 @@ class RealtimeGonApp:
             self.lqr_flag_vars["enc_fb"].set(False)
             self._enc_fb_disabled_by_legacy_ppr_guard = True
             self.on_lqr_ui_changed()
-        fw_tag = f"v{int(self.app_version)}"
+        fw_tag = _hmi.format_app_version(self.app_version)
         return _log_ret(self, f"CẢNH BÁO: Firmware LQR Encoder {fw_tag} (< v515) cố định 4000 PPR (hiện tại {axis_pprs}) — đã tắt LQR_FLAG_ENC_FB (0x10)!", "CẤU HÌNH")
     def _send_cfg_cmd(self, cmd, payload, pending_attr, off_msg, ok_fmt, tag):
         if not self._is_link_open(): return _log_ret(self, off_msg, tag) if off_msg else False
@@ -1099,15 +1167,20 @@ class RealtimeGonApp:
     def _get_trajectory_safe_feed_max_pct(self):
         v = self.trajectory_info.get("safe_feed_override_max_pct") if isinstance(getattr(self, "trajectory_info", None), dict) else None
         return float(v) if (isinstance(v, (int, float)) and math.isfinite(float(v)) and float(v) > 0.0) else None
+    def _log_feed_warn_dedup(self, sig, msg):
+        now_s = time.monotonic()
+        if getattr(self, "_last_feed_warn_sig", None) == sig and (now_s - float(getattr(self, "_last_feed_warn_ts", 0.0) or 0.0)) < 2.0: return
+        self._last_feed_warn_sig, self._last_feed_warn_ts = sig, now_s
+        self._log(msg, "ĐIỀU KHIỂN")
     def _apply_feed_safety_policy(self, pct_i):
         safe_pct = self._get_trajectory_safe_feed_max_pct()
         if safe_pct is not None and pct_i > safe_pct:
             if getattr(self, "use_toppra_var", None) and self.use_toppra_var.get():
                 clamped = max(10, min(150, int(math.floor(safe_pct))))
-                self._log(f"CẢNH BÁO TOPP-RA (45V): Kẹp Feed Override {pct_i}% -> {clamped}% (trần gia tốc 45V α² = {safe_pct:.1f}%)", "ĐIỀU KHIỂN")
+                self._log_feed_warn_dedup(("toppra_clamp", clamped, round(safe_pct, 1)), f"CẢNH BÁO TOPP-RA (45V): Kẹp Feed Override {pct_i}% -> {clamped}% (trần gia tốc 45V α² = {safe_pct:.1f}%)")
                 return clamped
-            self._log(f"CẢNH BÁO: Feed Override = {pct_i}% vượt trần gia tốc 45V (α² = {safe_pct:.1f}%) — giữ mở (bật TOPP-RA 45V để kẹp cứng)", "ĐIỀU KHIỂN")
-        elif pct_i > 100: self._log(f"CẢNH BÁO: Feed Override = {pct_i}% (> 100%, gia tốc tăng theo α²)", "ĐIỀU KHIỂN")
+            self._log_feed_warn_dedup(("toppra_open", int(pct_i), round(safe_pct, 1)), f"CẢNH BÁO: Feed Override = {pct_i}% vượt trần gia tốc 45V (α² = {safe_pct:.1f}%) — giữ mở (bật TOPP-RA 45V để kẹp cứng)")
+        elif pct_i > 100: self._log_feed_warn_dedup(("over100", int(pct_i), 100.0), f"CẢNH BÁO: Feed Override = {pct_i}% (> 100%, gia tốc tăng theo α²)")
         return pct_i
     def _update_feed_label_style(self, pct_i):
         if (lbl := getattr(self, "lbl_feed_pct", None)) is not None:
@@ -1128,6 +1201,15 @@ class RealtimeGonApp:
                 if update_scale and hasattr(self, "scl_feed"): self.scl_feed.set(pct_i)
                 self._update_feed_buttons_ui(pct_i)
         finally: self._suppress_feed_scale_cb = False
+    def _sync_feed_reset_on_mcu_stop(self, *, log_msg = True):
+        self._cancel_feed_send_timer()
+        prev_feed = 100
+        with suppress(Exception): prev_feed = int(self.feed_override_var.get())
+        if prev_feed != 100:
+            self._set_feed_ui_silent(100, update_scale=True)
+            if log_msg: self._log("STM32 đã đưa Feed Override về 100% sau khi dừng", "ĐIỀU KHIỂN")
+            return True
+        return False
     def _on_feed_scale_drag(self, raw_val):
         if getattr(self, "_suppress_feed_scale_cb", False) or (val := self._parse_float_safe(raw_val, -1.0, 10.0, 150.0)) < 10.0: return
         pct = max(10, min(150, int(round(val))))
@@ -1188,7 +1270,6 @@ class RealtimeGonApp:
         q_log.clear()
         if (txt := getattr(self, "txt_log", None)) is None: return
         with suppress(Exception):
-            txt.configure(state="normal")
             i, n = 0, len(batch)
             while i < n:
                 tag_i, chunks = batch[i][1], [batch[i][0]]
@@ -1201,7 +1282,6 @@ class RealtimeGonApp:
             if (auto_var := getattr(self, "auto_scroll_var", None)) is None or bool(auto_var.get()):
                 txt.see("end")
                 txt.yview_moveto(1.0)
-            txt.configure(state="disabled")
     def _log(self, message, source = "HỆ THỐNG"):
         msg_s = self.last_note = str(message)
         if (rec := getattr(self, "_diag_recorder", None)) is not None and rec.active:
@@ -1221,13 +1301,16 @@ class RealtimeGonApp:
         self.connected = bool(is_connected)
         if not self.connected: self._lqr_cfg_dirty = self._vib_cfg_dirty = False
         self._ctrl_ui_sig = self._alarm_ui_sig = None
-        status_txt = "CÓ" if self.connected else "CHƯA"
+        status_txt = ("USB-C" if getattr(getattr(self, "link", None), "is_usb_cdc", False) else "CÓ") if self.connected else "CHƯA"
         with suppress(Exception):
             self.conn_status_var.set(status_txt)
             if (bc := getattr(self, "btn_connect", None)) is not None: bc.configure(text="NGẮT" if self.connected else "KẾT NỐI")
             if (lbl := getattr(self, "lbl_conn_status", None)) is not None: lbl.configure(text=status_txt, bg=CLR_BADGE_ON_BG if self.connected else CLR_BADGE_OFF_BG, fg=CLR_BADGE_ON_FG if self.connected else CLR_BADGE_OFF_FG, highlightbackground=CLR_BADGE_ON_BG if self.connected else "#e2e8f0")
-            for attr, st_on, st_off in (("cmb_port", "disabled", "readonly"), ("ent_baud", "disabled", "normal"), ("btn_scan", "disabled", "normal")):
+            for attr, st_on, st_off in (("cmb_port", "disabled", "readonly"), ("btn_scan", "disabled", "normal")):
                 if (w := getattr(self, attr, None)) is not None: w.configure(state=st_on if self.connected else st_off)
+            _hah.sync_baud_entry_for_port(self, sys.modules[__name__])
+            if callable(fn_vmc := getattr(self, "_vib_measure_sync_conn", None)): fn_vmc(self.connected)
+            if callable(fn_k6c := getattr(self, "_k6_speed_sync_conn", None)): fn_k6c(self.connected)
     def _sync_alarm_leds_ui(self, fault_mask, *, force = False):
         sig = (None if fault_mask is None else int(fault_mask), bool(self.bypass_warnings))
         if not force and getattr(self, "_alarm_ui_sig", None) == sig: return
@@ -1369,14 +1452,16 @@ class RealtimeGonApp:
                 rec.on_event("TX_CMD", f"kind=0x{int(kind):02X} seq={seq} len={len(payload)}")
             return seq
         except Exception as exc:
-            self._handle_link_drop(f"Lỗi truyền UART: {self._format_operator_error_vi(exc, 'truyền UART cổng COM')}")
+            tr_nm = getattr(getattr(self, "link", None), "transport_kind", "UART")
+            self._handle_link_drop(f"Lỗi truyền {tr_nm}: {self._format_operator_error_vi(exc, f'truyền {tr_nm} cổng COM')}")
             return None
     def _pump_move_stream_safe(self, queue_est):
         if not self._is_link_open(): return 0
         try:
             return int(self.link.pump_move_stream(queue_est) or 0)
         except Exception as exc:
-            self._handle_link_drop(f"Lỗi bơm luồng xung UART: {self._format_operator_error_vi(exc, 'bơm luồng xung cổng COM')}")
+            tr_nm = getattr(getattr(self, "link", None), "transport_kind", "UART")
+            self._handle_link_drop(f"Lỗi bơm luồng xung {tr_nm}: {self._format_operator_error_vi(exc, f'bơm luồng xung {tr_nm}')}")
             return 0
     def toggle_connection(self):
         if self._is_link_open() or self.connected:
@@ -1619,6 +1704,10 @@ class RealtimeGonApp:
         return val
     def emergency_stop(self):
         """STOP KHẨN (IEC 60204-1 Cat-0): gửi STOP trước khi hủy stream (F03 < 5 ms), hủy job nền & Dry-Run, reset Feed=100% không xả 0x28/0x32."""
+        if callable(fn_k6s := getattr(self, "_k6_speed_force_stop", None)):
+            with suppress(Exception): fn_k6s(send_stop=False, restore_cfg=False)
+        if callable(fn_vms := getattr(self, "_vib_measure_stop", None)):
+            with suppress(Exception): fn_vms(reason="Đã dừng đo do STOP KHẨN.")
         self._cancel_feed_send_timer()
         self._cancel_after("_lqr_autosend_after_id")
         self._cancel_after("_vib_autosend_after_id")
@@ -1634,8 +1723,9 @@ class RealtimeGonApp:
             if callable(cb := getattr(w, "_cancel_dry_run_cb", None)):
                 with suppress(Exception): cb()
         self._clear_motion_and_pause_state(send_unlock=False)
-        self._set_feed_ui_silent(100, update_scale=True)
-        self._cancel_feed_send_timer()
+        if not self._sync_feed_reset_on_mcu_stop(log_msg=True):
+            self._set_feed_ui_silent(100, update_scale=True)
+            self._cancel_feed_send_timer()
         self._clear_pending_ctrl_maps(clear_link_all=False, restore_origin=True)
         self.brake_released = self.on = self.homed = False
         self.driver_states = [False] * 6
@@ -1645,6 +1735,14 @@ class RealtimeGonApp:
         return True
     def pause_or_cancel_motion(self):
         """DỪNG LỆNH mềm (Cat-1/2, A01 PL d): hủy job nền & chuyển động; CẤM gửi CLEAR_HELD khi đang chốt E-STOP/Encoder (0xC0)."""
+        if bool(getattr(self, "_k6_speed_active", False)) and callable(fn_k6soft := getattr(self, "_k6_speed_soft_stop", None)):
+            fn_k6soft()
+            self._log("DỪNG LỆNH mềm: Đã gửi lệnh giảm tốc êm K6 về 0 vòng/s", "K6")
+            return True
+        if callable(fn_va := getattr(self, "_vib_measure_is_active", None)) and fn_va() and callable(fn_vs := getattr(self, "_vib_measure_stop", None)):
+            fn_vs(reason="Đã dừng đo theo lệnh DỪNG LỆNH.")
+            self._log("DỪNG LỆNH mềm: Đã dừng phiên đo gõ xung Tab 4b", "CHỐNG RUNG")
+            return True
         self._invalidate_bg_jobs("soft_stop")
         estop_latched = bool((int(self.faults) & 0xC0) or getattr(self, "_estop_latched", False))
         if self._is_link_open() and not estop_latched and (self.running or self.firmware_moving) and not self.paused and not self.pausing: return self.pause_motion()
@@ -1759,17 +1857,35 @@ class RealtimeGonApp:
         except Exception:
             self._vib_autosend_after_id = None
             return bool(self.send_vib_config())
+    def _log_offline_lqr_if_changed(self, cfg=None):
+        c = cfg if isinstance(cfg, dict) else self.get_lqr_config_params()
+        sig = (int(c["mode"]), int(c["flags"]), round(float(c["gain_scale"]), 2), tuple(int(x) for x in c["axis_kp_milli"]))
+        prev = getattr(self, "_last_offline_lqr_sig", None)
+        self._last_offline_lqr_sig = sig
+        if prev is not None and sig != prev:
+            kp_str = ",".join(f"{float(m) * 0.001:.2f}" for m in c["axis_kp_milli"])
+            self._log(f"Cập nhật LQR cục bộ: Mode={c['mode']}, flags=0x{c['flags']:02X}, gain={c['gain_scale']:.2f}, Kp=[{kp_str}]", "LQR")
+    def on_compliance_ff_changed(self):
+        val = str(self.compliance_ff_var.get() or "Tắt (0%)")
+        self._log(f"Đã chọn Bù đàn hồi quỹ đạo = {val} — bấm [TÍNH] ở Tab 1 để áp dụng vào quỹ đạo mới", "CẤU HÌNH")
+        return val
+    def on_lqr_autopoll_toggled(self):
+        en = bool(self.lqr_autopoll_var.get())
+        self._log(f"Đã {'BẬT' if en else 'TẮT'} chế độ tự đọc chẩn đoán LQR/Rung 4 Hz (0x31/0x33)", "CẤU HÌNH")
+        return en
     def sanitize_lqr_entries(self, *, auto_send = False):
         self.sync_lqr_gain_from_entry(auto_send=False)
         self._sanitize_var_specs(tuple((f"K{i + 1}", self.lqr_kp_vars[i], 1.0, 0.0, 4.0, ".2f") for i in range(6)), "Đã chuẩn hóa tỷ lệ Kp LQR [0.00, 4.00]", "LQR")
         self.on_lqr_ui_changed()
-        if auto_send and self._is_link_open(): self._schedule_auto_send_lqr(0)
-        return self.get_lqr_config_params()
+        cfg = self.get_lqr_config_params()
+        if auto_send:
+            if self._is_link_open(): self._schedule_auto_send_lqr(0)
+            else: self._log_offline_lqr_if_changed(cfg)
+        return cfg
     def sanitize_vib_entries(self, *, auto_send = False):
         self._sanitize_var_specs((("fn1", self.vib_fn1_var, _hmi.PA7_FN1_HZ, 1.5, 250.0, ".3f"), ("ζ1", self.vib_zeta1_var, _hmi.PA7_ZETA1, 0.0, 0.85, ".3f"), ("fn2", self.vib_fn2_var, _hmi.PA7_FN2_HZ, 1.5, 250.0, ".3f"), ("ζ2", self.vib_zeta2_var, _hmi.PA7_ZETA2, 0.0, 0.85, ".3f"), ("Notch Q", self.vib_notch_q_var, _hmi.PA7_NOTCH_Q, 1.0, 20.0, ".1f")), "Đã chuẩn hóa tham số chống rung vượt biên/không hợp lệ", "CHỐNG RUNG")
         vp = self.get_vib_config_params()
-        self.on_vib_ui_changed()
-        if auto_send and self._is_link_open(): self._schedule_auto_send_vib(0)
+        self.on_vib_ui_changed(auto_send=auto_send)
         return vp
     def on_lqr_toggle_changed(self):
         return _hah.app_sync_lqr_vib_independent_state(self, send_if_open=True, source="LQR")
@@ -1803,18 +1919,26 @@ class RealtimeGonApp:
         if getattr(self, "_syncing_gain_slider", False): return
         self._run_with_gain_sync(lambda: self.lqr_gain_scale_var.set(f"{self._parse_float_safe(raw_val if raw_val is not None else self.lqr_gain_slider_var.get(), 1.0, 0.05, 4.0):.2f}"))
         if self._is_link_open(): self._schedule_auto_send_lqr(120)
+        else:
+            self._cancel_after("_lqr_autosend_after_id")
+            try: self._lqr_autosend_after_id = self.root.after(180, lambda: (setattr(self, "_lqr_autosend_after_id", None), self._log_offline_lqr_if_changed() if not getattr(self, "_closed", False) else None))
+            except Exception: self._log_offline_lqr_if_changed()
     def sync_lqr_gain_from_entry(self, *, auto_send = False):
         def _sync():
             vals, _ = self._sanitize_var_specs((("Hệ số LQR Gain", self.lqr_gain_scale_var, 1.0, 0.05, 4.0, ".2f"),), "Đã chuẩn hóa Hệ số LQR Gain [0.05, 4.00]", "LQR")
             if hasattr(self, "lqr_gain_slider_var"): self.lqr_gain_slider_var.set(min(2.0, max(0.05, vals[0])))
         self._run_with_gain_sync(_sync)
-        if auto_send and self._is_link_open(): self._schedule_auto_send_lqr(0)
+        if auto_send:
+            if self._is_link_open(): self._schedule_auto_send_lqr(0)
+            else: self._log_offline_lqr_if_changed()
     def send_lqr_config(self):
         self._cancel_after("_lqr_autosend_after_id")
         cfg = self.sanitize_lqr_entries(auto_send=False)
         if (cfg["flags"] & 0x10) and self._is_link_open() and 0 < int(self.app_version or 0) < 515 and not self._enforce_lqr_enc_ppr_guard(self.get_advanced_ui_config().get("axis_pprs", (4000.0,) * 6)): cfg["flags"] = int(cfg["flags"]) & ~0x10
         pl = self._pack_lqr_config_safe(cfg["mode"], cfg["flags"], cfg["gain_scale"], cfg["axis_kp_milli"])
-        desc = f"Mode={cfg['mode']}, flags=0x{cfg['flags']:02X}, gain={cfg['gain_scale']:.2f}"
+        self._last_offline_lqr_sig = (int(cfg["mode"]), int(cfg["flags"]), round(float(cfg["gain_scale"]), 2), tuple(int(x) for x in cfg["axis_kp_milli"]))
+        kp_str = ",".join(f"{float(m) * 0.001:.2f}" for m in cfg["axis_kp_milli"])
+        desc = f"Mode={cfg['mode']}, flags=0x{cfg['flags']:02X}, gain={cfg['gain_scale']:.2f}, Kp=[{kp_str}]"
         ok = self._send_cfg_cmd(CMD_LQR_CONFIG, pl, "_lqr_cfg_pending_seq", f"Chưa kết nối COM — đã lưu cấu hình LQR cục bộ ({desc})", f"Đã gửi CMD_LQR_CONFIG (0x30 seq {{}}): {desc}", "LQR")
         if ok:
             self._lqr_cfg_dirty = False
@@ -1831,8 +1955,8 @@ class RealtimeGonApp:
         sm = int(vp.get("shaper_mode", 0))
         if sm not in (1, 2, 3, 4) or (check_flag and not (int(vp.get("flags", 0)) & VIB_FLAG_SHAPER)): return 0.0
         _td = lambda f_k, z_k, f_d, z_d: 1000.0 / (max(1e-3, float(vp.get(f_k, f_d))) * math.sqrt(max(1e-6, 1.0 - max(0.0, min(0.95, float(vp.get(z_k, z_d)))) ** 2)))
-        td1 = _td("fn1_hz", "zeta1", 12.252, 0.035)
-        return (0.5 * td1) if sm == 1 else (td1 if sm in (2, 3) else td1 + _td("fn2_hz", "zeta2", 14.539, 0.035))
+        td1 = _td("fn1_hz", "zeta1", _hmi.PA7_FN1_HZ, _hmi.PA7_ZETA1)
+        return (0.5 * td1) if sm == 1 else (td1 if sm in (2, 3) else td1 + _td("fn2_hz", "zeta2", _hmi.PA7_FN2_HZ, _hmi.PA7_ZETA2))
     def send_vib_config(self):
         self._cancel_after("_vib_autosend_after_id")
         vp = self.sanitize_vib_entries(auto_send=False)
@@ -1845,7 +1969,7 @@ class RealtimeGonApp:
             pl = self._pack_vib_config_safe(sm, eff_fl, vp["reserved"], fn1, vp["zeta1"], fn2, vp["zeta2"])
         except ValueError as exc: return _log_ret(self, f"CẢNH BÁO CHẶN 0x32: Tham số chống rung không hợp lệ ({exc})", "CHỐNG RUNG")
         if not keep_sup: self._mcu_shaper_suppressed_for_pc_traj = False
-        desc = f"Mode={sm}, flags=0x{eff_fl:02X}, fn1={fn1:.3f}, fn2={fn2:.3f} Hz" + (" (giữ tắt Shaper chống double-shaping)" if keep_sup else "")
+        desc = f"Mode={sm}, flags=0x{eff_fl:02X}, fn1={fn1:.3f}, z1={float(vp['zeta1']):.3f}, fn2={fn2:.3f}, z2={float(vp['zeta2']):.3f}, Q={float(vp['notch_q']):.1f}" + (" (giữ tắt Shaper chống double-shaping)" if keep_sup else "")
         ok = self._send_cfg_cmd(CMD_VIB_CONFIG, pl, "_vib_cfg_pending_seq", f"Chưa kết nối COM — đã lưu cấu hình PA7/Hybrid cục bộ ({desc})", f"Đã gửi CMD_VIB_CONFIG (0x32 seq {{}}): {desc}", "CHỐNG RUNG")
         if ok:
             self._vib_cfg_dirty = False
@@ -1879,12 +2003,32 @@ class RealtimeGonApp:
         if self._is_diag_recording():
             with suppress(Exception): self.stop_diag_recording(copy_clipboard=False)
         self._closed = True
+        if callable(fn_k6cl := getattr(self, "_k6_speed_close", None)):
+            with suppress(Exception): fn_k6cl()
+        if callable(fn_vmst := getattr(self, "_vib_measure_stop", None)):
+            with suppress(Exception): fn_vmst(reason="Đóng ứng dụng.")
         self._invalidate_bg_jobs("close")
         self._unbind_global_escape()
         for aid_attr in ("_log_flush_after_id", "_poll_after_id", "_bg_job_after_id", "_bg_dh_unlock_after_id", "_feed_send_after_id", "_estop_retry_after_id", "_lqr_resync_fallback_after_id", "_lqr_autosend_after_id", "_vib_autosend_after_id"): self._cancel_after(aid_attr)
         self._cancel_deferred_motion_timer()
         if getattr(self, "_log_queue", None) is not None: self._log_queue.clear()
         self._close_charts_window()
+        if getattr(self, "_gc_fig", None) is not None:
+            with suppress(Exception):
+                import matplotlib.pyplot as _plt
+                _plt.close(self._gc_fig)
+            self._gc_fig = self._gc_canvas = self._gc_axes = None
+        if callable(fn_t2cl := getattr(self, "_tab2_cleanup", None)):
+            with suppress(Exception): fn_t2cl()
+        if callable(fn_t4cl := getattr(self, "_tab4a_cleanup", None)):
+            with suppress(Exception): fn_t4cl()
+        if (vm_ctrl := getattr(self, "_vib_measure_ctrl", None)) is not None and callable(getattr(vm_ctrl, "close_canvas", None)):
+            with suppress(Exception): vm_ctrl.close_canvas()
+        elif getattr(self, "_vm_fig", None) is not None:
+            with suppress(Exception):
+                import matplotlib.pyplot as _plt
+                _plt.close(self._vm_fig)
+            self._vm_fig = None
         children = list(getattr(self, "_child_chart_windows", ()) or ())
         if isinstance(getattr(self, "_child_chart_windows", None), list): self._child_chart_windows.clear()
         for cw in children: _close_window_via_wm_delete(cw)

@@ -35,9 +35,9 @@ def _load_v505_ssot():
     g = globals()
     for dst, src in _V505_ATTR_MAP: g[dst] = getattr(_lec, src)
     g["V505_EKF_ALPHA_BETA"] = {"alpha": _lec.LQR_V505_EKF_ALPHA, "beta": _lec.LQR_V505_EKF_BETA, "gamma": _lec.LQR_V505_EKF_GAMMA, "lambda_d": _lec.LQR_V505_EKF_LAMBDA_D, "gamma_scale": _lec.LQR_V509_EKF_GAMMA_SCALE, "ev_blend": _lec.LQR_V507_EKF_EV_BLEND,}
-DEFAULT_FN1_HZ = 12.252
+DEFAULT_FN1_HZ = 7.50
 DEFAULT_ZETA1 = 0.035
-DEFAULT_FN2_HZ = 14.539
+DEFAULT_FN2_HZ = 10.20
 DEFAULT_ZETA2 = 0.035
 DEFAULT_FN3_HZ = 25.79
 DEFAULT_F_J3_LOCAL_HZ = 16.60
@@ -746,7 +746,9 @@ def analyze_velocity_resonance(joint_vel_deg_s, *, fn1_hz=DEFAULT_FN1_HZ, fn2_hz
     else:
         tags = (["Cảnh báo rung đế K1"] if k1_sway_warning else []) + (["Cảnh báo cộng hưởng K2–K3"] if k23_ac_ac_warning else []) or ["Cảnh báo cộng hưởng tốc độ"]
         top_msgs = "; ".join(w["detail_vi"] for w in warnings[:2]) + (f" (+{len(warnings) - 2} vùng khác)" if len(warnings) > 2 else "")
-        summary_vi = f"{' · '.join(tags)}: {top_msgs}. Khuyến nghị giảm tốc độ (Feed %) xuống {int(round(best_alpha * 100.0))}%."
+        safe_pct = int(round(best_alpha * 100.0))
+        rec_vi = f"Khuyến nghị giảm tốc độ (Feed %) xuống {safe_pct}%." if safe_pct < 100 else "Tốc độ hiện tại nằm ngoài vùng cộng hưởng (giữ 100%)."
+        summary_vi = f"{' · '.join(tags)}: {top_msgs}. {rec_vi}"
     return {
         "has_warning": bool(warnings), "severity": overall_sev, "hit_count": len(warnings),
         "k1_sway_warning": k1_sway_warning, "k23_ac_ac_warning": k23_ac_ac_warning, "safe_feed_scale": best_alpha,

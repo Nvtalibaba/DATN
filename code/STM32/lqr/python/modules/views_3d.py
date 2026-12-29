@@ -343,11 +343,27 @@ def _render_3d_fc(fc, canvas, *, dirty: bool = False):
     if dirty: fc.mark_dirty()
     if not fc.render_frame(): canvas.draw_idle()
 def _set_3d_camera(ax, canvas, fc_or_win, elev, azim, lims=None):
+    fc = getattr(fc_or_win, "fast_cache", fc_or_win)
+    if fc is not None and hasattr(fc, "set_drag_fast_mode"):
+        fc.set_drag_fast_mode(False)
     if lims is not None:
         ax.set(xlim=lims[0], ylim=lims[1], zlim=lims[2])
         ax.set_autoscale_on(False)
-    ax.view_init(elev=elev, azim=azim)
-    if (fc := getattr(fc_or_win, "fast_cache", fc_or_win)) is not None and hasattr(fc, "mark_dirty"): fc.mark_dirty()
+        aspect = (lims[0][1] - lims[0][0], lims[1][1] - lims[1][0], lims[2][1] - lims[2][0])
+        try:
+            ax.set_box_aspect(aspect, zoom=1.06)
+        except TypeError:
+            ax.set_box_aspect(aspect)
+    try:
+        ax.view_init(elev=elev, azim=azim, roll=0)
+    except TypeError:
+        ax.view_init(elev=elev, azim=azim)
+    if hasattr(ax, "get_proj"):
+        with suppress(Exception):
+            ax.M = ax.get_proj()
+    if fc is not None and hasattr(fc, "mark_dirty"):
+        fc.mark_dirty()
+        _render_3d_fc(fc, canvas, dirty=True)
     canvas.draw_idle()
 def _add_3d_line_collection(ax, *, cmap=None, lw=2.5, alpha=0.9, visible=False):
     from mpl_toolkits.mplot3d.art3d import Line3DCollection
@@ -629,37 +645,81 @@ def show_simulation(root, points, on_complete=None):
     draw()
     _bind_3d_close(win, state, _cancel_sim_lod, ("tick_id",), fig, ax, canvas, None, _cids_sim, fast_cache, (sim_speed_collection,), (), pre_close=lambda: (state.__setitem__("playing", False), sim_geo.clear()))
     return _set_win_attrs(win, reset_view=_reset_sim_view, ax=ax, fig=fig, canvas=canvas, fast_cache=fast_cache, speed_heatmap_collection=sim_speed_collection, hud_artist=sim_hud, hud_banner=sim_hud_bar, get_safety_hud_state=lambda: dict(sim_hud_state), draw_frame=draw)
-def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay Robot"):
+def _traj_raw_sig_for_3d(raw_pts, dh_sig):
+    if raw_pts is None:
+        return None
+    src = raw_pts
+    if isinstance(raw_pts, dict):
+        src = next((raw_pts[k] for k in ("csv_points", "points", "input_P", "P", "poses") if raw_pts.get(k) is not None), None)
+        if src is None:
+            return None
+    if hasattr(src, "data") and isinstance(src.data, np.ndarray):
+        src = src.data
+    try:
+        n = len(src)
+    except TypeError:
+        return None
+    if n < 2:
+        return None
+    with suppress(Exception):
+        p0 = tuple(round(float(x), 4) for x in src[0][:7])
+        p1 = tuple(round(float(x), 4) for x in src[-1][:7])
+        return (id(raw_pts), n, p0, p1, dh_sig)
+    return (id(raw_pts), n, dh_sig)
+def _is_live_robot_moving_3d(motion_mode):
+    if motion_mode is None:
+        return False
+    if isinstance(motion_mode, dict):
+        if motion_mode.get("moving") or motion_mode.get("running"):
+            return True
+        motion_mode = motion_mode.get("mode") or motion_mode.get("motion_mode") or ""
+    s = str(motion_mode).strip().lower()
+    return bool(s) and s not in ("idle", "none", "offline", "preview", "sim")
+def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay Robot", get_trajectory_cb=None):
     from .dh_thuan import fk_all, fk_all_joints_batch, fk_tcp_batch, jacobian_batch
     from .plot_data import DRAG_LOD_MAX_SEGMENTS, DRAG_LOD_POINT_THRESHOLD, DRAG_LOD_RESTORE_MS, _decimate_trail_with_timestamps, _ensure_geom_wire_constants, compute_tcp_speed_profile, compute_trajectory_curvature, decimate_drag_lod_points, decimate_peaks, format_motion_mode_badge, get_cached_workspace_wireframe, map_speeds_to_rgba_lut
     import matplotlib.colors as mcolors
     win, top_rows, fig, ax, lims, ui = _create_3d_shell(root, title, (1160, 680, 20, 16), n_top_rows=2, ax_title="Mô hình 3D Cánh tay Robot & Quỹ đạo TCP")
-    vars_map = {}
+    vars_map, toggle_btns = {}, {}
     _3d_short = {"Vector vận tốc TCP": "Vận tốc TCP", "Độ cong (Heatmap)": "Độ cong", "Tốc độ TCP (Heatmap)": "Tốc độ TCP", "Bảng sai lệch (HUD)": "Bảng HUD", "Tam diện TCP": "Tam diện"}
     for row_i, key, label, default_val in _3D_CHK_SPECS:
         if key == "stm":
             vars_map["stm"] = tk.BooleanVar(master=win, value=False)
             continue
         tgt_r = top_rows[0] if row_i == 0 else top_rows[1]
-        ui.make_toggle_btn(tgt_r, _3d_short.get(label, label), vars_map.setdefault(key, tk.BooleanVar(master=win, value=default_val)), command=lambda: update_view(), compact=True).pack(side="left", fill="y", padx=(0, 3))
+        var_k = vars_map.setdefault(key, tk.BooleanVar(master=win, value=default_val))
+        btn_k = ui.make_toggle_btn(tgt_r, _3d_short.get(label, label), var_k, command=lambda k=key: on_toggle_display(k), compact=True)
+        btn_k.pack(side="left", fill="y", padx=(0, 3))
+        toggle_btns[key] = btn_k
     show_vel_gradient, robot3d_mode_badge_var = tk.BooleanVar(master=win, value=True), tk.StringVar(master=win, value="")
     tk.Label(top_rows[1], textvariable=robot3d_mode_badge_var, bg="#f1f5f9", fg="#0f172a", font=ui.FONT_UI_BOLD, highlightthickness=1, highlightbackground="#cbd5e1", padx=8, pady=2).pack(side="right", fill="y", padx=(6, 0))
     tk.Frame(top_rows[0], bg="#cbd5e1", width=1, bd=0).pack(side="left", fill="y", padx=6, pady=2)
     tk.Label(top_rows[0], text="Góc nhìn:", bg="#ffffff", fg="#334155", font=ui.FONT_UI_BOLD).pack(side="left", padx=(0, 4))
-    set_preset_view, reset_view = (lambda elev, azim: _set_3d_camera(ax, canvas, win, elev, azim)), (lambda: _set_3d_camera(ax, canvas, win, 25, -60, lims))
+    def set_preset_view(elev, azim):
+        _set_3d_camera(ax, canvas, win, elev, azim)
+    def reset_view():
+        _cancel_after_keys(win, _win_lod_state, "after_id", "stream_after_id")
+        was_lod = bool(_win_lod_state["active"])
+        _win_lod_state["active"] = False
+        _win_lod_state["down"] = False
+        if was_lod:
+            _apply_win_lod(False)
+        _set_3d_camera(ax, canvas, win, 25, -60, _compute_robot_3d_bounds())
     for btn_txt, ev, az in _3D_PRESET_VIEWS: ui.make_btn(top_rows[0], btn_txt, lambda e=ev, a=az: set_preset_view(e, a), role="neutral", compact=True).pack(side="left", fill="y", padx=(0, 2))
     def on_clear_trails():
         nonlocal _last_hud_key_win
         for tag in _MODEL_TAGS: _saved_trails[tag], _trail_timestamps[tag] = [], []
         for d_c in (_last_trail_ingest_sig_w, _last_trail_draw_sig_w, _overlay_cache, _pen_plane_cache): d_c.clear()
         _hm_cache_state["speed_sig"] = _hm_cache_state["curv_sig"] = None
-        _clear_3d_lines(*trail_arts.values(), *trail_lift_arts.values(), *ghost_arts.values(), *vel_arts.values(), ellipsoid_artist, hide=False)
+        _sim_scrubber.last_reached_count = -1
+        _clear_3d_lines(*trail_arts.values(), *trail_lift_arts.values(), *ghost_arts.values(), *vel_arts.values(), ellipsoid_artist, sim_trail_line, hide=False)
         for col in (curvature_collection, speed_heatmap_collection): _update_3d_heatmap_collection(col, None, None)
         if (fc := getattr(win, "fast_cache", None)) is not None: fc.mark_dirty()
         if not vars_map["error_hud"].get():
             hud_artist.set_text("")
             hud_card.grid_remove()
         _last_hud_key_win = None
+        _render_3d_fc(_live_3d_blit, canvas, dirty=True)
         canvas.draw_idle()
     tk.Frame(top_rows[0], bg="#cbd5e1", width=1, bd=0).pack(side="left", fill="y", padx=6, pady=2)
     ui.make_btn(top_rows[0], "Xóa vết TCP", on_clear_trails, role="neutral", compact=True).pack(side="left", fill="y", padx=(0, 2))
@@ -671,6 +731,11 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         trail_lift_arts[tag], = ax.plot([], [], [], ":", lw=0.9, color=col, alpha=l_alpha, label="_nolegend_")
         ghost_arts[tag] = ax.plot([], [], [], "-", lw=3.5, color=g_col, alpha=0.35, visible=False, label=f"Ghost {lbl}")[0]
         vel_arts[tag] = ax.plot([], [], [], "-", lw=v_lw, color=v_col, visible=False, label=f"Vận tốc TCP {lbl}")[0]
+    sim_ref_path_line, = ax.plot([], [], [], color="#64748b", lw=1.2, ls="--", visible=False, label="Quỹ đạo dự kiến")
+    sim_ref_lift_line, = ax.plot([], [], [], color="#94a3b8", lw=0.85, ls=":", alpha=0.45, visible=False, label="_nolegend_")
+    sim_trail_line, = ax.plot([], [], [], "-", color="#0284c7", lw=2.2, visible=False, label="TCP mô phỏng")
+    sim_tcp_marker, = ax.plot([], [], [], "o", color="#dc2626", markersize=6, visible=False, label="_nolegend_")
+    _sim_scrubber = FastCursorScrubber(sim_tcp_marker, sim_trail_line)
     ellipsoid_artist = ax.plot([], [], [], ":", color="#a855f7", lw=1.2, alpha=0.7, visible=False, label="Elip Linh Hoạt")[0]
     curv_cmap, vel_cmap, speed_heatmap_cmap = (mcolors.LinearSegmentedColormap.from_list(n, c) for n, c in (("curv_rgb", ["#22c55e", "#eab308", "#ef4444"]), ("vel_grad", ["#06b6d4", "#eab308", "#e11d48"]), ("tcp_speed_heatmap_win", ["#0284c7", "#10b981", "#f59e0b", "#ef4444"])))
     curvature_collection = _add_3d_line_collection(ax, cmap=curv_cmap, lw=2.5, alpha=0.9, visible=False)
@@ -682,16 +747,306 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
     win.toolbar, _cb_cids = None, []
     (nav_ctrl := tk.Frame(win, bg="#ffffff", highlightbackground="#cbd5e1", highlightthickness=1, padx=8, pady=4)).pack(fill="x", padx=8, pady=(0, 4), before=main_frame)
     tk.Label(win, text="Đồ họa 3D Robot 6-DOF  |  2 Mô hình: Tính toán · Encoder", bg="#f1f5f9", fg="#4b5563", font=ui.FONT_UI, anchor="w").pack(side="bottom", fill="x", padx=10, pady=(2, 4), before=main_frame)
+    sim_bar = tk.Frame(win, bg="#ffffff", highlightbackground="#cbd5e1", highlightthickness=1, padx=8, pady=3)
+    sim_bar.pack(side="bottom", fill="x", padx=8, pady=(0, 2), before=main_frame)
+    tk.Label(sim_bar, text="Mô phỏng:", bg="#ffffff", fg="#334155", font=ui.FONT_UI_BOLD).pack(side="left", padx=(0, 6))
+    _sim_speeds = ((0.5, "0.5x"), (1.0, "1x"), (2.0, "2x"), (4.0, "4x"))
+    sim_slider_var = tk.DoubleVar(master=win, value=0.0)
+    sim_time_var = tk.StringVar(master=win, value="Chưa có quỹ đạo — bấm TÍNH để mô phỏng")
+    btn_sim_play = ui.make_btn(sim_bar, "▶ Phát", None, role="primary", compact=True, width=9)
+    btn_sim_play.pack(side="left", padx=(0, 3))
+    btn_sim_reset = ui.make_btn(sim_bar, "↻ Về đầu", None, role="neutral", compact=True)
+    btn_sim_reset.pack(side="left", padx=(0, 3))
+    btn_sim_speed = ui.make_btn(sim_bar, "1x", None, role="neutral", compact=True, width=5)
+    btn_sim_speed.pack(side="left", padx=(0, 6))
+    sim_slider = ttk.Scale(sim_bar, from_=0.0, to=1.0, variable=sim_slider_var, style="ISA.Horizontal.TScale")
+    sim_slider.pack(side="left", fill="x", expand=True, padx=(0, 8))
+    lbl_sim_time = tk.Label(sim_bar, textvariable=sim_time_var, bg="#ffffff", fg="#0f172a", font=ui.FONT_UI_BOLD, anchor="e")
+    lbl_sim_time.pack(side="left", padx=(0, 6))
+    btn_sim_live = ui.make_btn(sim_bar, "Trực tiếp", None, role="neutral", compact=True)
+    btn_sim_live.pack(side="right")
     plot_card = _pack_w(tk.Frame(main_frame, bg="#ffffff", highlightbackground="#cbd5e1", highlightthickness=1, bd=0), side="left", fill="both", expand=True, padx=(8, 0), pady=(0, 4))
     canvas = _init_3d_canvas_and_controls(win, fig, ax, plot_card, nav_ctrl, reset_view, _cb_cids)
-    _bind_guarded_hotkeys(win, (*((f"<Key-{i + 1}>", lambda e=ev, a=az: set_preset_view(e, a)) for i, (_, ev, az) in enumerate(_3D_PRESET_VIEWS)), ("<c>", on_clear_trails), ("<C>", on_clear_trails)))
     _last_angles, _saved_trails, _trail_timestamps = {t: None for t in _MODEL_TAGS}, {t: np.empty((0, 3), dtype=np.float64) for t in _MODEL_TAGS}, {t: np.empty(0, dtype=np.float64) for t in _MODEL_TAGS}
+    _live_calc_backup = [None]
+    _last_live_badge = [""]
     _last_trail_ingest_sig_w, _last_trail_draw_sig_w, _cached_tcp_views, _overlay_cache, _pen_plane_cache = {}, {}, {}, {}, {}
     _hm_cache_state = {"speed_sig": None, "curv_sig": None, "segs_buf": None, "rgba_buf": None}
     _last_label_texts, _last_hud_key_win = [["—"] * 3 for _ in range(6)], None
+    _last_col_fg = [None, None, None]
+    _last_legend_sig = [None]
     _last_axis_fg, _safety_hud_state = ["#0f172a"] * 6, {"level": 0, "text": "", "joint_levels": (0,) * 6}
-    _win_state = {"closing": False, "poll_id": None, "last_telemetry_sig": None, "last_draw_ms": 16.0}
+    _win_state = {"closing": False, "poll_id": None, "sim_tick_id": None, "last_telemetry_sig": None, "last_draw_ms": 16.0}
     _win_lod_state = {"active": False, "down": False, "after_id": None, "stream_after_id": None, "last_call_t": 0.0, "dt_call": 1.0}
+    sim_state = {"active": False, "playing": False, "idx": 0, "offset": 0.0, "started": 0.0, "speed_i": 1, "speed": 1.0, "updating_slider": False}
+    sim_cache = {"sig": None, "t": None, "q": None, "frames": None, "tcp": None, "sample_indexes": None, "full": None, "write": None, "lift": None, "path_write": None, "ref_sig": None}
+    def _set_sim_controls_enabled(has_traj: bool):
+        st_tr = "normal" if has_traj else "disabled"
+        for w_s in (btn_sim_play, btn_sim_reset, btn_sim_speed, sim_slider):
+            with suppress(Exception):
+                w_s.configure(state=st_tr)
+        with suppress(Exception):
+            btn_sim_live.configure(state="normal" if (has_traj and sim_state["active"]) else "disabled")
+        with suppress(Exception):
+            lbl_sim_time.configure(fg="#0f172a" if has_traj else "#64748b")
+    def _stop_sim_playback(*, keep_active: bool = True):
+        _cancel_after_keys(win, _win_state, "sim_tick_id")
+        sim_state["playing"] = False
+        if not keep_active:
+            sim_state["active"] = False
+        with suppress(Exception):
+            btn_sim_play.configure(text="▶ Phát")
+        _set_sim_controls_enabled(sim_cache["t"] is not None)
+    def _sync_3d_legend():
+        calc_on = bool(vars_map["calc"].get())
+        enc_on = bool(vars_map["enc"].get())
+        tcp_on = bool(vars_map["tcp"].get())
+        sim_on = bool(sim_state["active"] and sim_cache["t"] is not None)
+        sig_leg = (calc_on, enc_on, tcp_on, sim_on)
+        if _last_legend_sig[0] == sig_leg:
+            return False
+        _last_legend_sig[0] = sig_leg
+        handles = []
+        if calc_on:
+            handles.append(robot_arts["calc"])
+            if tcp_on:
+                handles.extend((sim_trail_line, sim_ref_path_line) if sim_on else (trail_arts["calc"],))
+        if enc_on:
+            handles.append(robot_arts["enc"])
+            if tcp_on:
+                handles.append(trail_arts["enc"])
+        want_vis = True
+        if (lv := getattr(win, "legend_var", None)) is not None:
+            with suppress(Exception):
+                want_vis = bool(lv.get())
+        old_leg = ax.get_legend()
+        if not handles:
+            if old_leg is not None:
+                with suppress(Exception):
+                    old_leg.remove()
+            return True
+        leg = ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.01, 0.975), bbox_transform=fig.transFigure, fontsize=9, framealpha=0.92, facecolor="#ffffff", edgecolor="#cbd5e1")
+        leg.set_visible(want_vis)
+        return True
+    def _sync_joint_column_colors():
+        col_flags = (bool(vars_map["calc"].get()), bool(vars_map["stm"].get()), bool(vars_map["enc"].get()))
+        for ci, enabled in enumerate(col_flags):
+            fg_c = "#0f172a" if enabled else "#cbd5e1"
+            if _last_col_fg[ci] != fg_c:
+                _last_col_fg[ci] = fg_c
+                for axis in range(6):
+                    with suppress(Exception):
+                        joint_labels[axis][ci].configure(fg=fg_c)
+    def _refresh_sim_trajectory(force: bool = False):
+        if not callable(get_trajectory_cb):
+            if sim_cache["t"] is not None or force:
+                sim_cache.update(sig=None, t=None, q=None, frames=None, tcp=None, sample_indexes=None, full=None, write=None, lift=None, path_write=None, ref_sig=None)
+                _stop_sim_playback(keep_active=False)
+                sim_time_var.set("Chưa có quỹ đạo — bấm TÍNH để mô phỏng")
+            return False
+        raw_pts = None
+        with suppress(Exception):
+            raw_pts = get_trajectory_cb()
+        dh_sig = _dh_geom_sig()
+        new_sig = _traj_raw_sig_for_3d(raw_pts, dh_sig)
+        if (not force) and new_sig == sim_cache["sig"]:
+            return sim_cache["t"] is not None
+        if new_sig is None:
+            sim_cache.update(sig=None, t=None, q=None, frames=None, tcp=None, sample_indexes=None, full=None, write=None, lift=None, path_write=None, ref_sig=None)
+            _stop_sim_playback(keep_active=False)
+            sim_time_var.set("Chưa có quỹ đạo — bấm TÍNH để mô phỏng")
+            return False
+        try:
+            t_sim, q_sim, _ = _normalize_trajectory_points_for_3d(raw_pts, min_points=2)
+            frames_sim = fk_all_joints_batch(np.radians(q_sim))
+            tcp_sim = frames_sim[:, -1, :]
+            s_idx = np.unique(np.linspace(0, len(t_sim) - 1, min(4000, len(t_sim))).astype(int))
+            tfs = tcp_sim[s_idx]
+            tfw, tfl, tfm = _split_pen_write_lift_3d(tfs, return_mask=True)
+            path_write = np.where(tfm[:, None], tfs, np.nan)
+        except Exception:
+            sim_cache.update(sig=new_sig, t=None, q=None, frames=None, tcp=None, sample_indexes=None, full=None, write=None, lift=None, path_write=None, ref_sig=None)
+            _stop_sim_playback(keep_active=False)
+            sim_time_var.set("Chưa có quỹ đạo — bấm TÍNH để mô phỏng")
+            return False
+        sim_cache.update(sig=new_sig, t=t_sim, q=q_sim, frames=frames_sim, tcp=tcp_sim, sample_indexes=s_idx, full=tfs, write=tfw, lift=tfl, path_write=path_write, ref_sig=None)
+        _sim_scrubber.sample_indexes, _sim_scrubber.path_points, _sim_scrubber.last_reached_count = s_idx, path_write, -1
+        _stop_sim_playback(keep_active=sim_state["active"])
+        sim_state["idx"] = min(max(0, int(sim_state["idx"])), len(t_sim) - 1) if sim_state["active"] else 0
+        t_tot = float(t_sim[-1] - t_sim[0])
+        t_cur = float(t_sim[sim_state["idx"]] - t_sim[0])
+        sim_state["offset"] = t_cur
+        sim_state["updating_slider"] = True
+        try:
+            sim_slider.configure(from_=0.0, to=float(max(1, len(t_sim) - 1)))
+            sim_slider_var.set(float(sim_state["idx"]))
+        finally:
+            sim_state["updating_slider"] = False
+        sim_time_var.set(f"t = {t_cur:.2f} / {t_tot:.2f} s")
+        _set_sim_controls_enabled(True)
+        return True
+    def _draw_sim_artists():
+        if not (sim_state["active"] and sim_cache["t"] is not None):
+            sim_cache["ref_sig"] = None
+            _sim_scrubber.last_reached_count = -1
+            _clear_3d_lines(sim_ref_path_line, sim_ref_lift_line, sim_trail_line, sim_tcp_marker, hide=True)
+            return
+        calc_on, tcp_on = bool(vars_map["calc"].get()), bool(vars_map["tcp"].get())
+        idx = max(0, min(len(sim_cache["t"]) - 1, int(sim_state["idx"])))
+        pos_tcp = sim_cache["tcp"][idx]
+        if calc_on and tcp_on:
+            lod_w = bool(_win_lod_state["active"])
+            ref_sig = (sim_cache["sig"], lod_w)
+            if sim_cache["ref_sig"] != ref_sig:
+                sim_cache["ref_sig"] = ref_sig
+                if lod_w:
+                    _set_line_3d(sim_ref_path_line, decimate_drag_lod_points(sim_cache["full"], active_drag=True), vis=True)
+                    _clear_3d_lines(sim_ref_lift_line, hide=True)
+                else:
+                    _set_line_3d(sim_ref_path_line, sim_cache["write"], vis=True)
+                    _set_line_3d(sim_ref_lift_line, sim_cache["lift"], vis=True)
+            else:
+                sim_ref_path_line.set_visible(True)
+                sim_ref_lift_line.set_visible((not lod_w) and len(sim_cache["lift"]) > 0)
+        else:
+            sim_cache["ref_sig"] = None
+            _clear_3d_lines(sim_ref_path_line, sim_ref_lift_line, hide=True)
+        if calc_on:
+            sim_tcp_marker.set_visible(True)
+            _sim_scrubber.update_point_fast(pos_tcp[0], pos_tcp[1], pos_tcp[2])
+            if tcp_on:
+                sim_trail_line.set_visible(True)
+                _sim_scrubber.scrub_to(idx, pos_tcp)
+            else:
+                _sim_scrubber.last_reached_count = -1
+                _clear_3d_lines(sim_trail_line, hide=True)
+        else:
+            _sim_scrubber.last_reached_count = -1
+            _clear_3d_lines(sim_trail_line, sim_tcp_marker, hide=True)
+    def sim_scrub_to(index_or_frac, *, is_fraction: bool = False):
+        if not _refresh_sim_trajectory():
+            return False
+        t_arr = sim_cache["t"]
+        n = len(t_arr)
+        idx = int(round(max(0.0, min(1.0, float(index_or_frac))) * (n - 1))) if is_fraction else max(0, min(n - 1, int(round(float(index_or_frac)))))
+        was_active = bool(sim_state["active"])
+        if not was_active and _last_angles.get("calc") is not None:
+            _live_calc_backup[0] = _last_angles["calc"]
+        sim_state["active"] = True
+        sim_state["idx"] = idx
+        t_rel = float(t_arr[idx] - t_arr[0])
+        t_tot = float(t_arr[-1] - t_arr[0])
+        sim_state["offset"] = t_rel
+        sim_state["updating_slider"] = True
+        try:
+            sim_slider_var.set(float(idx))
+        finally:
+            sim_state["updating_slider"] = False
+        sim_time_var.set(f"t = {t_rel:.2f} / {t_tot:.2f} s")
+        _set_sim_controls_enabled(True)
+        robot3d_mode_badge_var.set("MÔ PHỎNG XEM TRƯỚC")
+        if len(_saved_trails.get("calc", ())) == 0 and sim_cache["tcp"] is not None:
+            _saved_trails["calc"] = sim_cache["tcp"]
+            _trail_timestamps["calc"] = t_arr
+        update_view(q_calc=sim_cache["q"][idx], force_dirty=(not was_active))
+        return True
+    def _on_sim_slider_move(val):
+        if sim_state["updating_slider"] or _win_state["closing"]:
+            return
+        if sim_state["playing"]:
+            _stop_sim_playback(keep_active=True)
+        sim_scrub_to(float(val))
+    def sim_reset():
+        _stop_sim_playback(keep_active=True)
+        if not _refresh_sim_trajectory():
+            return False
+        _sim_scrubber.last_reached_count = -1
+        _clear_3d_lines(sim_trail_line, hide=False)
+        return sim_scrub_to(0)
+    def _sim_tick():
+        _win_state["sim_tick_id"] = None
+        if not sim_state["playing"] or _win_state["closing"] or not _tk_alive(win) or sim_cache["t"] is None:
+            return
+        t_arr = sim_cache["t"]
+        t0 = float(t_arr[0])
+        t_tot = float(t_arr[-1] - t0)
+        elapsed = sim_state["offset"] + (time.monotonic() - sim_state["started"]) * float(sim_state["speed"])
+        if elapsed >= t_tot:
+            sim_scrub_to(len(t_arr) - 1)
+            _stop_sim_playback(keep_active=True)
+            return
+        idx = int(np.searchsorted(t_arr - t0, elapsed, side="right") - 1)
+        sim_scrub_to(max(0, min(len(t_arr) - 1, idx)))
+        if sim_state["playing"] and not _win_state["closing"] and _tk_alive(win):
+            with suppress(Exception):
+                _win_state["sim_tick_id"] = win.after(16, _sim_tick)
+    def _toggle_sim_play():
+        if not _refresh_sim_trajectory():
+            return
+        if sim_state["playing"]:
+            if sim_cache["t"] is not None:
+                sim_state["offset"] = float(sim_cache["t"][sim_state["idx"]] - sim_cache["t"][0])
+            _stop_sim_playback(keep_active=True)
+            return
+        t_arr = sim_cache["t"]
+        if sim_state["idx"] >= len(t_arr) - 1:
+            sim_state["idx"] = 0
+            sim_state["offset"] = 0.0
+            _sim_scrubber.last_reached_count = -1
+        else:
+            sim_state["offset"] = float(t_arr[sim_state["idx"]] - t_arr[0])
+        if not sim_state["active"] and _last_angles.get("calc") is not None:
+            _live_calc_backup[0] = _last_angles["calc"]
+        sim_state["active"] = True
+        sim_state["playing"] = True
+        sim_state["started"] = time.monotonic()
+        btn_sim_play.configure(text="⏸ Dừng")
+        _set_sim_controls_enabled(True)
+        _sim_tick()
+    def _cycle_sim_speed():
+        if sim_state["playing"] and sim_cache["t"] is not None:
+            sim_state["offset"] += (time.monotonic() - sim_state["started"]) * float(sim_state["speed"])
+            sim_state["started"] = time.monotonic()
+        sim_state["speed_i"] = (int(sim_state["speed_i"]) + 1) % len(_sim_speeds)
+        spd_val, spd_lbl = _sim_speeds[sim_state["speed_i"]]
+        sim_state["speed"] = float(spd_val)
+        btn_sim_speed.configure(text=spd_lbl)
+    def _exit_sim_to_live(*, redraw: bool = True):
+        was_active = bool(sim_state["active"])
+        _stop_sim_playback(keep_active=False)
+        sim_cache["ref_sig"] = None
+        _sim_scrubber.last_reached_count = -1
+        _clear_3d_lines(sim_ref_path_line, sim_ref_lift_line, sim_trail_line, sim_tcp_marker, hide=True)
+        _last_trail_draw_sig_w.pop("calc", None)
+        _win_state["last_telemetry_sig"] = None
+        robot3d_mode_badge_var.set(_last_live_badge[0])
+        if redraw:
+            if get_telemetry_cb is not None:
+                _poll_once_telemetry(force_dirty=True)
+            else:
+                q_restore = _live_calc_backup[0]
+                update_view(q_calc=q_restore, force_dirty=True)
+        return was_active
+    btn_sim_play.configure(command=_toggle_sim_play)
+    btn_sim_reset.configure(command=sim_reset)
+    btn_sim_speed.configure(command=_cycle_sim_speed)
+    btn_sim_live.configure(command=_exit_sim_to_live)
+    sim_slider.configure(command=_on_sim_slider_move)
+    _bind_guarded_hotkeys(win, (*((f"<Key-{i + 1}>", lambda e=ev, a=az: set_preset_view(e, a)) for i, (_, ev, az) in enumerate(_3D_PRESET_VIEWS)), ("<c>", on_clear_trails), ("<C>", on_clear_trails), ("<space>", _toggle_sim_play)))
+    def on_toggle_display(_key=None):
+        if _win_state["closing"] or not _tk_alive(win):
+            return
+        if (fc := getattr(win, "fast_cache", None)) is not None:
+            if hasattr(fc, "set_drag_fast_mode"):
+                fc.set_drag_fast_mode(False)
+            if hasattr(fc, "mark_dirty"):
+                fc.mark_dirty()
+        _win_state["last_telemetry_sig"] = None
+        for tag in _MODEL_TAGS:
+            _last_trail_draw_sig_w.pop(tag, None)
+        sim_cache["ref_sig"] = None
+        _sim_scrubber.last_reached_count = -1
+        update_view(force_dirty=True)
     def _extract_tag_timestamps(trail_times_arg, tag, idx_tag, n_src, idx_ds=None):
         if trail_times_arg is None or n_src <= 0: return None
         if isinstance(trail_times_arg, dict): t_src = trail_times_arg.get(tag) if trail_times_arg.get(tag) is not None else (trail_times_arg.get("cmd") if tag == "calc" else None)
@@ -719,20 +1074,25 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         tcps = get_tcp_positions()
         return _export_table_csv(win, ("model", "x_mm", "y_mm", "z_mm", "q1_deg", "q2_deg", "q3_deg", "q4_deg", "q5_deg", "q6_deg"), ((t, *(tcps[t] or (0.0, 0.0, 0.0)), *(float(_last_angles[t][j]) for j in range(6))) for t in _MODEL_TAGS if _last_angles.get(t) is not None and len(_last_angles[t]) >= 6), path, default_name="tu_the_3d.csv")
     _attach_3d_export_controls(win, top_rows[0], fig, _export_3d_csv, "robot_3d_300dpi.png", side="right")
-    set_robot3d_motion_mode_info = lambda info=None: (txt := (format_motion_mode_badge(info) if info is not None else ""), robot3d_mode_badge_var.set(txt), txt)[2]
+    def set_robot3d_motion_mode_info(info=None):
+        txt = format_motion_mode_badge(info) if info is not None else ""
+        _last_live_badge[0] = txt
+        if not sim_state["active"]:
+            robot3d_mode_badge_var.set(txt)
+        return txt
     def _draw_single_trail(tag, tr_pts, lod_w, is_inc_w, dh_sig=None):
         t_art, l_art = trail_arts[tag], trail_lift_arts[tag]
         p = tr_pts if (isinstance(tr_pts, np.ndarray) and tr_pts.dtype == np.float64) else np.asarray(tr_pts, dtype=np.float64)
         p = p[:, :3] if (p.size > 0 and p.ndim == 2 and p.shape[1] >= 3) else p
         if lod_w:
             if p.size > 0 and not (float(np.sum(p)) * 0.0 == 0.0): p = p[np.all(np.isfinite(p), axis=1)]
-            _set_line_3d(t_art, decimate_drag_lod_points(p, active_drag=True))
-            _clear_3d_lines(l_art)
+            _set_line_3d(t_art, decimate_drag_lod_points(p, active_drag=True), vis=True)
+            _clear_3d_lines(l_art, hide=True)
             return False
         need_restore = bool(is_inc_w and len(p) > 2000)
         cap_n = 1500 if need_restore else (4000 if len(p) > 4000 else 0)
         p_write, p_lift = _split_pen_write_lift_3d(p[np.linspace(0, len(p) - 1, cap_n, dtype=np.intp)] if cap_n else p, plane_cache=_pen_plane_cache, cache_key=tag, dh_sig=dh_sig)
-        _set_line_3d(t_art, p_write)
+        _set_line_3d(t_art, p_write, vis=True)
         _set_line_3d(l_art, p_lift, vis=True)
         return need_restore
     def _ingest_trails(trails, trail_times):
@@ -828,13 +1188,14 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
             T6 = fk_all(np.radians(np.asarray(q_ori_src[:6], dtype=np.float64)))[-1]
             _set_tcp_triad(tcp_frame_arts, T6[:3, 3], T6[:3, :3], float(getattr(win, "tcp_frame_length", 90.0)))
         else: _clear_3d_lines(*tcp_frame_arts)
-    def update_view(q_calc=None, q_stm=None, q_enc=None, trails=None, trail_times=None, motion_mode=None):
+    def update_view(q_calc=None, q_stm=None, q_enc=None, trails=None, trail_times=None, motion_mode=None, *, force_dirty: bool = False):
         nonlocal _last_hud_key_win
         if motion_mode is not None: set_robot3d_motion_mode_info(motion_mode)
         if _win_state["closing"] or not _tk_alive(win): return
         now_uv = time.monotonic()
         _win_lod_state["dt_call"], _win_lod_state["last_call_t"] = now_uv - _win_lod_state["last_call_t"], now_uv
-        saved_cam = (ax.elev, ax.azim, ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d())
+        saved_roll = float(getattr(ax, "roll", 0.0) or 0.0)
+        saved_cam = (ax.elev, ax.azim, saved_roll, ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d())
         for tag, q_in in (("calc", q_calc), ("stm", q_stm), ("enc", q_enc)):
             if q_in is not None: _last_angles[tag] = q_in
         eff = {t: _last_angles[t] for t in _MODEL_TAGS}
@@ -845,6 +1206,8 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                 if _last_label_texts[axis][col_i] != txt:
                     _last_label_texts[axis][col_i] = txt
                     joint_labels[axis][col_i].config(text=txt)
+        _sync_joint_column_colors()
+        legend_changed = _sync_3d_legend()
         active_models = []
         for tag in _MODEL_TAGS:
             art, is_vis = robot_arts[tag], bool(vars_map[tag].get())
@@ -857,12 +1220,14 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         if active_models:
             pts_batch = fk_all_joints_batch(np.radians(np.stack([m[1] for m in active_models], axis=0)))
             for idx, (tag, q_vec, art) in enumerate(active_models):
-                _set_line_3d(art, pts_batch[idx])
+                _set_line_3d(art, pts_batch[idx], vis=True)
                 _cached_tcp_views[tag] = ((dh_sig, tuple(q_vec.tolist())), pts_batch[idx][-1])
         _ingest_trails(trails, trail_times)
         tcp_en, need_restore, lod_w = bool(vars_map["tcp"].get()), False, bool(_win_lod_state["active"])
+        sim_active_now = bool(sim_state["active"] and sim_cache["t"] is not None)
         for tag in _MODEL_TAGS:
-            tr_pts, m_vis = _saved_trails.get(tag, []), bool(vars_map[tag].get()) and tcp_en
+            tr_pts = _saved_trails.get(tag, [])
+            m_vis = bool(vars_map[tag].get()) and tcp_en and not (sim_active_now and tag == "calc")
             trail_arts[tag].set_visible(m_vis)
             if m_vis and len(tr_pts):
                 n_tp, prev_nw = len(tr_pts), _last_trail_draw_sig_w.get(f"_n_{tag}", 0)
@@ -873,8 +1238,8 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
                     need_restore |= _draw_single_trail(tag, tr_pts, lod_w, is_inc_w, dh_sig=dh_sig)
             else:
                 _last_trail_draw_sig_w[tag] = None
-                _clear_3d_lines(trail_arts[tag], hide=not tcp_en)
-                _clear_3d_lines(trail_lift_arts[tag])
+                _clear_3d_lines(trail_arts[tag], trail_lift_arts[tag], hide=True)
+        _draw_sim_artists()
         if need_restore and not _win_state["closing"]:
             _cancel_after_keys(win, _win_lod_state, "stream_after_id")
             if _tk_alive(win):
@@ -912,33 +1277,53 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
             if _last_hud_key_win is not None:
                 _last_hud_key_win = None
                 hud_artist.set_text("")
-        if (ax.elev, ax.azim) != saved_cam[:2]: ax.view_init(elev=saved_cam[0], azim=saved_cam[1])
-        if (ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d()) != saved_cam[2:]: ax.set(xlim=saved_cam[2], ylim=saved_cam[3], zlim=saved_cam[4])
-        _render_3d_fc(_live_3d_blit, canvas)
-    _all_line_arts = [*robot_arts.values(), *trail_arts.values(), *trail_lift_arts.values(), *ghost_arts.values(), *vel_arts.values(), ellipsoid_artist, envelope_artist, *tcp_frame_arts]
+        cur_roll = float(getattr(ax, "roll", 0.0) or 0.0)
+        if (ax.elev, ax.azim, cur_roll) != saved_cam[:3]:
+            try:
+                ax.view_init(elev=saved_cam[0], azim=saved_cam[1], roll=saved_cam[2])
+            except TypeError:
+                ax.view_init(elev=saved_cam[0], azim=saved_cam[1])
+        if (ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d()) != saved_cam[3:]:
+            ax.set(xlim=saved_cam[3], ylim=saved_cam[4], zlim=saved_cam[5])
+        _render_3d_fc(_live_3d_blit, canvas, dirty=(bool(force_dirty) or bool(legend_changed)))
+    _all_line_arts = [*robot_arts.values(), *trail_arts.values(), *trail_lift_arts.values(), *ghost_arts.values(), *vel_arts.values(), sim_ref_path_line, sim_ref_lift_line, sim_trail_line, sim_tcp_marker, ellipsoid_artist, envelope_artist, *tcp_frame_arts]
     _live_3d_blit = win.fast_cache = FastBlitAxisCache(ax, canvas, [*_all_line_arts, curvature_collection, speed_heatmap_collection, hud_artist])
+    def _poll_once_telemetry(*, force_dirty: bool = False):
+        _refresh_sim_trajectory()
+        if get_telemetry_cb is None:
+            return
+        with suppress(Exception):
+            if (data := get_telemetry_cb()) is not None:
+                if isinstance(data, dict):
+                    q_c = next((data[k] for k in ("q_calc", "q_target", "target") if data.get(k) is not None), None)
+                    q_s = data.get("q_stm")
+                    q_e = next((data[k] for k in ("q_enc", "q_actual", "actual") if data.get(k) is not None), q_c)
+                    tr_norm, tr_times, m_mode = _normalize_3d_trails_arg(data.get("trails")), data.get("trail_times"), data.get("motion_mode")
+                elif isinstance(data, (tuple, list)):
+                    q_c, q_s, q_e = (data[i] if i < len(data) else None for i in range(3))
+                    tr_norm, tr_times, m_mode = (_normalize_3d_trails_arg(data[3]) if len(data) > 3 else None), (data[4] if len(data) > 4 else None), (data[5] if len(data) > 5 else None)
+                else:
+                    q_c = q_s = q_e = tr_norm = tr_times = m_mode = None
+                if q_c is not None:
+                    _live_calc_backup[0] = q_c
+                if sim_state["active"] and _is_live_robot_moving_3d(m_mode):
+                    _exit_sim_to_live(redraw=False)
+                    force_dirty = True
+                q_c_eff = sim_cache["q"][sim_state["idx"]] if (sim_state["active"] and sim_cache["t"] is not None) else q_c
+                q_sig = lambda qi: tuple(round(float(v), 4) for v in qi[:6]) if (qi is not None and hasattr(qi, "__len__")) else None
+                tr_sig = None if tr_norm is None else tuple((0, None) if (ti is None or not hasattr(ti, "__len__") or len(ti) == 0) else (len(ti), tuple(round(float(c), 3) if math.isfinite(float(c)) else None for c in ti[-1][:3])) for ti in tr_norm[:3])
+                toggle_sig = tuple(bool(vars_map[k].get()) for k in ("calc", "enc", "tcp", "envelope", "ghost", "velocity", "ellipsoid", "curvature", "speed_heatmap", "error_hud", "tcp_frame"))
+                sim_sig = (bool(sim_state["active"]), int(sim_state["idx"]))
+                sig = (q_sig(q_c_eff), q_sig(q_s), q_sig(q_e), tr_sig, m_mode if isinstance(m_mode, (str, int, float, bool, type(None))) else str(m_mode), toggle_sig, sim_sig, _dh_geom_sig())
+                if force_dirty or sig != _win_state["last_telemetry_sig"]:
+                    _win_state["last_telemetry_sig"] = sig
+                    _t_d0 = time.perf_counter()
+                    update_view(q_calc=q_c_eff, q_stm=q_s, q_enc=q_e, trails=tr_norm, trail_times=tr_times, motion_mode=m_mode, force_dirty=force_dirty)
+                    _win_state["last_draw_ms"] = (time.perf_counter() - _t_d0) * 1000.0
     def poll():
         _win_state["poll_id"] = None
         if _win_state["closing"] or not _tk_alive(win): return
-        if get_telemetry_cb is not None:
-            with suppress(Exception):
-                if (data := get_telemetry_cb()) is not None:
-                    if isinstance(data, dict):
-                        q_c = next((data[k] for k in ("q_calc", "q_target", "target") if data.get(k) is not None), None)
-                        q_s = data.get("q_stm")
-                        q_e = next((data[k] for k in ("q_enc", "q_actual", "actual") if data.get(k) is not None), q_c)
-                        tr_norm, tr_times, m_mode = _normalize_3d_trails_arg(data.get("trails")), data.get("trail_times"), data.get("motion_mode")
-                    elif isinstance(data, (tuple, list)):
-                        q_c, q_s, q_e = (data[i] if i < len(data) else None for i in range(3))
-                        tr_norm, tr_times, m_mode = (_normalize_3d_trails_arg(data[3]) if len(data) > 3 else None), (data[4] if len(data) > 4 else None), (data[5] if len(data) > 5 else None)
-                    else: q_c = q_s = q_e = tr_norm = tr_times = m_mode = None
-                    q_sig = lambda qi: tuple(round(float(v), 4) for v in qi[:6]) if (qi is not None and hasattr(qi, "__len__")) else None
-                    tr_sig = None if tr_norm is None else tuple((0, None) if (ti is None or not hasattr(ti, "__len__") or len(ti) == 0) else (len(ti), tuple(round(float(c), 3) if math.isfinite(float(c)) else None for c in ti[-1][:3])) for ti in tr_norm[:3])
-                    if (sig := (q_sig(q_c), q_sig(q_s), q_sig(q_e), tr_sig, m_mode if isinstance(m_mode, (str, int, float, bool, type(None))) else str(m_mode), tuple(bool(vars_map[k].get()) for k in ("envelope", "ghost", "velocity", "ellipsoid", "curvature", "speed_heatmap", "error_hud", "tcp_frame")), _dh_geom_sig())) != _win_state["last_telemetry_sig"]:
-                        _win_state["last_telemetry_sig"] = sig
-                        _t_d0 = time.perf_counter()
-                        update_view(q_calc=q_c, q_stm=q_s, q_enc=q_e, trails=tr_norm, trail_times=tr_times, motion_mode=m_mode)
-                        _win_state["last_draw_ms"] = (time.perf_counter() - _t_d0) * 1000.0
+        _poll_once_telemetry()
         if not _win_state["closing"] and _tk_alive(win):
             poll_ms = int(max(33, min(80, float(_win_state.get("last_draw_ms", 16.0)) * 2.0)))
             with suppress(Exception): _win_state["poll_id"] = win.after(poll_ms, poll)
@@ -946,10 +1331,30 @@ def show_3d_robot(root, get_telemetry_cb=None, title="Mô phỏng 3D Cánh tay R
         _win_lod_state["stream_after_id"] = None
         if not _win_lod_state["active"] and not _win_state["closing"] and _tk_alive(win):
             for tag in _MODEL_TAGS: _last_trail_draw_sig_w.pop(tag, None)
+            sim_cache["ref_sig"] = None
             _win_lod_state["last_call_t"] = 0.0
             update_view()
-    _apply_win_lod = lambda active_f: [(_last_trail_draw_sig_w.pop(tag, None), _draw_single_trail(tag, tr_p, active_f, False, dh_sig=_dh_geom_sig()) if (vars_map[tag].get() and vars_map["tcp"].get() and len(tr_p := _saved_trails.get(tag, [])) > 0) else None) for tag in _MODEL_TAGS]
-    _cancel_win_lod = _attach_3d_drag_lod(win, ax, canvas, _cb_cids, lambda: _live_3d_blit, _win_lod_state, lambda: _win_state["closing"], get_max_pts=lambda: max((len(_saved_trails.get(t, ())) for t in _MODEL_TAGS), default=0), get_disp_pts=lambda: max((len(getattr(ta, "_verts3d", ((),))[0]) for ta in trail_arts.values()), default=0), apply_cb=_apply_win_lod, threshold=DRAG_LOD_POINT_THRESHOLD, max_segments=DRAG_LOD_MAX_SEGMENTS, restore_ms=DRAG_LOD_RESTORE_MS)
-    _bind_3d_close(win, _win_state, _cancel_win_lod, ("poll_id",), fig, ax, canvas, lambda: win.toolbar, _cb_cids, _live_3d_blit, (curvature_collection, speed_heatmap_collection), _all_line_arts, pre_close=lambda: [d.clear() for d in (_cached_tcp_views, _saved_trails, _trail_timestamps, _last_angles, _hm_cache_state, _last_trail_ingest_sig_w, _last_trail_draw_sig_w, _overlay_cache, _pen_plane_cache)])
-    poll() if get_telemetry_cb is not None else canvas.draw_idle()
-    return _set_win_attrs(win, ax=ax, fig=fig, canvas=canvas, robot_artists=robot_arts, trail_artists=trail_arts, joint_labels=joint_labels, update_view=update_view, set_preset_view=set_preset_view, reset_view=reset_view, clear_trails=on_clear_trails, get_tcp_positions=get_tcp_positions, speed_heatmap_vmax=None, speed_heatmap_robot="calc", speed_heatmap_collection=speed_heatmap_collection, tcp_frame_length=90.0, set_motion_mode_info=set_robot3d_motion_mode_info, hud_artist=hud_artist, hud_card=hud_card, table_frame=table_frame, hud_warn_lbl=hud_warn_lbl, get_safety_hud_state=lambda: dict(_safety_hud_state))
+    def _apply_win_lod(active_f):
+        for tag in _MODEL_TAGS:
+            _last_trail_draw_sig_w.pop(tag, None)
+            if vars_map[tag].get() and vars_map["tcp"].get() and not (sim_state["active"] and tag == "calc") and len(tr_p := _saved_trails.get(tag, [])) > 0:
+                _draw_single_trail(tag, tr_p, active_f, False, dh_sig=_dh_geom_sig())
+        if sim_state["active"] and sim_cache["t"] is not None:
+            sim_cache["ref_sig"] = None
+            _draw_sim_artists()
+    _cancel_win_lod = _attach_3d_drag_lod(win, ax, canvas, _cb_cids, lambda: _live_3d_blit, _win_lod_state, lambda: _win_state["closing"], get_max_pts=lambda: max(len(sim_cache["full"]) if (sim_state["active"] and sim_cache["full"] is not None) else 0, max((len(_saved_trails.get(t, ())) for t in _MODEL_TAGS), default=0)), get_disp_pts=lambda: max((len(getattr(ta, "_verts3d", ((),))[0]) for ta in (*trail_arts.values(), sim_ref_path_line)), default=0), apply_cb=_apply_win_lod, threshold=DRAG_LOD_POINT_THRESHOLD, max_segments=DRAG_LOD_MAX_SEGMENTS, restore_ms=DRAG_LOD_RESTORE_MS)
+    def _pre_close_3d():
+        sim_state["playing"] = False
+        sim_state["active"] = False
+        sim_cache.clear()
+        for d in (_cached_tcp_views, _saved_trails, _trail_timestamps, _last_angles, _hm_cache_state, _last_trail_ingest_sig_w, _last_trail_draw_sig_w, _overlay_cache, _pen_plane_cache):
+            d.clear()
+    _bind_3d_close(win, _win_state, _cancel_win_lod, ("poll_id", "sim_tick_id"), fig, ax, canvas, lambda: win.toolbar, _cb_cids, _live_3d_blit, (curvature_collection, speed_heatmap_collection), _all_line_arts, pre_close=_pre_close_3d)
+    _refresh_sim_trajectory(force=True)
+    if get_telemetry_cb is not None:
+        poll()
+    elif sim_cache["q"] is not None and len(sim_cache["q"]) > 0:
+        update_view(q_calc=sim_cache["q"][0], force_dirty=True)
+    else:
+        canvas.draw_idle()
+    return _set_win_attrs(win, ax=ax, fig=fig, canvas=canvas, vars_map=vars_map, toggle_buttons=toggle_btns, robot_artists=robot_arts, trail_artists=trail_arts, joint_labels=joint_labels, update_view=update_view, set_preset_view=set_preset_view, reset_view=reset_view, clear_trails=on_clear_trails, get_tcp_positions=get_tcp_positions, speed_heatmap_vmax=None, speed_heatmap_robot="calc", speed_heatmap_collection=speed_heatmap_collection, tcp_frame_length=90.0, set_motion_mode_info=set_robot3d_motion_mode_info, hud_artist=hud_artist, hud_card=hud_card, table_frame=table_frame, hud_warn_lbl=hud_warn_lbl, get_safety_hud_state=lambda: dict(_safety_hud_state), sim_bar=sim_bar, sim_slider=sim_slider, sim_slider_var=sim_slider_var, sim_time_var=sim_time_var, btn_sim_play=btn_sim_play, btn_sim_reset=btn_sim_reset, btn_sim_speed=btn_sim_speed, btn_sim_live=btn_sim_live, sim_scrub_to=sim_scrub_to, sim_reset=sim_reset, sim_state=sim_state)

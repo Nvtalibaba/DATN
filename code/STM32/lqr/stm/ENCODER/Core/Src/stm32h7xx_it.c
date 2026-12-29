@@ -22,6 +22,7 @@
 #include "stm32h7xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "usb_cdc_vcp.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -334,5 +335,11 @@ void SysTick_Handler(void)
 /******************************************************************************/
 
 /* USER CODE BEGIN 1 */
-
+/**
+  * @brief USB1 OTG HS global interrupt (Flash .text, NVIC Priority 5 < EXTI0/DMA1/SysTick/TIM6/USART1).
+  */
+void OTG_HS_IRQHandler(void)
+{
+  usb_cdc_vcp_irq_handler();
+}
 /* USER CODE END 1 */

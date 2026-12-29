@@ -98,6 +98,18 @@ LQR_V512_J1_GATING = "LUGRE_BLEND"
 # Q07: C<->Py Vib HPF/RMS EMA parity (lqr_enc_vib.c LQR_VIB_HPF_ALPHA=0.9906f, LQR_VIB_RMS_ALPHA=0.0083f)
 LQR_VIB_HPF_ALPHA = 0.9906
 LQR_VIB_RMS_ALPHA = 0.0083
+# v2_5: C<->Py parity constants (khớp 1:1 lqr_enc_vib.c v2_5)
+LQR_DOB_LEAK_KEEP = 0.960
+LQR_DOB_TAU_BLEND = 0.50
+LQR_ZINT_LEAK_KEEP = 0.992
+LQR_ZINT_TAU_DOB_FRAC = 0.35
+LQR_TRIM_EP_DB_COUNTS = 2.4
+LQR_TRIM_EP_DB_FLOOR_RAD = 0.000262
+LQR_TRIM_EP_DB_MAX_RAD = 0.0044
+LQR_TRIM_EV_DB_COUNTS_S = 35.0
+LQR_TRIM_EV_DB_FLOOR_RAD_S = 0.008
+LQR_TRIM_EV_DB_MAX_RAD_S = 0.080
+LQR_TRIM_DOB_W_FRAC = 0.30
 
 
 def pack_lqr_config_payload(mode=4, flags=0xFF, gain_scale=1.0, axis_kp_milli=(1000,) * 6):
@@ -893,6 +905,9 @@ _CTRL_F32_CONSTS = (
     ("_v505_lugre_kep", LQR_V509_LUGRE_KEP), ("_v509_lugre_kep", LQR_V509_LUGRE_KEP),
     ("_v512_j1_kd_scale", LQR_V512_J1_KD_SCALE), ("_v512_j1_kd_vel_k", LQR_V512_J1_KD_VEL_K),
     ("_v512_j1_bl_gain", LQR_V512_J1_BL_GAIN), ("_v512_j1_bl_tanh", LQR_V512_J1_BL_TANH_GAIN),
+    ("_dob_leak_keep", LQR_DOB_LEAK_KEEP), ("_dob_tau_blend", LQR_DOB_TAU_BLEND),
+    ("_zint_leak_keep", LQR_ZINT_LEAK_KEEP), ("_zint_tau_dob_frac", LQR_ZINT_TAU_DOB_FRAC),
+    ("_trim_dob_w_frac", LQR_TRIM_DOB_W_FRAC),
     ("_rad2deg_f32", 180.0 / math.pi),
 )
 def _init_lqr_scales(ctrl, gain_scale, axis_kp_scale, motor_ppr):
@@ -920,7 +935,7 @@ def _resolve_q_init_rad_f32(q_init_deg, w, _np, check_shape=False):
     return _np.minimum(_np.maximum(qd, w["LQR_Q_MIN_DH_DEG"]), w["LQR_Q_MAX_DH_DEG"]) * f32(LQR_DEG2RAD_F32)
 class DeepLQREncoderController:
     """Bo dieu khien Deep-LQR V6 + LQI Co Encoder 1 kHz khop bit-exact `stm32_deep_lqr_thuphap_6dof.h`."""
-    def __init__(self, mode=4, flags=0xFF, gain_scale=1.0, axis_kp_scale=(1.0,) * 6, motor_ppr=4000, notch_fn1_hz=12.252, notch_fn2_hz=14.539, notch_q=4.5, vib_flags=VIB_FLAGS_DEFAULT,):
+    def __init__(self, mode=4, flags=0xFF, gain_scale=1.0, axis_kp_scale=(1.0,) * 6, motor_ppr=4000, notch_fn1_hz=7.50, notch_fn2_hz=10.20, notch_q=4.5, vib_flags=VIB_FLAGS_DEFAULT,):
         _np, f32 = _init_lqr_scales(self, gain_scale, axis_kp_scale, motor_ppr)
         self.mode = max(0, min(4, int(mode)))
         self.flags = int(flags) & 0xFF
@@ -933,6 +948,11 @@ class DeepLQREncoderController:
         self._tors_buf, self._bl_buf, self._zero6_f32 = (_np.zeros(6, dtype=f32) for _ in range(3))
         self._trim_max_hz = f32(2000.0)
         self._trim_w_max = _np.minimum(f32(0.08) * self._w["LQR_OMEGA_MAX_STM32"], f32(2000.0) * self.inv_steps_per_rad).astype(f32)
+        _enc_rad_cnt = f32(LQR_TWO_PI_F32) / (self._w["LQR_GEAR_RATIO"] * f32(LQR_ENC_COUNTS_PER_REV))
+        self._ep_deadband_rad = _np.clip(_np.maximum(f32(LQR_TRIM_EP_DB_COUNTS) * _enc_rad_cnt, f32(LQR_TRIM_EP_DB_FLOOR_RAD)), f32(LQR_TRIM_EP_DB_FLOOR_RAD), f32(LQR_TRIM_EP_DB_MAX_RAD)).astype(f32)
+        self._inv_ep_deadband = (f32(1.0) / self._ep_deadband_rad).astype(f32)
+        self._ev_deadband_rad_s = _np.clip(_np.maximum(f32(LQR_TRIM_EV_DB_COUNTS_S) * _enc_rad_cnt, f32(LQR_TRIM_EV_DB_FLOOR_RAD_S)), f32(LQR_TRIM_EV_DB_FLOOR_RAD_S), f32(LQR_TRIM_EV_DB_MAX_RAD_S)).astype(f32)
+        self._inv_ev_deadband = (f32(1.0) / self._ev_deadband_rad_s).astype(f32)
         self._trim_dir_lo = _np.minimum(f32(40.0) * self.inv_steps_per_rad, f32(0.003)).astype(f32)
         _dir_hi = _np.minimum(f32(200.0) * self.inv_steps_per_rad, f32(0.015)).astype(f32)
         self._trim_dir_inv_span = (f32(1.0) / _np.maximum(_dir_hi - self._trim_dir_lo, f32(1.0e-5))).astype(f32)
@@ -1115,7 +1135,8 @@ class DeepLQREncoderController:
                         self.v508_tau_fric_dob_state = (tf_lg_coul + lugre_blend * (self.v508_tau_fric_dob_state - tf_lg_coul)).astype(f32)
                 tau_mod = m_ddq_nom + m_fb_i * (self.acc_filt - ddqr) + G6 + tau_fric_dob + tau_nn
                 dob_lim = w["LQR_DOB_LIM_NM"]
-                d_new = self.d_hat_nm + w["LQR_DOB_GAMMA"] * ((self.tau_prev_nm - tau_mod) - self.d_hat_nm)
+                d_obs = _np.minimum(_np.maximum(self.tau_prev_nm - tau_mod, -dob_lim), dob_lim)
+                d_new = (self._dob_leak_keep * self.d_hat_nm) + w["LQR_DOB_GAMMA"] * (d_obs - self.d_hat_nm)
                 d_new = _np.minimum(_np.maximum(d_new, -dob_lim), dob_lim)
                 self.d_hat_nm = d_new
                 self.d_hat_sag_nm = self.d_hat_sag_nm + self._f0012 * (d_new - self.d_hat_sag_nm)
@@ -1161,8 +1182,9 @@ class DeepLQREncoderController:
         ev = dqr - dq_damp_fb
         self.ev_filt = self.ev_filt + w["LQR_KD_LPF_ALPHA"] * (ev - self.ev_filt)
         denom_ki = m_kp_i * ki
-        z_lim = _np.minimum(_np.where(denom_ki > f1, w["LQR_DOB_LIM_NM"] / _np.maximum(denom_ki, f1), self._f075), self._f075,)
-        zc = _np.minimum(_np.maximum(self.z_int + ep * ts, -z_lim), z_lim)
+        z_tau_lim = self._zint_tau_dob_frac * w["LQR_DOB_LIM_NM"]
+        z_lim = _np.minimum(_np.where(denom_ki > f1, z_tau_lim / _np.maximum(denom_ki, f1), self._f075), self._f075,)
+        zc = _np.minimum(_np.maximum((self._zint_leak_keep * self.z_int) + ep * ts, -z_lim), z_lim)
         if not use_prev: v_prev = self._zero6_f32
         elif q_ref_p1_rad is None and q_ref_p2_rad is None: v_prev = (f05 * w["LQR_PREVIEW_K1"] + w["LQR_PREVIEW_K2"]) * ddqr
         else:
@@ -1189,28 +1211,35 @@ class DeepLQREncoderController:
                 tau_fric_cmd = tf_leg.astype(f32)
                 self.v505_tau_fric_state = tf_leg_coul.astype(f32)
             self.v505_tau_lugre = _np.zeros(6, dtype=f32)
-        tau_raw = (m_vff + m_kp_i * (kp * ep + ki * zc) + m_fb_i * (kd * self.ev_filt) + G6 + tau_fric_cmd + tau_nn + self.d_hat_nm)
+        tau_raw = (m_vff + m_kp_i * (kp * ep + ki * zc) + m_fb_i * (kd * self.ev_filt) + G6 + tau_fric_cmd + tau_nn + (self._dob_tau_blend * self.d_hat_nm))
         tau_cmd, self.z_int = _bemf_torque_clamp_f32(tau_raw, dq_damp_fb, ep, self.z_int, zc, w, _np, f0, f1, self._f112, self._f038, self._f025, self._f1e6)
         self.tau_prev_nm = tau_cmd
-        # v521 Cascade LQR + C0 Anti-DIR BEFORE LPF (0.16) + Slew-Rate Limiter (khop lqr_enc_vib.c)
+        # v2_5 Cascade LQR + per-axis deadband (0.015 deg K1..K5 / 0.216 deg K6) + decoupled ev_db + soft-cap DOB
         if self._prev_trim_mode != self.mode:
             self.w_trim_int.fill(0.0)
             self.w_trim_lpf.fill(0.0)
             self._prev_trim_mode = self.mode
         ep_track = (qd_clamped - self.q_hat).astype(f32)
-        ep_mag = _np.maximum(_np.abs(ep_track) - f32(0.0014), f0)
+        ep_mag = _np.maximum(_np.abs(ep_track) - self._ep_deadband_rad, f0)
         ep_trim = _np.where(ep_track < f0, -ep_mag, ep_mag)
-        db_env = _np.minimum(_np.maximum(ep_mag * f32(1.0 / 0.0014), f0), f1)
+        db_env = _np.minimum(_np.maximum(ep_mag * self._inv_ep_deadband, f0), f1)
         self.w_trim_int = _np.where(ep_trim != f0, _np.minimum(_np.maximum(self.w_trim_int + ep_trim * ts, f32(-0.02)), f32(0.02)), self.w_trim_int * f32(0.995)).astype(f32)
-        dob_vel_comp = _np.where((db_env > f0) & (_np.abs(self.d_hat_nm) > f32(1.0e-7)), self.d_hat_nm / _np.maximum(m_fb_i * self._f45, self._f012), f0)
-        trim_kp_i = f32(0.035) * _np.sqrt(_np.maximum(kp, f0))
+        max_trim = self._trim_w_max
+        dob_vel_comp = _np.where((db_env > f0) & ((self.d_hat_nm * ep_trim) > f0), self.d_hat_nm / _np.maximum(m_fb_i * self._f45, self._f012), f0)
+        w_dob_raw = (f32(0.10) * db_env) * dob_vel_comp
+        w_dob_cap = self._trim_dob_w_frac * max_trim
+        w_dob = (w_dob_raw * w_dob_cap) / (w_dob_cap + _np.abs(w_dob_raw))
+        ev_raw = self.ev_filt
+        ev_mag = _np.maximum(_np.abs(ev_raw) - self._ev_deadband_rad_s, f0)
+        ev_db = _np.where(ev_raw < f0, -ev_mag, ev_mag)
+        ev_env = _np.minimum(_np.maximum(ev_mag * self._inv_ev_deadband, f0), f1)
+        trim_kp_i = f32(0.015) * _np.sqrt(_np.maximum(kp, f0))
         adq = _np.abs(dqr)
         s_stop = _np.minimum(_np.maximum((f32(0.05) - adq) * f32(25.0), f0), f1)
-        ev_gain_i = f32(0.06) + f32(0.04) * s_stop
-        w_trim = (trim_kp_i * ep_trim + ev_gain_i * self.ev_filt + f32(0.05) * self.w_trim_int + (f32(0.25) * db_env) * dob_vel_comp).astype(f32)
+        ev_gain_i = (f32(0.025) + f32(0.015) * s_stop) * ev_env
+        w_trim = (trim_kp_i * ep_trim + ev_gain_i * ev_db + f32(0.02) * self.w_trim_int + w_dob).astype(f32)
         if use_notch: w_trim = self._notch.apply(w_trim)
         else: self._notch.reset()
-        max_trim = self._trim_w_max
         a_dir = _np.minimum(_np.maximum((adq - self._trim_dir_lo) * self._trim_dir_inv_span, f0), f1)
         opp_lim = max_trim * (f1 - a_dir) + (f32(0.92) * adq) * a_dir
         w_tgt = _np.minimum(_np.maximum(w_trim, -max_trim), max_trim)

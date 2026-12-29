@@ -52,7 +52,7 @@ DATN/
 │   ├── STM32/
 │   │   ├── test_mach_domino/             # Code & giao diện kiểm thử phần cứng mạch domino
 │   │   ├── ko_lqr/                       # 128 tệp
-│   │   └── lqr/                          # 174 tệp
+│   │   └── lqr/                          # 156 tệp
 │   ├── tool_ghep_ki_tu/                  # Bộ nét chữ nguồn (.xlsx), phần mềm ghép chữ và thư mục xuất quỹ đạo
 │   └── arduino/                          # Các phiên bản thử nghiệm ban đầu trên Arduino Mega 2560
 ├── LQR/
@@ -60,7 +60,7 @@ DATN/
 │   ├── mujoco/                           # Mô phỏng động lực học 6-DOF trên MuJoCo và lưới STL từ SolidWorks
 │   └── thuyết minh lqr/                  # Thuyết minh & biểu đồ phân tích bộ điều khiển LQR
 ├── phân tích dao động/
-│   ├── thuyết minh phân tích giao động/  # Thuyết minh phân tích dao động
+│   ├── thuyết minh phân tích dao động/   # 4 tệp
 │   └── tính toán, mô phỏng, kết quả/     # 9 chuyên đề (Modal, cộng hưởng K1–K3, Input Shaper, Lyapunov, FRF, LuGre)
 ├── mô phỏng cách viết thư pháp/          # Mô phỏng tương tác nét bút lông 6-DOF trên trình duyệt (.html)
 ├── bản vẽ/
@@ -141,10 +141,6 @@ Trình tự thao tác trên giao diện:
   ```
 - **Mô phỏng nét bút thư pháp 6-DOF (trình duyệt):** mở trực tiếp `mô phỏng cách viết thư pháp/m_ph_ng_th_ph_p_vi_t_robot_6_dof.html`.
 - **Phân tích dao động & chống rung:** xem `9` chuyên đề tính toán/mô phỏng tại `phân tích dao động/tính toán, mô phỏng, kết quả/` và thuyết minh tại `phân tích dao động/thuyết minh phân tích giao động/`.
-- **Chạy bộ kiểm thử tự động (Pytest):**
-  ```powershell
-  python -B -m pytest -p no:cacheprovider -q code\STM32\lqr\python\tests
-  ```
 <!-- AUTO:SIM_PCB:END -->
 
 ---

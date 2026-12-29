@@ -10,8 +10,8 @@
 #include <stdint.h>
 #include "../Inc/robot_app_version.h"
 #include "../Inc/lqr_enc_vib.h"
-#define ROBOT_MAX_PAYLOAD 128u
-#define ROBOT_FRAME_MAX 136u
+#define ROBOT_MAX_PAYLOAD 132u
+#define ROBOT_FRAME_MAX 140u
 #define ROBOT_FW_VERSION 10u
 /* Loopback self-test for measuring DMA interrupt timing and pulse jitter < 20ns */
 #ifndef BENCH_LOOPBACK_SELF_TEST
@@ -217,7 +217,7 @@ static inline bool robot_frame_len_plausible(uint8_t type, uint16_t size) {
         if(type == ROBOT_STATUS) return (size == 56u || size == 57u);
         if(type == ROBOT_APP_VERSION_REPLY) return (size == 2u);
         if(type == ROBOT_NACK) return (size <= 1u);
-        if(type == ROBOT_DIAGNOSTIC) return (size == 0u || size == 120u);
+        if(type == ROBOT_DIAGNOSTIC) return (size == 0u || size == 120u || size == 132u);
 #endif
         if(type == ROBOT_MOVE) return (size == 16u || size == 28u);
         if(type == ROBOT_HOME || type == ROBOT_PAUSE) return (size == 0u || size == 24u);
@@ -464,6 +464,7 @@ ROBOT_MAYBE_UNUSED static inline void pvt_compute_cubic_q46(int32_t dp, int16_t 
 #else
 #include "stm32h7xx_hal.h"
 #endif
+#include "../Inc/usb_cdc_vcp.h"
 _Static_assert(sizeof(axis_scale_config_wire_t) == 28u, "axis_scale_config_wire_t must be 28B");
 _Static_assert(sizeof(axis_scale_resp_wire_t) == 52u, "axis_scale_resp_wire_t must be 52B");
 _Static_assert(sizeof(soft_limits_config_wire_t) == 56u, "soft_limits_config_wire_t must be 56B");
@@ -807,7 +808,7 @@ static void adc3_poll_internal_sensors_1hz(uint32_t now_ms) {
 #ifndef ROBOT_ENABLE_IWDG
 #define ROBOT_ENABLE_IWDG 1
 #endif
-#define IWDG_TIMEOUT_MS 1000u
+#define IWDG_TIMEOUT_MS 4000u
 #define DMA_BSRR_SLOT_US 5u
 #define TIM8_DMA_SLOT_ARR 1374u
 #define TIM8_PVT_SLOT_ARR 686u
@@ -1175,7 +1176,12 @@ static inline int ctrl_tx_has_pending(void) {
     return (ctrl_tx_tail != ctrl_tx_head) || (ctrl_tx_ext_tail != ctrl_tx_ext_head);
 }
 static volatile uint32_t uart_tx_dropped;
+#define TRANSPORT_UART    0u
+#define TRANSPORT_USB_CDC 1u
+static volatile uint8_t active_transport = TRANSPORT_UART;
+static uint32_t usb_rx_stall_start_ms = 0u;
 static robot_decoder decoder;
+static robot_decoder usb_decoder;
 static volatile uint32_t uart_rx_total, uart_rx_framing, uart_rx_noise, uart_rx_overrun;
 static inline ROBOT_ALWAYS_INLINE void usart1_dma_sync_rx_head_locked(void) {
     uint16_t ndtr = (uint16_t)DMA2_Stream0->NDTR;
@@ -2531,6 +2537,13 @@ static int uart_push_ctrl_ring(uint8_t *ring, uint16_t mask,
 }
 static void uart_send_ctrl_nonblock(const uint8_t *data, size_t n) {
     if(ROBOT_UNLIKELY(!data || !n || n > 32u)) return;
+    if(active_transport == TRANSPORT_USB_CDC) {
+        (void)usb_cdc_vcp_write(data, n);
+#ifdef ROBOT_RUNTIME_TEST
+        robot_test_capture(data, n);
+#endif
+        return;
+    }
     uart_flush_ctrl_tx();
 #ifndef ROBOT_RUNTIME_TEST
     if(!ctrl_tx_has_pending() && uart_tx_free_slots() >= (uint16_t)n) {
@@ -2693,7 +2706,7 @@ static void reply(uint8_t kind,uint8_t seq,uint8_t reason) {
     uint8_t bytes[ROBOT_FRAME_MAX];
     size_t n=robot_pack(kind,seq,kind==ROBOT_NACK?&reason:0,kind==ROBOT_NACK?1:0,bytes,sizeof bytes);
 #ifndef ROBOT_RUNTIME_TEST
-    if(ROBOT_UNLIKELY(uart_tx_free_slots() < (uint16_t)n)) usart1_tx_kick_locked();
+    if(active_transport == TRANSPORT_UART && ROBOT_UNLIKELY(uart_tx_free_slots() < (uint16_t)n)) usart1_tx_kick_locked();
 #endif
     uart_send_ctrl_nonblock(bytes,n);
 }
@@ -2779,7 +2792,7 @@ static inline void iwdg1_stretch_if_active_from_warm_reset(void) {
 static inline void iwdg1_init(void) {
     iwdg1_stretch_if_active_from_warm_reset();
 #if ROBOT_ENABLE_IWDG
-    /* B1-I08-H02: Start IWDG1 ONLY after boot self-tests and when debugger detached (C_DEBUGEN==0); 1000 ms timeout. */
+    /* B1-I08-H02: Start IWDG1 ONLY after boot self-tests and when debugger detached (C_DEBUGEN==0); 4000 ms timeout. */
     if((CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) == 0u) {
         RCC->CSR |= RCC_CSR_LSION;
         for(uint32_t w = 0u; w < 100000u && !(RCC->CSR & RCC_CSR_LSIRDY); w++) {}
@@ -2796,7 +2809,14 @@ static inline void iwdg1_init(void) {
 
 #ifndef ROBOT_RUNTIME_TEST
 static int uart_try_send_nonblock(const uint8_t *data, size_t n, uint16_t min_free) {
-    if(ROBOT_UNLIKELY(!data || !n || n > UART_TX_RING_MASK)) return 0;
+    if(ROBOT_UNLIKELY(!data || !n)) return 0;
+    if(active_transport == TRANSPORT_USB_CDC) {
+        if(!usb_cdc_vcp_is_ready()) return 0;
+        if(min_free < (uint16_t)n) min_free = (uint16_t)n;
+        if(usb_cdc_vcp_tx_free() < min_free) return 0;
+        return (usb_cdc_vcp_write(data, n) == n) ? 1 : 0;
+    }
+    if(ROBOT_UNLIKELY(n > UART_TX_RING_MASK)) return 0;
     if(min_free < (uint16_t)n) min_free = (uint16_t)n;
     uart_flush_ctrl_tx();
     uint32_t tx_m = robot_irq_save();
@@ -2814,9 +2834,12 @@ static int uart_try_send_nonblock(const uint8_t *data, size_t n, uint16_t min_fr
 static void uart_send_prefer_nb(const uint8_t *data, size_t n) {
 #ifndef ROBOT_RUNTIME_TEST
     if(!uart_try_send_nonblock(data, n, (uint16_t)n)) {
-        uart_tx_dropped++;
+        if(active_transport == TRANSPORT_UART) uart_tx_dropped++;
     }
 #else
+    if(active_transport == TRANSPORT_USB_CDC) {
+        (void)usb_cdc_vcp_write(data, n);
+    }
     robot_test_capture(data, n);
 #endif
 }
@@ -2829,11 +2852,21 @@ static uint8_t last_sent_driver_mask = 0u;
 static uint8_t status_state_synced = 0u;
 
 static int send_status(void) {
-    uart_flush_ctrl_tx();
+    if(active_transport == TRANSPORT_USB_CDC) {
+        /* BUG-T94-02: Periodic USB-C STATUS only while host terminal is open (ready && DTR=1) */
+        if(!usb_cdc_vcp_is_ready() || !usb_cdc_vcp_is_dtr() || usb_cdc_vcp_tx_free() < 576u) return 0;
+    }
 #ifndef ROBOT_RUNTIME_TEST
-    if(ROBOT_UNLIKELY(ctrl_tx_has_pending() || uart_tx_free_slots() < 576u)) {
-        usart1_tx_kick_locked();
-        if(ctrl_tx_has_pending() || uart_tx_free_slots() < 576u) return 0;
+    else {
+        uart_flush_ctrl_tx();
+        if(ROBOT_UNLIKELY(ctrl_tx_has_pending() || uart_tx_free_slots() < 576u)) {
+            usart1_tx_kick_locked();
+            if(ctrl_tx_has_pending() || uart_tx_free_slots() < 576u) return 0;
+        }
+    }
+#else
+    else {
+        uart_flush_ctrl_tx();
     }
 #endif
     uint8_t frame[68] __attribute__((aligned(4)));
@@ -2878,6 +2911,9 @@ static int send_status(void) {
         return 0;
     }
 #else
+    if(active_transport == TRANSPORT_USB_CDC) {
+        (void)usb_cdc_vcp_write(frame, 65u);
+    }
     robot_test_capture(frame, 65u);
 #endif
     if(cur_rx_ovf || (cur_faults & 0x40u)) {
@@ -2993,8 +3029,8 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static int32_t lqr_net_phase_adv_axis(
     int64_t *nom_pos_io, int32_t *nom_emit_io, int64_t *phys_pos_io) {
     int64_t np = *nom_pos_io + vn;
     int32_t d_nom = 0;
-    while(np >= PVT_Q46_HALF) { np -= PVT_Q46_ONE; d_nom++; (*nom_emit_io)++; }
-    while(np <= -PVT_Q46_HALF) { np += PVT_Q46_ONE; d_nom--; (*nom_emit_io)--; }
+    if(np >= PVT_Q46_HALF) { while(np >= PVT_Q46_HALF) { np -= PVT_Q46_ONE; d_nom++; (*nom_emit_io)++; } }
+    else { while(np <= -PVT_Q46_HALF) { np += PVT_Q46_ONE; d_nom--; (*nom_emit_io)--; } }
     int64_t nom_close = 0;
     if(is_last) {
         int32_t diff = target_dp - (*nom_emit_io);
@@ -3011,8 +3047,8 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static int32_t lqr_net_phase_adv_axis(
     }
     int64_t pp = *phys_pos_io + vn + nom_close + eff_tv;
     int32_t d_phys = 0;
-    while(pp >= PVT_Q46_HALF) { pp -= PVT_Q46_ONE; d_phys++; }
-    while(pp <= -PVT_Q46_HALF) { pp += PVT_Q46_ONE; d_phys--; }
+    if(pp >= PVT_Q46_HALF) { while(pp >= PVT_Q46_HALF) { pp -= PVT_Q46_ONE; d_phys++; } }
+    else { while(pp <= -PVT_Q46_HALF) { pp += PVT_Q46_ONE; d_phys--; } }
     *phys_pos_io = pp;
     const int32_t d_tn = d_phys - d_nom;
     if(ROBOT_UNLIKELY(d_tn != 0)) {
@@ -3442,42 +3478,40 @@ static inline ROBOT_ITCM_FUNC ROBOT_ALWAYS_INLINE uint32_t itcm_popcnt32(uint32_
 ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static unsigned dma_fill_half_pvt_scaled_fast(
     unsigned half, unsigned k, uint8_t active_mask, uint8_t do_subslot_ramp,
     int64_t subslot_df_q24, uint32_t subslot_base_q24, uint8_t fast_mode) {
-    /* fast_mode: 0 = scaled/ramping feed <= 100%, 1 = shaper-tail only, 2 = 100% feed */
+    /* fast_mode: 0 = scaled/ramping feed <= FEED_MAX_Q24 (150%), 1 = shaper-tail only, 2 = 100% feed */
     const uint8_t is_tail_only = (uint8_t)(fast_mode == 1u);
-    uint32_t adv_w[4];
+    uint32_t adv_w[4], adv2_w[4];
     unsigned k_end = k, n_adv = 0u;
     uint32_t ef_max = FEED_ONE_Q24;
     if(fast_mode == 0u) {
         adv_w[0] = 0u; adv_w[1] = 0u; adv_w[2] = 0u; adv_w[3] = 0u;
+        adv2_w[0] = 0u; adv2_w[1] = 0u; adv2_w[2] = 0u; adv2_w[3] = 0u;
         uint32_t facc = feed_acc_q24;
         const unsigned max_adv = (unsigned)(pvt_seg_slots_rem - 1u);
-        if(ROBOT_LIKELY(!do_subslot_ramp)) {
-            const uint32_t ef = clamp_safe_feed_q24(feed_q24, 1u);
-            ef_max = ef;
-            while(k_end < PVT_DMA_HALF && n_adv < max_adv) {
-                facc += ef;
-                if(facc >= FEED_ONE_Q24) {
-                    facc -= FEED_ONE_Q24;
-                    adv_w[k_end >> 5u] |= (1u << (k_end & 31u));
-                    n_adv++;
-                }
-                k_end++;
+        const uint32_t ef_const = do_subslot_ramp ? 0u : clamp_safe_feed_q24(feed_q24, 1u);
+        ef_max = ef_const;
+        while(k_end < PVT_DMA_HALF) {
+            const uint32_t ef = ROBOT_LIKELY(!do_subslot_ramp) ? ef_const
+                : clamp_safe_feed_q24((uint32_t)((int64_t)subslot_base_q24 + ((subslot_df_q24 * (int64_t)(k_end + 1u)) >> 7u)), 1u);
+            uint32_t nf = facc + ef;
+            unsigned c = 0u;
+            if(nf >= FEED_ONE_Q24) {
+                nf -= FEED_ONE_Q24; c = 1u;
+                if(nf >= FEED_ONE_Q24) { nf -= FEED_ONE_Q24; c = 2u; }
             }
-        } else {
-            ef_max = 0u;
-            while(k_end < PVT_DMA_HALF && n_adv < max_adv) {
-                const uint32_t raw_f = (uint32_t)((int64_t)subslot_base_q24 + ((subslot_df_q24 * (int64_t)(k_end + 1u)) >> 7u));
-                const uint32_t ef = clamp_safe_feed_q24(raw_f, 1u);
-                if(ef > ef_max) ef_max = ef;
-                facc += ef;
-                if(facc >= FEED_ONE_Q24) {
-                    facc -= FEED_ONE_Q24;
-                    adv_w[k_end >> 5u] |= (1u << (k_end & 31u));
-                    n_adv++;
-                }
-                k_end++;
+            if(n_adv + c > max_adv) break;
+            if(ROBOT_UNLIKELY(do_subslot_ramp && ef > ef_max)) ef_max = ef;
+            facc = nf;
+            if(c != 0u) {
+                const unsigned wi = k_end >> 5u;
+                const uint32_t bit = 1u << (k_end & 31u);
+                adv_w[wi] |= bit;
+                if(c == 2u) adv2_w[wi] |= bit;
+                n_adv += c;
             }
+            k_end++;
         }
+        if(k_end == k) return k;
         feed_acc_q24 = facc;
     } else if(fast_mode == 2u) {
         const unsigned rem_half = PVT_DMA_HALF - k;
@@ -3488,6 +3522,7 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static unsigned dma_fill_half_pvt_scaled_fa
         k_end = PVT_DMA_HALF;
         feed_acc_q24 = 0u;
     }
+    const uint8_t over_one = (uint8_t)(fast_mode == 0u && ef_max > FEED_ONE_Q24);
     const uint32_t *const xor_p = DMA_XOR_P, *const dir_p = DMA_DIR_P;
     const uint8_t  *const port_p = DMA_PORT_P;
     uint16_t *const pack_p = dma_slot_delta_packed[half];
@@ -3506,16 +3541,22 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static unsigned dma_fill_half_pvt_scaled_fa
         const uint64_t uvel = (vel < 0) ? (0ULL - (uint64_t)vel) : (uint64_t)vel;
         const uint64_t uacc = (acc < 0) ? (0ULL - (uint64_t)acc) : (uint64_t)acc;
         const uint64_t ujrk = (jrk_v < 0) ? (0ULL - (uint64_t)jrk_v) : (uint64_t)jrk_v;
-        const uint64_t dv_128 = (uacc << 7u) + (ujrk << 13u);
+        const uint64_t dv_128 = over_one ? ((uacc << 8u) + (ujrk << 15u)) : ((uacc << 7u) + (ujrk << 13u));
         const uint64_t vmax_q46 = is_tail_only ? 0ULL : (uvel + dv_128);
-        const uint32_t vmax_hi = (vmax_q46 < (uint64_t)PVT_Q46_HALF) ? ((uint32_t)(vmax_q46 >> 32u) + 1u) : 8192u;
+        uint32_t vmax_hi = (vmax_q46 < (uint64_t)PVT_Q46_HALF) ? ((uint32_t)(vmax_q46 >> 32u) + 1u) : 8192u;
         const int8_t mono_p = (!is_tail_only && uvel > dv_128) ? ((vel > 0) ? 1 : -1) : 0;
         const int64_t tv = lqr_cl_active ? lqr_trim_vel_q46[i] : 0;
         const uint64_t utv = (tv < 0) ? (0ULL - (uint64_t)tv) : (uint64_t)tv;
-        const uint32_t utv_hi = (utv < (uint64_t)PVT_Q46_HALF) ? ((uint32_t)(utv >> 32u) + 1u) : 8192u;
+        uint32_t utv_hi = (utv < (uint64_t)PVT_Q46_HALF) ? ((uint32_t)(utv >> 32u) + 1u) : 8192u;
         const uint64_t vnet_max = vmax_q46 + utv;
-        const uint32_t vnet_hi = (vnet_max < (uint64_t)PVT_Q46_HALF) ? ((uint32_t)(vnet_max >> 32u) + 2u) : 8192u;
-        const uint8_t sub_96k = (uint8_t)(sm == 0u && vnet_max <= (uint64_t)PVT_HYST_100K_DOWN);
+        uint32_t vnet_hi = (vnet_max < (uint64_t)PVT_Q46_HALF) ? ((uint32_t)(vnet_max >> 32u) + 2u) : 8192u;
+        if(over_one) {
+            vmax_hi = (vmax_hi < 4096u) ? (vmax_hi << 1u) : 8192u;
+            utv_hi  = (utv_hi  < 4096u) ? (utv_hi  << 1u) : 8192u;
+            vnet_hi = (vnet_hi < 4096u) ? (vnet_hi << 1u) : 8192u;
+        }
+        const uint64_t vnet_for_96k = over_one ? (vnet_max + (vnet_max >> 1u)) : vnet_max;
+        const uint8_t sub_96k = (uint8_t)(sm == 0u && vnet_for_96k <= (uint64_t)PVT_HYST_100K_DOWN);
         int64_t tp = lqr_trim_pos_q46[i];
         int32_t tacc = lqr_trim_accum[i], tdelta_i = 0;
         int16_t tpend = dma_trim_pending[i];
@@ -3562,10 +3603,15 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static unsigned dma_fill_half_pvt_scaled_fa
                     uint32_t skip_nb = skip_s;
                     if(fast_mode == 0u) {
                         const unsigned wi = s >> 5u, sh = s & 31u;
+                        const uint32_t mask = (skip_s < 32u) ? ((1u << skip_s) - 1u) : 0xFFFFFFFFu;
                         uint32_t mw = adv_w[wi] >> sh;
                         if(sh != 0u && (sh + skip_s) > 32u) mw |= (adv_w[wi + 1u] << (32u - sh));
-                        if(skip_s < 32u) mw &= ((1u << skip_s) - 1u);
-                        skip_nb = itcm_popcnt32(mw);
+                        skip_nb = itcm_popcnt32(mw & mask);
+                        if(over_one) {
+                            uint32_t mw2 = adv2_w[wi] >> sh;
+                            if(sh != 0u && (sh + skip_s) > 32u) mw2 |= (adv2_w[wi + 1u] << (32u - sh));
+                            skip_nb += itcm_popcnt32(mw2 & mask);
+                        }
                     }
                     int64_t dp_nom_skip = 0;
                     if(!is_tail_only && skip_nb > 0u) {
@@ -3584,8 +3630,11 @@ ROBOT_ITCM_OS ROBOT_NOINLINE_NOCLONE static unsigned dma_fill_half_pvt_scaled_fa
                     s += skip_s; continue;
                 }
             }
-            const uint8_t adv = (fast_mode != 0u) ? 1u : (uint8_t)((adv_w[s >> 5u] >> (s & 31u)) & 1u);
-            if(adv) {
+            unsigned adv = (fast_mode != 0u) ? 1u
+                : (((adv_w[s >> 5u] >> (s & 31u)) & 1u) +
+                   (over_one ? ((adv2_w[s >> 5u] >> (s & 31u)) & 1u) : 0u));
+            while(adv > 0u) {
+                adv--;
                 int64_t vel_cur = 0;
                 int32_t d_nom = 0;
                 if(!is_tail_only) {
@@ -3682,10 +3731,10 @@ ROBOT_ITCM_OS static void dma_fill_half_pvt(unsigned half) {
             continue;
         }
         if(ROBOT_LIKELY(can_step && dma_generating && pvt_seg_slots_rem > 1u &&
-                        feed_q24 > 0u && feed_q24 <= FEED_ONE_Q24 &&
-                        (!do_subslot_ramp || subslot_base_q24 <= FEED_ONE_Q24))) {
-            k = dma_fill_half_pvt_scaled_fast(half, k, active_mask, do_subslot_ramp, subslot_df_q24, subslot_base_q24, 0u);
-            continue;
+                        feed_q24 > 0u && feed_q24 <= FEED_MAX_Q24 &&
+                        (!do_subslot_ramp || subslot_base_q24 <= FEED_MAX_Q24))) {
+            const unsigned k_next = dma_fill_half_pvt_scaled_fast(half, k, active_mask, do_subslot_ramp, subslot_df_q24, subslot_base_q24, 0u);
+            if(ROBOT_LIKELY(k_next > k)) { k = k_next; continue; }
         }
         if(ROBOT_UNLIKELY(!dma_generating && count == 0u && tail_trim_init)) {
             k = dma_fill_half_pvt_scaled_fast(half, k, active_mask, 0u, 0, 0u, 1u);
@@ -4157,10 +4206,11 @@ static uint8_t pvt_prepare_segment_axes(uint32_t dt_slots, const int32_t dp_in[A
         const int32_t dp_i = dp_in[i];
         const int16_t v0_i = v0_in[i], v1_i = v1_in[i];
         if(dp_i == 0 && v0_i == 0 && v1_i == 0) { out_end_rate[i] = 0; continue; }
-        /* F41B-03: Enforce per-axis wrist 50 kHz cap on 0x26/0x29 matching 0x2A */
-        const uint32_t axis_cap_hz = (i < 3u) ? PVT_MAX_STEP_HZ : PVT_WRIST_MAX_STEP_HZ;
-        const int32_t axis_max_v_raw = (i < 3u) ? 32160 : 8040;
-        const double axis_peak_cap = (i < 3u) ? PVT_PEAK_STEP_HZ : ((double)PVT_WRIST_MAX_STEP_HZ * 1.01);
+        /* F41B-03 + v1_5: K1..K3 & K6 (i==5) up to 200 kHz DMA cap; K4..K5 wrist capped at 50 kHz */
+        const uint8_t is_high_spd = (uint8_t)((i < 3u) || (i == 5u));
+        const uint32_t axis_cap_hz = is_high_spd ? PVT_MAX_STEP_HZ : PVT_WRIST_MAX_STEP_HZ;
+        const int32_t axis_max_v_raw = is_high_spd ? 32160 : 8040;
+        const double axis_peak_cap = is_high_spd ? PVT_PEAK_STEP_HZ : ((double)PVT_WRIST_MAX_STEP_HZ * 1.01);
         const uint64_t abs_dp = u64_abs_i64((int64_t)dp_i);
         double peak_hz = 0.0;
         if(ROBOT_UNLIKELY((abs_dp * 400000ULL) > ((uint64_t)axis_cap_hz * (uint64_t)dt_slots) ||
@@ -4203,9 +4253,10 @@ static uint8_t pvt_prepare_q46_segment(const uint8_t *p, uint8_t seq,
         const int64_t jrk_q46 = (int64_t)(int32_t)get32(p + 100u + 4u * i);
 
         if(dp_i == 0 && v1_i == 0 && vel_q46 == 0 && acc_q46 == 0 && jrk_q46 == 0) { out_end_rate[i] = 0; continue; }
-        const uint32_t axis_cap_hz = (i < 3u) ? PVT_MAX_STEP_HZ : PVT_WRIST_MAX_STEP_HZ;
-        const int16_t max_v_axis_raw = (i < 3u) ? 32160 : 8040;
-        const uint64_t max_vq46_axis = (i < 3u) ? (((uint64_t)PVT_Q46_ONE * 201ULL) / 400ULL) : (((uint64_t)PVT_Q46_ONE * 202ULL) / 1600ULL);
+        const uint8_t is_high_spd = (uint8_t)((i < 3u) || (i == 5u));
+        const uint32_t axis_cap_hz = is_high_spd ? PVT_MAX_STEP_HZ : PVT_WRIST_MAX_STEP_HZ;
+        const int16_t max_v_axis_raw = is_high_spd ? 32160 : 8040;
+        const uint64_t max_vq46_axis = is_high_spd ? (((uint64_t)PVT_Q46_ONE * 201ULL) / 400ULL) : (((uint64_t)PVT_Q46_ONE * 202ULL) / 1600ULL);
         const uint64_t abs_dp = u64_abs_i64((int64_t)dp_i), abs_acc = u64_abs_i64(acc_q46);
         const int64_t sig_err = (int64_t)(n_u64 * (uint64_t)vel_q46 + c2_sig * (uint64_t)acc_q46 + c3_sig * (uint64_t)jrk_q46
                                           - ((uint64_t)(int64_t)dp_i << 46u));
@@ -4228,7 +4279,7 @@ static uint8_t pvt_prepare_q46_segment(const uint8_t *p, uint8_t seq,
         const int64_t v1_err_scaled = 125LL * v1_est_q46 - (int64_t)((uint64_t)(int64_t)v1_i << 37u);
         if(ROBOT_UNLIKELY(u64_abs_i64(v1_err_scaled) > (250ULL << 37u))) return 5u;
 
-        const uint64_t cap_q32 = (i < 3u) ? (1ULL << 31u) : (1ULL << 29u), pk_q32 = max_abs_v >> 14u;
+        const uint64_t cap_q32 = is_high_spd ? (1ULL << 31u) : (1ULL << 29u), pk_q32 = max_abs_v >> 14u;
         const uint64_t lim_dp = (uint64_t)axis_cap_hz * (uint64_t)dt_slots * (uint64_t)FEED_ONE_Q24;
         const uint64_t lim_pk = cap_q32 * (uint64_t)FEED_ONE_Q24;
         if(safe_q24 > FEED_ONE_Q24 && ((abs_dp * 400000ULL * (uint64_t)safe_q24) > lim_dp || (pk_q32 * (uint64_t)safe_q24) > lim_pk)) {
@@ -4337,9 +4388,7 @@ static uint8_t pvt_enqueue_prepared_batch(segment *segs, uint8_t n_segs, const i
     robot_irq_restore(pvt_prev_mask);
     return reason;
 }
-#ifndef ROBOT_RUNTIME_TEST
 static void send_rx_diagnostics(void);
-#endif
 static inline uint8_t strict_seq_precheck_motion(uint8_t seq) {
     uint32_t sseq_m = robot_irq_save();
     uint8_t res = 0u;
@@ -4381,7 +4430,7 @@ static inline void strict_seq_commit_motion(uint8_t seq) {
 static int cmd_check_motion_seq(uint8_t seq) {
     const uint8_t sseq = strict_seq_precheck_motion(seq);
     if(ROBOT_UNLIKELY(sseq == 1u)) { robot_refresh_rx_watchdog(); reply(ROBOT_ACK, seq, 0u); return 2; }
-    if(ROBOT_UNLIKELY(sseq == 2u)) { reply(ROBOT_NACK, seq, NACK_OUT_OF_ORDER); return 2; }
+    if(ROBOT_UNLIKELY(sseq == 2u)) { robot_refresh_rx_watchdog(); reply(ROBOT_NACK, seq, NACK_OUT_OF_ORDER); return 2; }
     return 0;
 }
 static int cmd_send_reply_frame(uint8_t type, uint8_t seq, const void *payload, size_t payload_len, uint8_t ctrl_nb) {
@@ -4389,9 +4438,12 @@ static int cmd_send_reply_frame(uint8_t type, uint8_t seq, const void *payload, 
     size_t n = robot_pack(type, seq, (const uint8_t *)payload, payload_len, wire, sizeof wire);
     if(ctrl_nb) {
 #ifndef ROBOT_RUNTIME_TEST
-        if(ROBOT_UNLIKELY(uart_tx_free_slots() < (uint16_t)n)) usart1_tx_kick_locked();
+        if(active_transport == TRANSPORT_UART && ROBOT_UNLIKELY(uart_tx_free_slots() < (uint16_t)n)) usart1_tx_kick_locked();
         uart_send_ctrl_nonblock(wire, n);
 #else
+        if(active_transport == TRANSPORT_USB_CDC) {
+            (void)usb_cdc_vcp_write(wire, n);
+        }
         robot_test_capture(wire, n);
 #endif
     } else {
@@ -5330,6 +5382,12 @@ static __attribute__((noinline)) int cmd_handle_diag_bench(const robot_frame *f,
         else {
             const uint32_t new_baud = get32(f->payload);
             if(new_baud != 460800u && new_baud != 921600u && new_baud != 2000000u) { reason = 1; }
+            else if(active_transport == TRANSPORT_USB_CDC) {
+                /* v527: On USB-C CDC-ACM, ACK immediately without touching USART1->BRR */
+                reply(ROBOT_ACK, f->seq, 0u);
+                robot_refresh_rx_watchdog();
+                return 2;
+            }
             else {
 #ifndef ROBOT_RUNTIME_TEST
                 USART1->ICR = USART_ICR_TCCF; __DSB();
@@ -5351,6 +5409,8 @@ static __attribute__((noinline)) int cmd_handle_diag_bench(const robot_frame *f,
                 baud_confirm_pending = (prev_brr != new_brr) ? 1u : 0u;
                 if(baud_confirm_pending) { baud_prev_brr = prev_brr; baud_switch_ms = HAL_GetTick(); }
                 robot_irq_restore(b_mask);
+#else
+                USART1->BRR = new_baud;
 #endif
                 robot_refresh_rx_watchdog();
                 return 2;
@@ -5365,25 +5425,38 @@ static __attribute__((noinline)) int cmd_handle_diag_bench(const robot_frame *f,
 }
 
 static bool command(const robot_frame *f,void *ctx) {
-    (void)ctx;
-    rx_valid_frames++;
-    if(f->type == ROBOT_DIAGNOSTIC) {
-        if(f->len == 0u) {
-#ifndef ROBOT_RUNTIME_TEST
-            send_rx_diagnostics();
-#endif
-            robot_refresh_rx_watchdog();
-        }
-        return true;
-    }
     if(f->type == ROBOT_STATUS || f->type == ROBOT_ACK || f->type == ROBOT_NACK ||
        f->type == ROBOT_APP_VERSION_REPLY || f->type == ROBOT_DISCONNECT_POSE ||
        f->type == ROBOT_RESP_LQR_DIAG || f->type == ROBOT_RESP_VIB_DIAG ||
        f->type == ROBOT_RESP_AXIS_SCALE || f->type == ROBOT_RESP_SOFT_LIMITS) {
-        return true; /* Echoed telemetry/reply frames are not host commands; do not clear baud_confirm_pending or ACK */
+        rx_valid_frames++;
+        return true; /* Echoed telemetry/reply frames are not host commands; do not clear baud_confirm_pending or switch transport */
+    }
+    /* v527: Safe dual-transport routing (UART vs USB-C). Never flip channel mid-motion EXCEPT emergency ROBOT_STOP! */
+    if(ctx != NULL) {
+        const uint8_t src_tr = *(const uint8_t *)ctx;
+        if(src_tr != active_transport) {
+            const uint8_t motion_busy = (uint8_t)(moving || dma_running || dma_generating || count > 0u);
+            if(f->type == ROBOT_STOP || !motion_busy) {
+                active_transport = src_tr;
+#ifndef ROBOT_RUNTIME_TEST
+                if(src_tr == TRANSPORT_USB_CDC) baud_confirm_pending = 0u;
+#endif
+            } else {
+                return true;
+            }
+        }
+    }
+    rx_valid_frames++;
+    if(f->type == ROBOT_DIAGNOSTIC) {
+        if(f->len == 0u) {
+            send_rx_diagnostics();
+            robot_refresh_rx_watchdog();
+        }
+        return true;
     }
 #ifndef ROBOT_RUNTIME_TEST
-    baud_confirm_pending = 0u;
+    if(active_transport == TRANSPORT_UART) baud_confirm_pending = 0u;
 #endif
     uint8_t reason = 0u;
     int handled = cmd_handle_motion_queue(f, &reason);
@@ -5445,7 +5518,8 @@ static void rx_poll_and_dispatch(uint32_t now) {
         robot_irq_restore(rx_m);
         const uint16_t len_before = decoder.len;
         const uint32_t frames_before = rx_valid_frames;
-        robot_feed(&decoder, rx_stage, chunk, command, 0);
+        uint8_t src_uart = TRANSPORT_UART;
+        robot_feed(&decoder, rx_stage, chunk, command, &src_uart);
         if(ROBOT_UNLIKELY(rx_baud_reset_decoder)) {
             rx_baud_reset_decoder = 0u; decoder.len = 0u; rx_stall_start_ms = now;
         } else if(decoder.len > 0u && (len_before == 0u || rx_valid_frames != frames_before)) {
@@ -5457,9 +5531,54 @@ static void rx_poll_and_dispatch(uint32_t now) {
     }
     if(ROBOT_UNLIKELY(decoder.len > 0u && (uint32_t)(now - rx_stall_start_ms) >= RX_INTERFRAME_IDLE_MS)) {
         /* Q41-04: 18 ms HoL stall guard (recovers STOP <50ms even under continuous incoming bytes, resets timer per step) */
-        robot_decoder_idle_resync(&decoder, command, 0);
+        uint8_t src_uart = TRANSPORT_UART;
+        robot_decoder_idle_resync(&decoder, command, &src_uart);
         if(ROBOT_UNLIKELY(rx_baud_reset_decoder)) { rx_baud_reset_decoder = 0u; decoder.len = 0u; }
         rx_stall_start_ms = now;
+    }
+}
+
+/* v527: Independent USB-C CDC-ACM RX polling + disconnect/DTR-drop/suspend fail-safe (Flash .text, +0 B ITCM). */
+static void usb_poll_and_failsafe(uint32_t now) {
+    if(ROBOT_UNLIKELY(usb_cdc_vcp_consume_disconnect_event())) {
+        usb_decoder.len = 0u;
+        if(active_transport == TRANSPORT_USB_CDC) {
+            const uint8_t was_live = (uint8_t)(on_enabled || armed || brake_released || moving ||
+                                               dma_running || dma_generating || count > 0u ||
+                                               driver_mask != 0u || bench_active != 0u);
+            stop_now();
+            bypass_alarm = 0u;
+            estop_bypass = 0u;
+            bench_active = 0u;
+            if(was_live) capture_disconnect_pose_snapshot();
+            usb_cdc_vcp_flush_tx();
+            status_state_synced = 0u;
+        }
+    }
+    if(active_transport == TRANSPORT_USB_CDC && !usb_cdc_vcp_is_ready()) {
+        usb_cdc_vcp_flush_tx();
+    }
+    uint16_t usb_budget = USB_CDC_VCP_RING_SIZE;
+    while(usb_budget > 0u) {
+        size_t req = (usb_budget > sizeof(rx_stage)) ? sizeof(rx_stage) : (size_t)usb_budget;
+        size_t got = usb_cdc_vcp_read(rx_stage, req);
+        if(got == 0u) break;
+#ifndef ROBOT_RUNTIME_TEST
+        iwdg1_refresh();
+#endif
+        const uint16_t len_before = usb_decoder.len;
+        const uint32_t frames_before = rx_valid_frames;
+        uint8_t src_usb = TRANSPORT_USB_CDC;
+        robot_feed(&usb_decoder, rx_stage, got, command, &src_usb);
+        if(usb_decoder.len > 0u && (len_before == 0u || rx_valid_frames != frames_before)) {
+            usb_rx_stall_start_ms = now;
+        }
+        usb_budget = (uint16_t)(usb_budget - got);
+    }
+    if(ROBOT_UNLIKELY(usb_decoder.len > 0u && (uint32_t)(now - usb_rx_stall_start_ms) >= RX_INTERFRAME_IDLE_MS)) {
+        uint8_t src_usb = TRANSPORT_USB_CDC;
+        robot_decoder_idle_resync(&usb_decoder, command, &src_usb);
+        usb_rx_stall_start_ms = now;
     }
 }
 
@@ -5542,51 +5661,86 @@ uint8_t robot_soft_limit_runtime_guard_step(uint8_t is_mov_snap, int64_t trim_q4
 }
 #endif
 
-#ifndef ROBOT_RUNTIME_TEST
-/* Diagnostic telemetry is read through UART TX, without relying on SWD reads.
- * Type 10 is informational; existing PC clients may safely ignore it.
- */
+/* Diagnostic telemetry (132 B v527 payload = 120 B legacy + 12 B USB-C tail, 140 B wire frame).
+ * Type 10 is informational; backward-compatible with legacy 120 B parsers in protocol.py. */
 static uint8_t last_diag_sent = 0u;
-static __attribute__((noinline)) void send_rx_diagnostics(void) {
-    last_diag_sent = 0u;
-    uart_flush_ctrl_tx();
-    if(ROBOT_UNLIKELY(ctrl_tx_has_pending() || uart_tx_free_slots() < 768u)) return;
-    uint8_t wire[ROBOT_FRAME_MAX] __attribute__((aligned(4)));
-    uint8_t *payload=wire+6;
-    put32(payload,uart_rx_total); put32(payload+4,uart_rx_framing);
-    put32(payload+8,uart_rx_noise); put32(payload+12,uart_rx_overrun);
-    put32(payload+16,decoder.bad); put32(payload+20,last_rx_ms);
+static __attribute__((noinline)) void build_rx_diagnostics_frame(uint8_t wire[ROBOT_FRAME_MAX]) {
+    uint8_t *payload = wire + 6u;
+    put32(payload, uart_rx_total); put32(payload + 4u, uart_rx_framing);
+    put32(payload + 8u, uart_rx_noise); put32(payload + 12u, uart_rx_overrun);
+    put32(payload + 16u, (active_transport == TRANSPORT_USB_CDC) ? usb_decoder.bad : decoder.bad);
+    put32(payload + 20u, last_rx_ms);
+#ifndef ROBOT_RUNTIME_TEST
     uint32_t r6_diag = (USART1->BRR & 0xFFFFu)
                      | (cordic_selftest_ok ? 0x80000000u : 0x40000000u)
                      | (fmac_selftest_ok ? (1u << 29u) : 0u)
                      | (iocomp_ready ? (1u << 28u) : 0u)
                      | (((uint32_t)diag_temp_code & 0xFFu) << 20u)
                      | (((uint32_t)diag_vdda_code & 0x0Fu) << 16u);
-    put32(payload+24,r6_diag); put32(payload+28,USART1->CR1);
+    put32(payload + 24u, r6_diag); put32(payload + 28u, USART1->CR1);
     uint32_t r8_cr3 = (USART1->CR3 & 0x3FFFFFFFu)
                     | (mdma_selftest_ok ? 0xC0000000u : 0x80000000u);
-    put32(payload+32,r8_cr3); put32(payload+36,GPIOA->AFR[1]);
-    uint16_t end=rx_head;
+    put32(payload + 32u, r8_cr3); put32(payload + 36u, GPIOA->AFR[1]);
+    uint16_t end = rx_head;
     __DMB();
-    for(unsigned i=0;i<16;i++) payload[40+i]=rx_ring[(end+UART_RX_RING_SIZE-16u+i)&UART_RX_RING_MASK];
+    for(unsigned i = 0u; i < 16u; i++) payload[40u + i] = rx_ring[(end + UART_RX_RING_SIZE - 16u + i) & UART_RX_RING_MASK];
+    const uint32_t core_clk = SystemCoreClock;
+#else
+    put32(payload + 24u, USART1->BRR & 0xFFFFu); put32(payload + 28u, USART1->CR1);
+    put32(payload + 32u, 0u); put32(payload + 36u, 0x000AA770u);
+    memset(payload + 40u, 0, 16u);
+    const uint32_t core_clk = 550000000u;
+#endif
     uint16_t lqr_wcet_last = 0u, lqr_wcet_max = 0u;
     lqr_enc_vib_get_wcet_stats(&lqr_wcet_last, &lqr_wcet_max);
-    put32(payload+56, (dma_route_result & 0xFFFFu) | ((uint32_t)lqr_wcet_last << 16u)); /* lo16: 1=qualified,2=failed; hi16: LQR wcet_last_us */
-    put32(payload+60, (dma_engine_result & 0xFFFFu) | ((uint32_t)lqr_wcet_max << 16u)); /* lo16: 1=qualified,2=failed; hi16: LQR wcet_max_us */
-    put32(payload+64,0x31524650u); /* PFR1: append-only performance counters */
-    put32(payload+68,HAL_GetTick()); put32(payload+72,supervisor_irqs);
-    put32(payload+76,supervisor_cycles); put32(payload+80,supervisor_max_cycles);
-    put32(payload+84,fill_max_cycles); put32(payload+88,SystemCoreClock);
-    put32(payload+92,(supervisor_hz & 0xFFFFu) | ((supervisor_max_hz & 0xFFFFu) << 16u));
+    put32(payload + 56u, (dma_route_result & 0xFFFFu) | ((uint32_t)lqr_wcet_last << 16u));
+    put32(payload + 60u, (dma_engine_result & 0xFFFFu) | ((uint32_t)lqr_wcet_max << 16u));
+    put32(payload + 64u, 0x31524650u); /* PFR1 */
+#ifndef ROBOT_RUNTIME_TEST
+    put32(payload + 68u, HAL_GetTick()); put32(payload + 72u, supervisor_irqs);
+    put32(payload + 76u, supervisor_cycles); put32(payload + 80u, supervisor_max_cycles);
+    put32(payload + 84u, fill_max_cycles); put32(payload + 88u, core_clk);
+    put32(payload + 92u, (supervisor_hz & 0xFFFFu) | ((supervisor_max_hz & 0xFFFFu) << 16u));
+#else
+    put32(payload + 68u, HAL_GetTick()); put32(payload + 72u, 0u);
+    put32(payload + 76u, 0u); put32(payload + 80u, 0u);
+    put32(payload + 84u, 0u); put32(payload + 88u, core_clk);
+    put32(payload + 92u, 1000u | (1000u << 16u));
+#endif
     uint32_t prior_mask = robot_irq_save();
-    uint32_t id=run_id, begin=run_first_accept_ms, finish=run_last_drain_ms;
-    uint32_t accepted=run_accepted, drains=run_drains;
+    uint32_t id = run_id, begin = run_first_accept_ms, finish = run_last_drain_ms;
+    uint32_t accepted = run_accepted, drains = run_drains;
     robot_irq_restore(prior_mask);
-    put32(payload+96,0x32524650u); put32(payload+100,id); put32(payload+104,begin);
-    put32(payload+108,finish); put32(payload+112,accepted); put32(payload+116,drains);
-    robot_finish_frame_crc(wire, 10u, 0u, 120u);
-    if(uart_try_send_nonblock(wire, 128u, 768u)) last_diag_sent = 1u;
+    put32(payload + 96u, 0x32524650u); put32(payload + 100u, id); put32(payload + 104u, begin);
+    put32(payload + 108u, finish); put32(payload + 112u, accepted); put32(payload + 116u, drains);
+    /* v527 append-only 12 B USB-C diagnostic tail: <3I = (usb_meta_flags, usb_rx_total, usb_tx_drops) */
+    put32(payload + 120u, usb_cdc_vcp_build_diag_flags(active_transport == TRANSPORT_USB_CDC ? 1u : 0u));
+    put32(payload + 124u, usb_cdc_vcp_get_rx_total());
+    put32(payload + 128u, usb_cdc_vcp_get_tx_drops());
+    robot_finish_frame_crc(wire, 10u, 0u, 132u);
 }
+static __attribute__((noinline)) void send_rx_diagnostics(void) {
+    last_diag_sent = 0u;
+    if(active_transport == TRANSPORT_USB_CDC) {
+        /* BUG-T94-02: Periodic USB-C DIAG only while host terminal is open (ready && DTR=1) */
+        if(!usb_cdc_vcp_is_ready() || !usb_cdc_vcp_is_dtr() || usb_cdc_vcp_tx_free() < 768u) return;
+    }
+#ifndef ROBOT_RUNTIME_TEST
+    else {
+        uart_flush_ctrl_tx();
+        if(ROBOT_UNLIKELY(ctrl_tx_has_pending() || uart_tx_free_slots() < 768u)) return;
+    }
+    uint8_t wire[ROBOT_FRAME_MAX] __attribute__((aligned(4)));
+    build_rx_diagnostics_frame(wire);
+    if(uart_try_send_nonblock(wire, 140u, 768u)) last_diag_sent = 1u;
+#else
+    uint8_t wire[ROBOT_FRAME_MAX] __attribute__((aligned(4)));
+    build_rx_diagnostics_frame(wire);
+    uart_send_prefer_nb(wire, 140u);
+    last_diag_sent = 1u;
+#endif
+}
+#ifndef ROBOT_RUNTIME_TEST
 static void dbgmcu_enable_swd_freeze(void) {
     DBGMCU->CR |= (DBGMCU_CR_DBG_SLEEPD1 | DBGMCU_CR_DBG_STOPD1 | DBGMCU_CR_DBG_STANDBYD1 |
                    DBGMCU_CR_DBG_CKD1EN  | DBGMCU_CR_DBG_CKD3EN);
@@ -5623,8 +5777,10 @@ int main(void) {
     lqr_enc_vib_init(); robot_refresh_rx_watchdog(); iwdg1_refresh();
     dma_route_result = ROBOT_COMMISSIONED ? (dma_route_test() ? 1u : 2u) : 0u; iwdg1_refresh();
     dma_engine_result = ROBOT_COMMISSIONED ? (dma_route_result == 1u && dma_engine_test() ? 1u : 2u) : 0u; iwdg1_refresh();
+    (void)usb_cdc_vcp_init(); iwdg1_refresh();
     iwdg1_init(); robot_refresh_rx_watchdog();
     rx_stall_start_ms = last_rx_ms;
+    usb_rx_stall_start_ms = last_rx_ms;
     uint32_t last_status = last_rx_ms - 10u, last_diagnostics = last_rx_ms - 1000u;
     for(;;) {
     /* USER CODE BEGIN WHILE */
@@ -5634,6 +5790,7 @@ int main(void) {
         uart_flush_ctrl_tx();
         uint32_t now = HAL_GetTick();
         rx_poll_and_dispatch(now);
+        usb_poll_and_failsafe(now);
         now = HAL_GetTick();
 #ifndef ROBOT_RUNTIME_TEST
         if(ROBOT_UNLIKELY(baud_confirm_pending && (uint32_t)(now - baud_switch_ms) >= 500u)) {
@@ -5808,7 +5965,9 @@ int main(void) {
         }
         adc3_poll_internal_sensors_1hz(now);
         const uint32_t cur_brr = USART1->BRR & 0xFFFFu;
-        const uint32_t status_period_ms = (cur_brr > 0u && cur_brr <= 200u && uart_tx_free_slots() >= 512u) ? 10u : 20u;
+        const uint32_t status_period_ms = (active_transport == TRANSPORT_USB_CDC)
+            ? ((usb_cdc_vcp_is_ready() && usb_cdc_vcp_is_dtr() && usb_cdc_vcp_tx_free() >= 512u) ? 10u : 20u)
+            : ((cur_brr > 0u && cur_brr <= 200u && uart_tx_free_slots() >= 512u) ? 10u : 20u);
         const uint8_t live_state_sig = build_status_flags(on_enabled, homed, encoder_overrange, moving, bench_active, paused, pause_requested);
         /* v521 F51B-04 + F51A-08: Lock-free debounced fault sig (matches send_status last_sent_faults -> 0 flood) + driver_mask sync */
         const uint8_t live_fault_sig = (uint8_t)(alm_debounced_mask | (is_estop_tripped() ? 0x40u : 0u) | status_fault_latched);

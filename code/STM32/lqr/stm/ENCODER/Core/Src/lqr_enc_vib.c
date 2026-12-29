@@ -128,6 +128,10 @@
 #define LQR_ACC_FILT_ALPHA            (0.12f)
 #define LQR_DOB_START_TICK            (4U)
 #define LQR_DOB_TAU_LIMIT_FRAC        (0.32f)
+#define LQR_DOB_LEAK_KEEP             (0.960f)    /* v2_5: 4%/ms leaky DOB anti-windup (tracks dynamic dist, never pins 100%) */
+#define LQR_DOB_TAU_BLEND             (0.50f)     /* v2_5: soft DOB contribution into tau_raw (kills positive-feedback runaway) */
+#define LQR_ZINT_LEAK_KEEP            (0.992f)    /* v2_5: 125 ms leaky z_int anti-windup inside tau_raw */
+#define LQR_ZINT_TAU_DOB_FRAC         (0.35f)     /* v2_5: cap z_int torque to 35% dob_lim (no double-stacking with DOB) */
 #define LQR_DOB_SAG_ALPHA             (0.012f)
 #define LQR_DOB_SAG_TORSION_WEIGHT    (0.45f)
 #define LQR_DOB_VEL_K                 (45.0f)
@@ -147,9 +151,12 @@
 #define LQR_BEMF_MIN                  (0.25f)
 #define LQR_BEMF_MAX                  (1.0f)
 #define LQR_BEMF_EPS                  (1.0e-6f)
-#define LQR_TRIM_EP_DEADBAND_RAD      (0.0044f)   /* v523: ~0.252 deg (clears Hybrid Servo closed-loop lag & backlash) */
-#define LQR_INV_TRIM_EP_DEADBAND_F    (1.0f / LQR_TRIM_EP_DEADBAND_RAD)
-#define LQR_TRIM_EV_DEADBAND_RAD_S    (0.015f)    /* v523: ~0.86 deg/s (blocks 1-tick encoder quant jitter) */
+#define LQR_TRIM_EP_DB_COUNTS         (2.4f)      /* v2_5: ~2.4 encoder counts per axis -> K6 ~0.216 deg @ 4000 CPR */
+#define LQR_TRIM_EP_DB_FLOOR_RAD      (0.000262f) /* v2_5: 0.015 deg anti-noise floor for K1..K5 (replaces 0.252 deg global lock) */
+#define LQR_TRIM_EP_DB_MAX_RAD        (0.0044f)   /* v2_5: 0.252 deg upper cap for coarse encoder CPR */
+#define LQR_TRIM_EV_DB_COUNTS_S       (35.0f)     /* v2_5: per-axis velocity deadband scaling -> K6 ~0.055 rad/s */
+#define LQR_TRIM_EV_DB_FLOOR_RAD_S    (0.008f)    /* v2_5: ~0.46 deg/s floor for K1..K5 (decoupled from ep deadband) */
+#define LQR_TRIM_EV_DB_MAX_RAD_S      (0.080f)    /* v2_5: ~4.58 deg/s upper cap for coarse K6 1:1 quantization */
 #define LQR_TRIM_KP_GAIN              (0.015f)
 #define LQR_TRIM_EV_GAIN              (0.025f)
 #define LQR_TRIM_EV_STOP_BOOST        (0.015f)
@@ -157,6 +164,7 @@
 #define LQR_TRIM_INT_LIMIT            (0.02f)
 #define LQR_TRIM_INT_DECAY            (0.995f)
 #define LQR_TRIM_DOB_GAIN             (0.10f)
+#define LQR_TRIM_DOB_W_FRAC           (0.30f)     /* v2_5: soft-cap DOB velocity contribution to 30% of trim_w_max */
 #define LQR_TRIM_OMEGA_FRAC           (0.04f)
 #define LQR_TRIM_AXIS_CAP_FRAC        (0.25f)
 #define LQR_TRIM_MAX_STEP_HZ          (400.0f)
@@ -169,11 +177,11 @@
 #define LQR_NOM_DQ_LPF_ALPHA          (0.05f)     /* v524: 20 ms nominal vel LPF (0 DIR flip down to ~40 Hz) */
 #define LQR_NOM_QUIET_TICKS           (35U)       /* v524: quiet nom ticks before softening Anti-DIR for stop damping */
 #define LQR_NOM_QUIET_RAMP_INV_F      (0.05f)     /* 1 / 20.0f smooth Anti-DIR release after quiet */
-#define LQR_SHAPER_OMEGA_FRAC         (0.08f)
-#define LQR_SHAPER_MAX_STEP_HZ        (2000.0f)
+#define LQR_SHAPER_OMEGA_FRAC         (0.25f)     /* v2_5: 25% omega_max -> full unclipped ZVD tracking & <170ms drain */
+#define LQR_SHAPER_MAX_STEP_HZ        (8000.0f)   /* v2_5: up to 8 kHz shaper trim (eliminates 2 kHz K2/K3 choke) */
 #define LQR_SHAPER_DIR_CLAMP_FRAC     (0.45f)
 #define LQR_SHAPER_JOINT_DIR_FRAC     (0.60f)
-#define LQR_SHAPER_OFFSET_CAP_S       (0.06f)     /* Anti-windup cap: 120 steps @ 2000 Hz (0 cruise drag, settle<=160ms) */
+#define LQR_SHAPER_OFF_CAP_REV_DIV    (300.0f)    /* v2_5: 1.20 deg/axis (<1.50 deg hard cap) + 6-axis common-ratio rho sync */
 #define LQR_PVT_PRIMARY_AXES          (3U)
 #define LQR_Q46_SHIFT_BITS            (12U)
 #define LQR_Q46_PER_STEP_S_SHIFTED_F  (42949.67296f)
@@ -190,6 +198,18 @@
 #define LQR_CAMPBELL_CAND_COUNT       (14U)
 #define LQR_CAMPBELL_BAND_MAX_PER_AX  (3U)
 #define LQR_CAMPBELL_MIN_DEG_S        (0.20f)
+#define LQR_RES_GUARD_DWELL_TICKS     (120U)    /* v526: >=120 ms steady in resonance band before drop */
+#define LQR_RES_GUARD_CLEAR_TICKS     (80U)     /* v526: >=80 ms outside band hysteresis before release */
+#define LQR_RES_GUARD_SLEW_DIV_TICKS  (2U)      /* v526: max +-1 permille / 2 ms (+-5 permille / 10 ms) */
+#define LQR_RES_GUARD_SUB_TICKS       (5U)      /* v526: 5 ms decimated position ring for zero-bias acc */
+#define LQR_RES_GUARD_HALF_K          (4U)      /* v526: H = 4 * 5 ms = 20 ms half-window */
+#define LQR_RES_GUARD_AVG_M           (4U)      /* v526: 4 shifted 2nd differences (55 ms total span) */
+#define LQR_RES_GUARD_RING_LEN        ((2U * LQR_RES_GUARD_HALF_K) + LQR_RES_GUARD_AVG_M)
+#define LQR_RES_GUARD_ACC_MAX_RAD_S2  (0.12f)   /* v526: skip ResGuard while ramping |ddq| > 0.12 rad/s^2 */
+#define LQR_RES_GUARD_INV_H_F         (50.0f)   /* 1 / 0.020 s */
+#define LQR_RES_GUARD_INV_H2_F        (2500.0f) /* 1 / (0.020 s)^2 */
+#define LQR_RES_GUARD_INV_M_F         (0.25f)   /* 1 / 4.0f */
+#define LQR_RES_GUARD_RAMP_DECAY      (4U)      /* dwell decay per tick while ramping in band */
 #define LQR_VIB_HPF_ALPHA             (0.9906f)
 #define LQR_VIB_RMS_ALPHA             (0.0083f)
 #define LQR_VIB_PEAK_RMS_THRESH_DEG   (0.002f)
@@ -333,12 +353,20 @@ typedef struct {
 
     /* Telemetry snapshots (DWT latest & worst-case execution time in us) */
     uint16_t               wcet_last_us, wcet_max_us, res_guard_permille;
+    /* v526: ResGuard dwell, steady-speed ring & smooth slew-rate state (Flash .text cold, +0 B ITCM) */
+    int32_t                res_nom_ring[LQR_CAMPBELL_STRUCT_AXES][LQR_RES_GUARD_RING_LEN];
+    float                  res_dq_smooth[LQR_ENC_VIB_AXES];
+    float                  res_acc_max_rad_s2;
+    uint16_t               res_dwell_ticks, res_clear_ticks, res_raw_tgt_pm;
+    uint8_t                res_ring_idx, res_ring_cnt, res_ring_sub, res_slew_div;
     float                  diag_tau_nm[LQR_ENC_VIB_AXES], diag_enc_err_deg[LQR_ENC_VIB_AXES];
     float                  diag_w_trim_deg_s[LQR_ENC_VIB_AXES];
     float                  w_trim_lpf[LQR_ENC_VIB_AXES];
     float                  w_trim_int[LQR_ENC_VIB_AXES];
     float                  shaper_w_lpf[LQR_ENC_VIB_AXES];
     float                  shaper_trim_int_steps[LQR_ENC_VIB_AXES];
+    float                  shaper_prev_rf_tgt[LQR_ENC_VIB_AXES];
+    float                  shaper_drf_lpf[LQR_ENC_VIB_AXES];
     float                  dq_nom_filt[LQR_ENC_VIB_AXES];
     int32_t                trim_consumed_ext[LQR_ENC_VIB_AXES];
     int32_t                shaper_base_trim[LQR_ENC_VIB_AXES];
@@ -429,6 +457,8 @@ typedef struct {
     float           obs_be_lo[LQR_ENC_VIB_AXES], obs_be_d[LQR_ENC_VIB_AXES];
     float           trim_kp_lo[LQR_ENC_VIB_AXES], trim_kp_hi[LQR_ENC_VIB_AXES];
     float           trim_w_max[LQR_ENC_VIB_AXES], trim_dw_max[LQR_ENC_VIB_AXES];
+    float           ep_deadband_rad[LQR_ENC_VIB_AXES], inv_ep_deadband[LQR_ENC_VIB_AXES];
+    float           ev_deadband_rad_s[LQR_ENC_VIB_AXES], inv_ev_deadband[LQR_ENC_VIB_AXES];
     float           shaper_w_max[LQR_ENC_VIB_AXES], shaper_off_cap_steps[LQR_ENC_VIB_AXES];
     float           trim_q46_scale[LQR_ENC_VIB_AXES];
     float           inv_omega_sched[LQR_ENC_VIB_AXES], inv_omega_max[LQR_ENC_VIB_AXES];
@@ -678,7 +708,7 @@ static float quantize_row_adaptive_hex(
     return row_max / (q_w_row * q_x_f);
 }
 
-static inline float fast_exp_neg_f32(float x) {
+static inline LQR_ITCM_OS float fast_exp_neg_f32(float x) {
     if (!(x > 0.0f)) { return 1.0f; } /* Returns 1.0f for x <= 0 AND NaN (guarantees finite gs) */
     if (x >= 14.0f) { return 0.0f; }
     const float u = x * 0.0625f;
@@ -687,7 +717,7 @@ static inline float fast_exp_neg_f32(float x) {
     return t;
 }
 
-static inline float fast_tanh_f32(float x) {
+static inline LQR_ITCM_OS float fast_tanh_f32(float x) {
     if (!(x == x)) { return 0.0f; } /* Explicit NaN guard -> never returns -1.0f full torque */
     const float t = fminf(fabsf(x) * LQR_TANH_LUT_INV_STEP_F, (float)LQR_TANH_LUT_N);
     const float v = lut2_fma_f32(g_dtcm_mlp.tanh_lut[(uint32_t)t], t);
@@ -827,7 +857,7 @@ static LQR_ITCM_OS LQR_NOINLINE float decay_to_zero_slow_f32(float val, float fa
     const float next_val = val * factor;
     return (!isfinite(next_val) || (fabsf(next_val) < LQR_ZERO_SNAP_EPS)) ? 0.0f : next_val;
 }
-static inline float decay_to_zero_f32(float val, float factor) {
+static inline LQR_ALWAYS_INLINE float decay_to_zero_f32(float val, float factor) {
     return (val != 0.0f) ? decay_to_zero_slow_f32(val, factor) : 0.0f;
 }
 static inline int32_t clamp_i64_to_i32(int64_t val) {
@@ -967,7 +997,7 @@ static inline LQR_ALWAYS_INLINE float eval_fric_lugre_fast_f32(
 
 /* F41A-03 (C30A): Direct fric_ax ptr (0 offset calc), redundant sanitize_f32 removed,
  * exact zero-velocity shortcuts strictly preserving *state_ptr LPF decay (0 ULP parity). */
-static LQR_HOT_ITCM_O2 LQR_NOINLINE float eval_fric_blended_f32(
+static LQR_ITCM_OS LQR_NOINLINE float eval_fric_blended_f32(
     const lqr_fric_axis_t *fp,
     float v_lugre,
     float v_leg_tanh,
@@ -1479,6 +1509,116 @@ static LQR_NOINLINE uint16_t campbell_compute_permille(const float dq_ref[LQR_EN
     return campbell_fallback_itcm_os(dq_ref);
 }
 
+static void res_guard_reset_cold(void) {
+    g_ctx.res_guard_permille = LQR_CAMPBELL_PERMILLE_MAX;
+    g_ctx.res_raw_tgt_pm     = LQR_CAMPBELL_PERMILLE_MAX;
+    g_ctx.res_dwell_ticks    = 0U;
+    g_ctx.res_clear_ticks    = 0U;
+    g_ctx.res_ring_idx       = 0U;
+    g_ctx.res_ring_cnt       = 0U;
+    g_ctx.res_ring_sub       = 0U;
+    g_ctx.res_slew_div       = 0U;
+    g_ctx.res_acc_max_rad_s2 = 99.0f;
+    for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
+        g_ctx.res_dq_smooth[ax] = 0.0f;
+    }
+}
+
+/* v526: Smooth Campbell ResGuard with >=120 ms steady-speed dwell, 80 ms exit hysteresis & +-1 pm/2 ms slew
+ * (Flash .text cold, +0 B ITCM, 0 veneers). Eliminates ramp-chatter shocks to PA7 Input Shaper. */
+static LQR_NOINLINE uint16_t res_guard_step_cold(const int32_t nom_steps[LQR_ENC_VIB_AXES], bool active) {
+    if (!active) {
+        res_guard_reset_cold();
+        return LQR_CAMPBELL_PERMILLE_MAX;
+    }
+    if (g_ctx.res_ring_cnt == 0U) {
+        for (uint32_t ax = 0U; ax < LQR_CAMPBELL_STRUCT_AXES; ++ax) {
+            g_ctx.res_nom_ring[ax][0] = nom_steps[ax];
+            g_ctx.res_dq_smooth[ax] = 0.0f;
+        }
+        g_ctx.res_ring_idx = 0U;
+        g_ctx.res_ring_cnt = 1U;
+        g_ctx.res_ring_sub = 0U;
+        g_ctx.res_acc_max_rad_s2 = 99.0f;
+        g_ctx.res_raw_tgt_pm = LQR_CAMPBELL_PERMILLE_MAX;
+    } else {
+        g_ctx.res_ring_sub++;
+        if (g_ctx.res_ring_sub >= LQR_RES_GUARD_SUB_TICKS) {
+            g_ctx.res_ring_sub = 0U;
+            uint32_t idx = (uint32_t)g_ctx.res_ring_idx + 1U;
+            if (idx >= LQR_RES_GUARD_RING_LEN) { idx = 0U; }
+            g_ctx.res_ring_idx = (uint8_t)idx;
+            for (uint32_t ax = 0U; ax < LQR_CAMPBELL_STRUCT_AXES; ++ax) {
+                g_ctx.res_nom_ring[ax][idx] = nom_steps[ax];
+            }
+            if (g_ctx.res_ring_cnt < LQR_RES_GUARD_RING_LEN) {
+                g_ctx.res_ring_cnt++;
+            }
+            if (g_ctx.res_ring_cnt >= LQR_RES_GUARD_RING_LEN) {
+                float acc_max = 0.0f;
+                for (uint32_t ax = 0U; ax < LQR_CAMPBELL_STRUCT_AXES; ++ax) {
+                    int64_t s_d1 = 0LL;
+                    int64_t s_d2 = 0LL;
+                    const int32_t *const r = g_ctx.res_nom_ring[ax];
+                    for (uint32_t m = 0U; m < LQR_RES_GUARD_AVG_M; ++m) {
+                        const uint32_t i0 = (idx + LQR_RES_GUARD_RING_LEN - m) % LQR_RES_GUARD_RING_LEN;
+                        const uint32_t i1 = (idx + LQR_RES_GUARD_RING_LEN - m - LQR_RES_GUARD_HALF_K) % LQR_RES_GUARD_RING_LEN;
+                        const uint32_t i2 = (idx + LQR_RES_GUARD_RING_LEN - m - (2U * LQR_RES_GUARD_HALF_K)) % LQR_RES_GUARD_RING_LEN;
+                        const int64_t d1_a = (int64_t)r[i0] - (int64_t)r[i1];
+                        const int64_t d1_b = (int64_t)r[i1] - (int64_t)r[i2];
+                        s_d1 += d1_a;
+                        s_d2 += (d1_a - d1_b);
+                    }
+                    const float rps = g_dtcm_ctrl.rad_per_step[ax];
+                    g_ctx.res_dq_smooth[ax] = ((i64_to_f32(s_d1) * LQR_RES_GUARD_INV_M_F) * rps) * LQR_RES_GUARD_INV_H_F;
+                    const float acc_ax = fabsf((i64_to_f32(s_d2) * LQR_RES_GUARD_INV_M_F) * rps) * LQR_RES_GUARD_INV_H2_F;
+                    if (acc_ax > acc_max) { acc_max = acc_ax; }
+                }
+                g_ctx.res_acc_max_rad_s2 = acc_max;
+                g_ctx.res_raw_tgt_pm = campbell_compute_permille(g_ctx.res_dq_smooth);
+            }
+        }
+    }
+
+    const bool steady = (g_ctx.res_ring_cnt >= LQR_RES_GUARD_RING_LEN) &&
+                        (g_ctx.res_acc_max_rad_s2 <= LQR_RES_GUARD_ACC_MAX_RAD_S2);
+    const uint16_t raw_tgt = g_ctx.res_raw_tgt_pm;
+    if ((raw_tgt < LQR_CAMPBELL_PERMILLE_MAX) && steady) {
+        g_ctx.res_clear_ticks = 0U;
+        if (g_ctx.res_dwell_ticks < 1000U) { g_ctx.res_dwell_ticks++; }
+    } else if (raw_tgt >= LQR_CAMPBELL_PERMILLE_MAX) {
+        if (g_ctx.res_clear_ticks < 1000U) { g_ctx.res_clear_ticks++; }
+        if (g_ctx.res_clear_ticks >= LQR_RES_GUARD_CLEAR_TICKS) {
+            g_ctx.res_dwell_ticks = 0U;
+        }
+    } else {
+        g_ctx.res_dwell_ticks = (g_ctx.res_dwell_ticks > LQR_RES_GUARD_RAMP_DECAY)
+            ? (uint16_t)(g_ctx.res_dwell_ticks - LQR_RES_GUARD_RAMP_DECAY) : 0U;
+    }
+
+    uint16_t pm_cur = g_ctx.res_guard_permille;
+    uint16_t eff_tgt;
+    if ((raw_tgt < LQR_CAMPBELL_PERMILLE_MAX) && (g_ctx.res_dwell_ticks >= LQR_RES_GUARD_DWELL_TICKS)) {
+        eff_tgt = raw_tgt;
+    } else if ((g_ctx.res_clear_ticks >= LQR_RES_GUARD_CLEAR_TICKS) || (pm_cur >= LQR_CAMPBELL_PERMILLE_MAX)) {
+        eff_tgt = LQR_CAMPBELL_PERMILLE_MAX;
+    } else {
+        eff_tgt = pm_cur;
+    }
+
+    g_ctx.res_slew_div++;
+    if (g_ctx.res_slew_div >= LQR_RES_GUARD_SLEW_DIV_TICKS) {
+        g_ctx.res_slew_div = 0U;
+        if (eff_tgt < pm_cur) {
+            pm_cur = (uint16_t)(pm_cur - 1U);
+        } else if (eff_tgt > pm_cur) {
+            pm_cur = (uint16_t)(pm_cur + 1U);
+        }
+    }
+    g_ctx.res_guard_permille = pm_cur;
+    return pm_cur;
+}
+
 /* === Tracking State Alignment & Cold Config Helpers === */
 static bool valid_f32_range(float v, float lo, float hi, bool allow_zero) {
     return isfinite(v) && ((allow_zero && (v == 0.0f)) || ((v >= lo) && (v <= hi)));
@@ -1562,6 +1702,17 @@ static LQR_NOINLINE void update_axis_scale_dtcm_cold(const uint16_t motor_ppr[LQ
         g_dtcm_ctrl.rad_per_step[ax] = LQR_TWO_PI_F / spr_f;
         g_dtcm_ctrl.steps_per_rad[ax] = spr_f / LQR_TWO_PI_F;
         g_dtcm_ctrl.rad_per_common[ax] = LQR_TWO_PI_F / (spr_f * (float)cpr);
+        const float enc_rad_cnt = LQR_TWO_PI_F / ((float)LQR_GEAR_RATIO_U32[ax] * (float)cpr);
+        const float ep_db = clamp_f32(
+            fmaxf(LQR_TRIM_EP_DB_COUNTS * enc_rad_cnt, LQR_TRIM_EP_DB_FLOOR_RAD),
+            LQR_TRIM_EP_DB_FLOOR_RAD, LQR_TRIM_EP_DB_MAX_RAD);
+        const float ev_db = clamp_f32(
+            fmaxf(LQR_TRIM_EV_DB_COUNTS_S * enc_rad_cnt, LQR_TRIM_EV_DB_FLOOR_RAD_S),
+            LQR_TRIM_EV_DB_FLOOR_RAD_S, LQR_TRIM_EV_DB_MAX_RAD_S);
+        g_dtcm_ctrl.ep_deadband_rad[ax] = ep_db;
+        g_dtcm_ctrl.inv_ep_deadband[ax] = 1.0f / ep_db;
+        g_dtcm_ctrl.ev_deadband_rad_s[ax] = ev_db;
+        g_dtcm_ctrl.inv_ev_deadband[ax] = 1.0f / ev_db;
         g_dtcm_ctrl.trim_w_max[ax] = fminf(
             LQR_TRIM_OMEGA_FRAC * LQR_OMEGA_MAX_STM32[ax],
             fminf(LQR_TRIM_MAX_STEP_HZ, LQR_TRIM_AXIS_CAP_FRAC * LQR_STEP_LIMIT_STD_HZ) *
@@ -1570,8 +1721,7 @@ static LQR_NOINLINE void update_axis_scale_dtcm_cold(const uint16_t motor_ppr[LQ
             LQR_SHAPER_OMEGA_FRAC * LQR_OMEGA_MAX_STM32[ax],
             fminf(LQR_SHAPER_MAX_STEP_HZ, LQR_TRIM_AXIS_CAP_FRAC * LQR_STEP_LIMIT_STD_HZ) *
                 g_dtcm_ctrl.rad_per_step[ax]);
-        g_dtcm_ctrl.shaper_off_cap_steps[ax] = fmaxf(
-            (g_dtcm_ctrl.shaper_w_max[ax] * g_dtcm_ctrl.steps_per_rad[ax]) * LQR_SHAPER_OFFSET_CAP_S, 4.0f);
+        g_dtcm_ctrl.shaper_off_cap_steps[ax] = fmaxf(spr_f / LQR_SHAPER_OFF_CAP_REV_DIV, 12.0f);
         g_dtcm_ctrl.trim_q46_scale[ax] = g_dtcm_ctrl.steps_per_rad[ax] * LQR_Q46_PER_STEP_S_SHIFTED_F;
 
         const uint32_t frz_u32 = (((uint32_t)LQR_ENC_ANCHOR_MOVE_COUNTS * ppr) + (cpr >> 1U)) / cpr;
@@ -1830,7 +1980,7 @@ void lqr_enc_vib_init(void) {
     g_ctx.shaper_mode = VIB_MODE_EI; g_ctx.vib_flags = VIB_FLAGS_DEFAULT;
     g_ctx.fn1_hz = LQR_VIB_FN1_DEFAULT_HZ; g_ctx.zeta1 = LQR_VIB_ZETA1_DEFAULT;
     g_ctx.fn2_hz = LQR_VIB_FN2_DEFAULT_HZ; g_ctx.zeta2 = LQR_VIB_ZETA2_DEFAULT;
-    g_ctx.notch_q = LQR_VIB_NOTCH_Q_DEFAULT; g_ctx.res_guard_permille = LQR_CAMPBELL_PERMILLE_MAX;
+    g_ctx.notch_q = LQR_VIB_NOTCH_Q_DEFAULT; res_guard_reset_cold();
     for (uint32_t b = 0U; b < LQR_GOERTZEL_BINS; ++b) {
         g_ctx.goertzel_coeff[b] = 2.0f * cosf((LQR_TWO_PI_F * LQR_GOERTZEL_FREQS_HZ[b]) / LQR_FS_HZ_F);
     }
@@ -1851,12 +2001,12 @@ void lqr_enc_vib_reset_tracking(const int32_t origin_steps[LQR_ENC_VIB_AXES],
     /* Preserve g_ctx.enc_origin_steps, dh_origin_steps & enc_ever_alive_mask on STOP / CLEAR_HELD */
     reset_enc_health_cold(true);
     g_ctx.step_dt_ticks = 1U;
-    g_ctx.res_guard_permille = LQR_CAMPBELL_PERMILLE_MAX;
+    res_guard_reset_cold();
     g_ctx.wcet_max_us = 0U;
     for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
         g_ctx.diag_tau_nm[ax] = 0.0f; g_ctx.diag_enc_err_deg[ax] = 0.0f;
         g_ctx.diag_w_trim_deg_s[ax] = 0.0f; g_ctx.w_trim_lpf[ax] = 0.0f; g_ctx.w_trim_int[ax] = 0.0f;
-        g_ctx.shaper_w_lpf[ax] = 0.0f; g_ctx.shaper_trim_int_steps[ax] = 0.0f; g_ctx.trim_consumed_ext[ax] = 0;
+        g_ctx.shaper_w_lpf[ax] = 0.0f; g_ctx.shaper_trim_int_steps[ax] = 0.0f; g_ctx.shaper_prev_rf_tgt[ax] = 0.0f; g_ctx.shaper_drf_lpf[ax] = 0.0f; g_ctx.trim_consumed_ext[ax] = 0;
         g_ctx.dq_nom_filt[ax] = 0.0f; g_ctx.axis_nom_quiet_ticks[ax] = 0U;
         g_ctx.axis_active_ticks[ax] = 0U;
     }
@@ -1875,10 +2025,10 @@ void lqr_enc_vib_soft_stop_hold(const int32_t origin_steps[LQR_ENC_VIB_AXES],
     g_ctx.enc_alive_mask &= (uint8_t)(~g_ctx.enc_fault_mask);
     g_ctx.catchup_hold_mask = 0U;
     g_ctx.step_dt_ticks = 1U;
-    g_ctx.res_guard_permille = LQR_CAMPBELL_PERMILLE_MAX;
+    res_guard_reset_cold();
     for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
         g_ctx.diag_w_trim_deg_s[ax] = 0.0f; g_ctx.w_trim_lpf[ax] = 0.0f; g_ctx.w_trim_int[ax] = 0.0f;
-        g_ctx.shaper_w_lpf[ax] = 0.0f; g_ctx.shaper_trim_int_steps[ax] = 0.0f; g_ctx.trim_consumed_ext[ax] = 0;
+        g_ctx.shaper_w_lpf[ax] = 0.0f; g_ctx.shaper_trim_int_steps[ax] = 0.0f; g_ctx.shaper_prev_rf_tgt[ax] = 0.0f; g_ctx.shaper_drf_lpf[ax] = 0.0f; g_ctx.trim_consumed_ext[ax] = 0;
         g_ctx.dq_nom_filt[ax] = 0.0f; g_ctx.axis_nom_quiet_ticks[ax] = 0U;
         g_ctx.axis_active_ticks[ax] = 0U;
     }
@@ -2105,6 +2255,8 @@ static LQR_NOINLINE void lqr_step_mode_off_cold(const float q_ref[LQR_ENC_VIB_AX
             g_ctx.diag_w_trim_deg_s[ax] = 0.0f;
             g_ctx.shaper_w_lpf[ax] = 0.0f;
             g_ctx.shaper_trim_int_steps[ax] = 0.0f;
+            g_ctx.shaper_prev_rf_tgt[ax] = 0.0f;
+            g_ctx.shaper_drf_lpf[ax] = 0.0f;
         }
     }
     reset_v505_blend_states_cold();
@@ -2153,23 +2305,45 @@ static void lqr_update_axis_active_ticks_cold(const lqr_step_work_t *w, bool per
     }
 }
 
-/* v524: Shared open-loop PA7/shaper velocity generator (Flash .text, +0 B ITCM).
- * Uses filtered dq_nom_filt for Anti-DIR down to ~40 Hz & clean post-clamp integration. */
+/* v2_5: Common-ratio 6-axis shaper synchronization scale rho in (0, 1].
+ * Guarantees all 6 axes share the EXACT same time lag (0 inter-axis phase skew) even if 1 axis nears cap. */
+static float lqr_compute_shaper_sync_rho_cold(const lqr_step_work_t *w) {
+    float rho = 1.0f;
+    for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
+        const float arf = fabsf(w->ref_frac[ax]);
+        const float cap = g_dtcm_ctrl.shaper_off_cap_steps[ax];
+        if (arf > cap) {
+            const float r_ax = cap / arf;
+            if (r_ax < rho) { rho = r_ax; }
+        }
+    }
+    return rho;
+}
+
+/* v524 + v2_5: Shared open-loop PA7/shaper velocity generator (Flash .text, +0 B ITCM).
+ * Uses synchronized common-ratio rf_tgt = rho_sync * ref_frac across all 6 axes (0 phase skew). */
 static float lqr_compute_shaper_axis_vel_cold(
     uint32_t i,
     const lqr_step_work_t *w,
+    float rho_sync,
     bool active_ax,
     float trim_sh_i,
     bool integrate_state,
     float *out_abs_err_steps) {
     const float rps = g_dtcm_ctrl.rad_per_step[i];
     const float max_sh = g_dtcm_ctrl.shaper_w_max[i];
-    const float sh_off_cap = g_dtcm_ctrl.shaper_off_cap_steps[i];
     const float rf_raw = w->ref_frac[i];
-    const float rf_tgt = clamp_f32(rf_raw, -sh_off_cap, sh_off_cap);
-    const bool recovering = ((rf_raw * w->d_ref_frac[i]) < 0.0f) ||
+    const float rf_tgt = rho_sync * rf_raw;
+    const float d_rf_sync = (rho_sync >= 0.9999f)
+        ? w->d_ref_frac[i]
+        : (rf_tgt - g_ctx.shaper_prev_rf_tgt[i]);
+    g_ctx.shaper_prev_rf_tgt[i] = rf_tgt;
+    const float d_rf_f = sanitize_f32(
+        g_ctx.shaper_drf_lpf[i] + (0.08f * (d_rf_sync - g_ctx.shaper_drf_lpf[i])));
+    g_ctx.shaper_drf_lpf[i] = d_rf_f;
+    const bool recovering = ((rf_raw * d_rf_f) < 0.0f) ||
                             ((g_ctx.axis_nom_quiet_ticks[i] > 0U) && (fabsf(rf_raw) < 1.0f));
-    const bool sat_recover = recovering &&
+    const bool sat_recover = (rho_sync < 0.999f) && recovering &&
                              ((trim_sh_i * rf_raw) >= 0.0f) &&
                              (fabsf(trim_sh_i) < fabsf(rf_raw)) &&
                              (fabsf(rf_raw) > 1.0e-3f);
@@ -2177,6 +2351,8 @@ static float lqr_compute_shaper_axis_vel_cold(
     if (out_abs_err_steps != NULL) { *out_abs_err_steps = fabsf(e_sh_steps); }
     if (!active_ax) {
         g_ctx.shaper_w_lpf[i] = 0.0f;
+        g_ctx.shaper_prev_rf_tgt[i] = 0.0f;
+        g_ctx.shaper_drf_lpf[i] = 0.0f;
         if (integrate_state) { g_ctx.shaper_trim_int_steps[i] = trim_sh_i; }
         else { g_ctx.shaper_trim_int_steps[i] = 0.0f; }
         return 0.0f;
@@ -2184,12 +2360,11 @@ static float lqr_compute_shaper_axis_vel_cold(
     float w_tgt;
     if (sat_recover) {
         /* v524: Smooth proportional recovery across full shaper tail (0 dead plateau, 0 quantization chatter) */
-        const float d_prop = ((rf_raw * w->d_ref_frac[i]) < 0.0f)
-            ? (trim_sh_i * (w->d_ref_frac[i] / rf_raw)) : 0.0f;
+        const float d_prop = ((rf_raw * d_rf_f) < 0.0f)
+            ? (trim_sh_i * (d_rf_f / rf_raw)) : 0.0f;
         w_tgt = clamp_f32(sanitize_f32((d_prop * LQR_INV_TS_F) * rps), -max_sh, max_sh);
     } else {
-        const float d_rf_eff = (fabsf(rf_raw) <= sh_off_cap) ? w->d_ref_frac[i] : 0.0f;
-        const float dq_sh_minus_nom = (d_rf_eff * LQR_INV_TS_F) * rps;
+        const float dq_sh_minus_nom = (d_rf_f * LQR_INV_TS_F) * rps;
         const float q_err_sh = e_sh_steps * rps;
         w_tgt = clamp_f32(
             sanitize_f32(dq_sh_minus_nom + (LQR_SHAPER_ONLY_KP_F * q_err_sh)),
@@ -2197,11 +2372,12 @@ static float lqr_compute_shaper_axis_vel_cold(
     }
     const float dq_nom_i = g_ctx.dq_nom_filt[i];
     const float adq = fabsf(dq_nom_i);
+    float opp_lim = max_sh;
     if (adq > LQR_ZERO_SNAP_EPS) {
         const uint8_t qt = g_ctx.axis_nom_quiet_ticks[i];
         const float s_q = (qt >= LQR_NOM_QUIET_TICKS)
             ? clamp_f32((float)(qt - LQR_NOM_QUIET_TICKS) * LQR_NOM_QUIET_RAMP_INV_F, 0.0f, 1.0f) : 0.0f;
-        const float opp_lim = ((LQR_SHAPER_DIR_CLAMP_FRAC * adq) * (1.0f - s_q)) + (max_sh * s_q);
+        opp_lim = ((LQR_SHAPER_DIR_CLAMP_FRAC * adq) * (1.0f - s_q)) + (max_sh * s_q);
         if ((dq_nom_i > 0.0f) && (w_tgt < -opp_lim))     { w_tgt = -opp_lim; }
         else if ((dq_nom_i < 0.0f) && (w_tgt > opp_lim)) { w_tgt = opp_lim; }
     }
@@ -2209,6 +2385,10 @@ static float lqr_compute_shaper_axis_vel_cold(
     float w_out = clamp_f32(
         sanitize_f32(w_prev + (LQR_SHAPER_ONLY_LPF_ALPHA * (w_tgt - w_prev))),
         -max_sh, max_sh);
+    if (adq > LQR_ZERO_SNAP_EPS) {
+        if ((dq_nom_i > 0.0f) && (w_out < -opp_lim))     { w_out = -opp_lim; }
+        else if ((dq_nom_i < 0.0f) && (w_out > opp_lim)) { w_out = opp_lim; }
+    }
     /* v524: Monotonic zero-overshoot tail landing & zero quantization chatter at 0 (0 tail DIR flips!) */
     if ((rf_tgt <= 0.0f) && (trim_sh_i <= 0.0f)) {
         if (w_out > 0.0f) {
@@ -2255,6 +2435,7 @@ static LQR_NOINLINE void lqr_step_shaper_only_cold(
         }
         g_ctx.shaper_base_valid = true;
     }
+    const float rho_sync = lqr_compute_shaper_sync_rho_cold(w);
     float max_abs_err = 0.0f;
     for (uint32_t i = 0U; i < LQR_ENC_VIB_AXES; ++i) {
         const bool ax_on = active_global && (g_ctx.axis_active_ticks[i] > 0U);
@@ -2262,7 +2443,7 @@ static LQR_NOINLINE void lqr_step_shaper_only_cold(
             ? (float)(g_ctx.trim_consumed_ext[i] - g_ctx.shaper_base_trim[i])
             : g_ctx.shaper_trim_int_steps[i];
         float err_i = 0.0f;
-        const float w_out = lqr_compute_shaper_axis_vel_cold(i, w, ax_on, trim_sh_i, true, &err_i);
+        const float w_out = lqr_compute_shaper_axis_vel_cold(i, w, rho_sync, ax_on, trim_sh_i, true, &err_i);
         if (ax_on) { max_abs_err = fmaxf(max_abs_err, err_i); }
         g_ctx.diag_w_trim_deg_s[i] = ax_on ? (w_out * LQR_RAD_TO_DEG_F) : 0.0f;
         if (out_trim_vel_q46 != NULL) {
@@ -2283,14 +2464,15 @@ static LQR_NOINLINE void lqr_step_shaper_only_cold(
         for (uint32_t i = 0U; i < LQR_ENC_VIB_AXES; ++i) {
             g_ctx.shaper_w_lpf[i] = 0.0f;
             g_ctx.shaper_trim_int_steps[i] = 0.0f;
+            g_ctx.shaper_prev_rf_tgt[i] = 0.0f;
+            g_ctx.shaper_drf_lpf[i] = 0.0f;
         }
     }
 }
 
-/* v524: Smooth Outer-Loop Cascade LQR + Decoupled PA7 Shaper (Flash .text, 0 ITCM cost, 0 veneers).
- * - Filtered dq_nom_filt Anti-DIR down to ~40 Hz (CRITICAL-02).
- * - Post-clamp shaper_trim_int_steps integration + shaper_tail_active retention in Mode 4 (HIGH-02).
- * - Clean mid-move PA7 OFF drain to <=0.5 steps (HIGH-01). */
+/* v524 + v2_5: Smooth Outer-Loop Cascade LQR + Synchronized 6-Axis PA7 Shaper (Flash .text, 0 ITCM cost).
+ * - Per-axis ep_deadband_rad[6] & decoupled ev velocity damping ev_deadband_rad_s[6].
+ * - Soft-clamped DOB velocity contribution & common-ratio rho_sync shaper across all 6 axes. */
 static LQR_NOINLINE void lqr_step_trim_cascade_cold(
     lqr_step_work_t *w,
     bool permitted,
@@ -2301,6 +2483,7 @@ static LQR_NOINLINE void lqr_step_trim_cascade_cold(
     const bool enc_fb_on = ((g_ctx.lqr_flags & LQR_FLAG_ENC_FB) != 0U);
     const bool shaper_on = shaper_is_enabled_now() || (g_ctx.shaper.xfade_rem > 0U) || g_ctx.shaper_draining;
     const bool notch_active = ((g_ctx.vib_flags & VIB_FLAG_NOTCH) != 0U);
+    const float rho_sync = shaper_on ? lqr_compute_shaper_sync_rho_cold(w) : 1.0f;
     float w_sh_arr[LQR_ENC_VIB_AXES];
     float trim_sh_pre_arr[LQR_ENC_VIB_AXES];
 
@@ -2310,11 +2493,13 @@ static LQR_NOINLINE void lqr_step_trim_cascade_cold(
         const float trim_sh_pre = shaper_on ? g_ctx.shaper_trim_int_steps[i] : 0.0f;
         trim_sh_pre_arr[i] = trim_sh_pre;
         if (shaper_on) {
-            w_sh_arr[i] = lqr_compute_shaper_axis_vel_cold(i, w, ax_active, trim_sh_pre, false, NULL);
+            w_sh_arr[i] = lqr_compute_shaper_axis_vel_cold(i, w, rho_sync, ax_active, trim_sh_pre, false, NULL);
         } else {
             w_sh_arr[i] = 0.0f;
             g_ctx.shaper_w_lpf[i] = 0.0f;
             g_ctx.shaper_trim_int_steps[i] = 0.0f;
+            g_ctx.shaper_prev_rf_tgt[i] = 0.0f;
+            g_ctx.shaper_drf_lpf[i] = 0.0f;
         }
         if (!ax_active || !w->axis_enc_alive[i] || !enc_fb_on) {
             w->w_trim_rad_s[i] = 0.0f;
@@ -2325,9 +2510,10 @@ static LQR_NOINLINE void lqr_step_trim_cascade_cold(
         const float sh_lag_rad = shaper_on
             ? ((w->ref_frac[i] - trim_sh_pre) * g_dtcm_ctrl.rad_per_step[i]) : 0.0f;
         const float ep_phys = (w->q_ref[i] - st->q_hat[i]) - sh_lag_rad;
-        const float ep_mag = fmaxf(fabsf(ep_phys) - LQR_TRIM_EP_DEADBAND_RAD, 0.0f);
+        const float ep_db_rad = g_dtcm_ctrl.ep_deadband_rad[i];
+        const float ep_mag = fmaxf(fabsf(ep_phys) - ep_db_rad, 0.0f);
         const float ep_trim = (ep_phys < 0.0f) ? -ep_mag : ep_mag;
-        const float db_env = clamp_f32(ep_mag * LQR_INV_TRIM_EP_DEADBAND_F, 0.0f, 1.0f);
+        const float db_env = clamp_f32(ep_mag * g_dtcm_ctrl.inv_ep_deadband[i], 0.0f, 1.0f);
         if (ep_trim != 0.0f) {
             g_ctx.w_trim_int[i] = clamp_f32(
                 sanitize_f32(g_ctx.w_trim_int[i] + (ep_trim * LQR_TS_S)),
@@ -2335,27 +2521,30 @@ static LQR_NOINLINE void lqr_step_trim_cascade_cold(
         } else {
             g_ctx.w_trim_int[i] = decay_to_zero_f32(g_ctx.w_trim_int[i], LQR_TRIM_INT_DECAY);
         }
-        float dob_vel_comp = 0.0f;
+        const float max_trim = g_dtcm_ctrl.trim_w_max[i];
+        float w_dob = 0.0f;
         const float d_hat_i = st->d_hat_nm[i];
         if ((db_env > 0.0f) && ((d_hat_i * ep_trim) > 0.0f) &&
-            (!shaper_on || (fabsf(sh_lag_rad) < LQR_TRIM_EP_DEADBAND_RAD))) {
+            (!shaper_on || (fabsf(sh_lag_rad) < ep_db_rad))) {
             const float m_cap_i = fminf(w->m6[i][i], g_dtcm_ctrl.m_kp_cap[i]);
-            dob_vel_comp = (w->m6[i][i] >= g_dtcm_ctrl.m_kp_cap[i])
+            const float dob_vel_comp = (w->m6[i][i] >= g_dtcm_ctrl.m_kp_cap[i])
                 ? (d_hat_i * g_dtcm_ctrl.inv_dob_denom_cap[i])
                 : (d_hat_i / fmaxf(m_cap_i * LQR_DOB_VEL_K, LQR_DOB_VEL_MIN_DENOM));
+            const float w_dob_raw = (LQR_TRIM_DOB_GAIN * db_env) * dob_vel_comp;
+            const float w_dob_cap = LQR_TRIM_DOB_W_FRAC * max_trim;
+            w_dob = (w_dob_raw * w_dob_cap) / (w_dob_cap + fabsf(w_dob_raw));
         }
         const float ev_raw = st->ev_filt[i];
-        const float ev_mag = fmaxf(fabsf(ev_raw) - LQR_TRIM_EV_DEADBAND_RAD_S, 0.0f);
+        const float ev_mag = fmaxf(fabsf(ev_raw) - g_dtcm_ctrl.ev_deadband_rad_s[i], 0.0f);
         const float ev_db = (ev_raw < 0.0f) ? -ev_mag : ev_mag;
+        const float ev_env = clamp_f32(ev_mag * g_dtcm_ctrl.inv_ev_deadband[i], 0.0f, 1.0f);
         const float s_stop = clamp_f32((0.05f - fabsf(w->dq_ref[i])) * 25.0f, 0.0f, 1.0f);
-        const float ev_gain_i = (LQR_TRIM_EV_GAIN + (LQR_TRIM_EV_STOP_BOOST * s_stop)) * db_env;
+        const float ev_gain_i = (LQR_TRIM_EV_GAIN + (LQR_TRIM_EV_STOP_BOOST * s_stop)) * ev_env;
         const float trim_kp_i = g_dtcm_ctrl.trim_kp_lo[i] +
                                 (w->sig[i] * (g_dtcm_ctrl.trim_kp_hi[i] - g_dtcm_ctrl.trim_kp_lo[i]));
         const float w_lqr = ax_env * (
             (trim_kp_i * ep_trim) + (ev_gain_i * ev_db) +
-            (LQR_TRIM_ZINT_GAIN * g_ctx.w_trim_int[i]) +
-            ((LQR_TRIM_DOB_GAIN * db_env) * dob_vel_comp));
-        const float max_trim = g_dtcm_ctrl.trim_w_max[i];
+            (LQR_TRIM_ZINT_GAIN * g_ctx.w_trim_int[i]) + w_dob);
         w->w_trim_rad_s[i] = clamp_f32(sanitize_f32(w_lqr), -max_trim, max_trim);
     }
 
@@ -2387,7 +2576,7 @@ static LQR_NOINLINE void lqr_step_trim_cascade_cold(
         const uint8_t qt_i = g_ctx.axis_nom_quiet_ticks[i];
         const float s_q = (qt_i >= LQR_NOM_QUIET_TICKS)
             ? clamp_f32((float)(qt_i - LQR_NOM_QUIET_TICKS) * LQR_NOM_QUIET_RAMP_INV_F, 0.0f, 1.0f) : 0.0f;
-        const float dq_lqr_dir = sh_tail_i ? (dq_nom_i + w_sh_arr[i]) : dq_nom_i;
+        const float dq_lqr_dir = sh_tail_i ? (((qt_i >= 4U) ? 0.0f : dq_nom_i) + w_sh_arr[i]) : dq_nom_i;
         const float adq_lqr = fabsf(dq_lqr_dir);
         const float s_q_lqr = sh_tail_i ? 0.0f : s_q;
         float w_lqr_out = 0.0f;
@@ -2404,14 +2593,19 @@ static LQR_NOINLINE void lqr_step_trim_cascade_cold(
                 if ((dir_sgn > 0.0f) && (w_tgt < -opp_lim))     { w_tgt = -opp_lim; }
                 else if ((dir_sgn < 0.0f) && (w_tgt > opp_lim)) { w_tgt = opp_lim; }
             }
-            const float dw = clamp_f32(LQR_TRIM_LPF_ALPHA * (w_tgt - w_prev),
-                                       -g_dtcm_ctrl.trim_dw_max[i], g_dtcm_ctrl.trim_dw_max[i]);
+            const float dw_max_i = g_dtcm_ctrl.trim_dw_max[i];
+            const float dw = clamp_f32(LQR_TRIM_LPF_ALPHA * (w_tgt - w_prev), -dw_max_i, dw_max_i);
             w_lqr_out = clamp_f32(sanitize_f32(w_prev + dw), -max_trim, max_trim);
             if (sh_tail_i || (has_dir && (s_q_lqr <= 0.0f))) {
                 if ((dir_sgn > 0.0f) && (w_lqr_out < -opp_lim))     { w_lqr_out = -opp_lim; }
                 else if ((dir_sgn < 0.0f) && (w_lqr_out > opp_lim)) { w_lqr_out = opp_lim; }
             }
             g_ctx.w_trim_lpf[i] = w_lqr_out;
+        } else if (trim_enabled_global && w->axis_enc_alive[i] && enc_fb_on) {
+            const float w_prev = g_ctx.w_trim_lpf[i];
+            const float dw_max_i = g_dtcm_ctrl.trim_dw_max[i];
+            if (fabsf(w_prev) <= dw_max_i) { g_ctx.w_trim_lpf[i] = 0.0f; }
+            else { g_ctx.w_trim_lpf[i] = w_prev - ((w_prev > 0.0f) ? dw_max_i : -dw_max_i); }
         } else {
             g_ctx.w_trim_lpf[i] = 0.0f;
         }
@@ -2429,12 +2623,11 @@ static LQR_NOINLINE void lqr_step_trim_cascade_cold(
             const float next_sh = sanitize_f32(
                 trim_sh_pre_arr[i] + ((w_sh_applied * g_dtcm_ctrl.steps_per_rad[i]) * LQR_TS_S));
             g_ctx.shaper_trim_int_steps[i] = next_sh;
-            const float sh_cap_i = g_dtcm_ctrl.shaper_off_cap_steps[i];
             const float rf_raw_i = w->ref_frac[i];
-            const float rf_tgt_i = clamp_f32(rf_raw_i, -sh_cap_i, sh_cap_i);
+            const float rf_tgt_i = rho_sync * rf_raw_i;
             const bool rec_i = ((rf_raw_i * w->d_ref_frac[i]) < 0.0f) ||
                                ((g_ctx.axis_nom_quiet_ticks[i] > 0U) && (fabsf(rf_raw_i) < 1.0f));
-            const bool sat_rec_i = rec_i && ((next_sh * rf_raw_i) >= 0.0f) &&
+            const bool sat_rec_i = (rho_sync < 0.999f) && rec_i && ((next_sh * rf_raw_i) >= 0.0f) &&
                                    (fabsf(next_sh) < fabsf(rf_raw_i)) && (fabsf(rf_raw_i) > 1.0e-3f);
             max_sh_err = fmaxf(max_sh_err, sat_rec_i ? fabsf(next_sh) : fabsf(rf_tgt_i - next_sh));
         }
@@ -2456,6 +2649,7 @@ static LQR_NOINLINE void lqr_step_trim_cascade_cold(
             for (uint32_t i = 0U; i < LQR_ENC_VIB_AXES; ++i) {
                 g_ctx.shaper_w_lpf[i] = 0.0f;
                 g_ctx.shaper_trim_int_steps[i] = 0.0f;
+                g_ctx.shaper_prev_rf_tgt[i] = 0.0f;
             }
         }
     }
@@ -2634,7 +2828,9 @@ static LQR_ITCM_OS LQR_NOINLINE void lqr_step_ref_itcm(
         g_ctx.prev_wrapped_base[ax] = wrapped_base;
         g_ctx.prev_q_ref[ax] = q_ax;
 
-        const float dq_raw = (d_ref_steps * g_dtcm_ctrl.rad_per_step[ax]) * LQR_INV_TS_F;
+        const float dq_raw = (shaper_or_xfade || g_ctx.shaper_draining)
+            ? (((i64_to_f32(d_base) * g_dtcm_ctrl.rad_per_step[ax]) * LQR_INV_TS_F) + g_ctx.shaper_w_lpf[ax])
+            : ((d_ref_steps * g_dtcm_ctrl.rad_per_step[ax]) * LQR_INV_TS_F);
         const float prev_dq = g_ctx.dq_ref_filt[ax];
         const float dq_next = clamp_f32(sanitize_f32(prev_dq + (LQR_REF_DQ_LPF_ALPHA * (dq_raw - prev_dq))),
                                         -g_dtcm_ctrl.omega_max[ax], g_dtcm_ctrl.omega_max[ax]);
@@ -3001,7 +3197,7 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE void lqr_step_dyn_model_itcm(
     }
 }
 
-static LQR_HOT_ITCM_O2 LQR_NOINLINE void lqr_step_dob_ctrl_itcm(
+static LQR_ITCM_OS LQR_NOINLINE void lqr_step_dob_ctrl_itcm(
     lqr_step_work_t *w,
     bool en_lugre_fric,
     bool permitted,
@@ -3009,6 +3205,7 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE void lqr_step_dob_ctrl_itcm(
     const bool dob_run_now = trim_enabled_global && g_ctx.prev_trim_enabled;
     const bool dob_mode_ok = permitted && (g_ctx.mode >= LQR_MODE_LQR_ENC) &&
                              ((g_ctx.lqr_flags & LQR_FLAG_ENC_FB) != 0U);
+    const bool shaper_on = shaper_is_enabled_now() || (g_ctx.shaper.xfade_rem > 0U) || g_ctx.shaper_draining;
     g_ctx.prev_trim_enabled = trim_enabled_global;
 
     stm32_deep_lqr_state_t *const st = &g_ctx.lqr_st;
@@ -3048,20 +3245,21 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE void lqr_step_dob_ctrl_itcm(
         const float tau_nn_i = w->tau_nn[i];
 
         float d_hat_i = st->d_hat_nm[i];
-        if (!(dob_mode_ok && alive_i)) {
+        if (!(dob_mode_ok && alive_i && dob_run_now)) {
             d_hat_i = decay_to_zero_f32(d_hat_i, LQR_ENC_FAULT_DECAY);
             st->d_hat_nm[i] = d_hat_i;
             st->d_hat_sag_nm[i] = decay_to_zero_f32(st->d_hat_sag_nm[i], LQR_ENC_FAULT_DECAY);
             g_ctx.v508_tau_fric_dob_state[i] = decay_to_zero_f32(g_ctx.v508_tau_fric_dob_state[i], LQR_ENC_FAULT_DECAY);
-        } else if ((st->tick_count > LQR_DOB_START_TICK) && dob_run_now) {
+        } else if (st->tick_count > LQR_DOB_START_TICK) {
             const float v_dob = st->dq_hat[i];
             const float tau_fric_dob = eval_fric_blended_f32(
                 &g_dtcm_ctrl.fric_ax[i], v_dob, v_dob, v_dob, LQR_FRIC_TANH_DOB_GAIN,
                 &g_ctx.v508_tau_fric_dob_state[i], en_lugre_fric, lugre_blend, true);
             const float tau_mod = w->m_ddq_arr[i] + (m_cap_i * (st->acc_filt[i] - w->ddq_ref[i])) +
                 g6_i + tau_fric_dob + tau_nn_i;
+            const float d_obs = clamp_f32(sanitize_f32(st->tau_prev_nm[i] - tau_mod), -dob_lim, dob_lim);
             d_hat_i = clamp_f32(
-                sanitize_f32(d_hat_i + (g_dtcm_ctrl.dob_gamma[i] * ((st->tau_prev_nm[i] - tau_mod) - d_hat_i))),
+                sanitize_f32((LQR_DOB_LEAK_KEEP * d_hat_i) + (g_dtcm_ctrl.dob_gamma[i] * (d_obs - d_hat_i))),
                 -dob_lim, dob_lim);
             st->d_hat_nm[i] = d_hat_i;
             st->d_hat_sag_nm[i] += LQR_DOB_SAG_ALPHA * (d_hat_i - st->d_hat_sag_nm[i]);
@@ -3123,16 +3321,19 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE void lqr_step_dob_ctrl_itcm(
             : 0.0f;
 #endif
 
-        const float ep = (w->q_ref[i] + q_tors_lead + q_grav_comp + q_bl_lead) - st->q_hat[i];
+        const float sh_lag_i = shaper_on
+            ? ((w->ref_frac[i] - g_ctx.shaper_trim_int_steps[i]) * g_dtcm_ctrl.rad_per_step[i]) : 0.0f;
+        const float ep = ((w->q_ref[i] - sh_lag_i) + q_tors_lead + q_grav_comp + q_bl_lead) - st->q_hat[i];
         const float ev = dq_ref_i - dq_fb_i;
         st->ev_filt[i] += g_dtcm_ctrl.kd_lpf_alpha[i] * (ev - st->ev_filt[i]);
         if (!isfinite(st->ev_filt[i])) { st->ev_filt[i] = 0.0f; }
 
         const float denom_ki_i = m_cap_i * ki_eff;
-        float zc = clamp_f32(sanitize_f32(st->z_int[i] + (ep * LQR_TS_S)),
+        float zc = clamp_f32(sanitize_f32((LQR_ZINT_LEAK_KEEP * st->z_int[i]) + (ep * LQR_TS_S)),
                              -LQR_INT_CLAMP_RAD_S, LQR_INT_CLAMP_RAD_S);
-        if ((denom_ki_i > 1.0f) && ((fabsf(zc) * denom_ki_i) > dob_lim)) {
-            const float z_lim_i = dob_lim / denom_ki_i;
+        const float z_tau_lim = LQR_ZINT_TAU_DOB_FRAC * dob_lim;
+        if ((denom_ki_i > 1.0f) && ((fabsf(zc) * denom_ki_i) > z_tau_lim)) {
+            const float z_lim_i = z_tau_lim / denom_ki_i;
             zc = clamp_f32(zc, -z_lim_i, z_lim_i);
         }
 
@@ -3152,7 +3353,7 @@ static LQR_HOT_ITCM_O2 LQR_NOINLINE void lqr_step_dob_ctrl_itcm(
         const float tau_raw = m_vff +
             (m_cap_i * ((kp_eff * ep) + (ki_eff * zc))) +
             (m_cap_i * (kd_eff * st->ev_filt[i])) +
-            g6_i + tau_fric_cmd + tau_nn_i + d_hat_i;
+            g6_i + tau_fric_cmd + tau_nn_i + (LQR_DOB_TAU_BLEND * d_hat_i);
 
         const float wr = fabsf(dq_fb_i) * g_dtcm_ctrl.inv_omega_safe[i];
         float bemf = LQR_BEMF_MAX;
@@ -3228,7 +3429,7 @@ void lqr_enc_vib_step_1khz(const int32_t nom_steps[LQR_ENC_VIB_AXES],
     if (nom_steps == NULL) {
         g_ctx.step_dt_ticks = 1U; g_ctx.catchup_hold_mask = 0U;
         lqr_clear_shaper_tail_state();
-        g_ctx.res_guard_permille = LQR_CAMPBELL_PERMILLE_MAX;
+        res_guard_reset_cold();
         return;
     }
 
@@ -3240,6 +3441,15 @@ void lqr_enc_vib_step_1khz(const int32_t nom_steps[LQR_ENC_VIB_AXES],
     const bool cl_ran = lqr_enc_vib_step_hot_itcm(
         nom_steps, enc_rel64, enc_move_flags, permitted, moving, &w);
 
+    if (shaper_is_enabled_now() || (g_ctx.shaper.xfade_rem > 0U) || g_ctx.shaper_draining) {
+        for (uint32_t ax = 0U; ax < LQR_ENC_VIB_AXES; ++ax) {
+            if (w.axis_enc_alive[ax] || (g_ctx.diag_enc_err_deg[ax] != 0.0f)) {
+                const float sh_unapp_deg = (w.ref_frac[ax] - g_ctx.shaper_trim_int_steps[ax]) *
+                                           (g_dtcm_ctrl.rad_per_step[ax] * LQR_RAD_TO_DEG_F);
+                g_ctx.diag_enc_err_deg[ax] = sanitize_f32(g_ctx.diag_enc_err_deg[ax] - sh_unapp_deg);
+            }
+        }
+    }
     vib_diag_update(g_ctx.diag_enc_err_deg);
     lqr_update_axis_active_ticks_cold(&w, permitted, moving);
     if (!cl_ran) {
@@ -3252,10 +3462,9 @@ void lqr_enc_vib_step_1khz(const int32_t nom_steps[LQR_ENC_VIB_AXES],
         lqr_step_trim_cascade_cold(&w, permitted, moving, out_trim_vel_q46);
     }
 
-    /* Campbell Anti-Resonance Speed Guard (v522: independent of LQR mode, Flash->Flash, 0 ITCM veneers) */
+    /* Campbell Anti-Resonance Speed Guard (v526: steady-speed dwell>=120ms, 80ms hysteresis, +-1pm/2ms slew) */
     const bool res_guard_active = ((g_ctx.vib_flags & VIB_FLAG_RES_GUARD) != 0U) && moving && permitted;
-    const uint16_t res_permille = res_guard_active ? campbell_compute_permille(w.dq_ref) : LQR_CAMPBELL_PERMILLE_MAX;
-    g_ctx.res_guard_permille = res_permille;
+    const uint16_t res_permille = res_guard_step_cold(nom_steps, res_guard_active);
     if (out_res_guard_permille != NULL) { *out_res_guard_permille = res_permille; }
 }
 
@@ -3327,6 +3536,8 @@ void lqr_enc_vib_sync_idle(void) {
     (void)memset(g_ctx.w_trim_int, 0, sizeof(g_ctx.w_trim_int));
     (void)memset(g_ctx.shaper_w_lpf, 0, sizeof(g_ctx.shaper_w_lpf));
     (void)memset(g_ctx.shaper_trim_int_steps, 0, sizeof(g_ctx.shaper_trim_int_steps));
+    (void)memset(g_ctx.shaper_prev_rf_tgt, 0, sizeof(g_ctx.shaper_prev_rf_tgt));
+    (void)memset(g_ctx.shaper_drf_lpf, 0, sizeof(g_ctx.shaper_drf_lpf));
     (void)memset(g_ctx.dq_nom_filt, 0, sizeof(g_ctx.dq_nom_filt));
     (void)memset(g_ctx.axis_nom_quiet_ticks, 0, sizeof(g_ctx.axis_nom_quiet_ticks));
     (void)memset(g_ctx.axis_active_ticks, 0, sizeof(g_ctx.axis_active_ticks));

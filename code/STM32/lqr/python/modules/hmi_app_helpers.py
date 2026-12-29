@@ -9,6 +9,105 @@ suppress, _LazyMod = _hmi.suppress, _hmi._LazyMod
 re, struct, tk, ttk, threading = _LazyMod("re"), _LazyMod("struct"), _LazyMod("tkinter"), _LazyMod("tkinter.ttk"), _LazyMod("threading")
 _BG_COMPUTE_LOCK = _thread.allocate_lock()
 _LAST_COM_PORT_RAM = ""
+STM32_USB_CDC_VID, STM32_USB_CDC_PID, USB_C_BAUD_DISPLAY = 0x0483, 0x5740, "12 Mbps"
+USB_C_5V_SAFETY_HINT = "Đang dùng USB-C: nhớ rút jumper JP_5V_MCU1 nếu đang cấp nguồn 5V ngoài cho mạch Shield"
+def extract_com_device(port_text):
+    """Tách tên cổng COM gốc từ nhãn Combobox ('COM7 [USB-C STM32]' -> 'COM7', 'COM5' -> 'COM5')."""
+    s = str(port_text or "").strip()
+    for sep in ("[", "("):
+        if sep in s: s = s.split(sep, 1)[0].strip()
+    return s.split()[0].strip() if s else ""
+def _parse_usb_hex_id(val):
+    if val is None or isinstance(val, bool): return None
+    if isinstance(val, int): return val
+    if not (s := str(val).strip()): return None
+    with suppress(ValueError): return int(s, 16) if s.lower().startswith("0x") else int(s, 10)
+    return None
+def _pos_baud_str(val):
+    s = str(val or "").strip()
+    return s if (s.isdigit() and int(s) > 0) else ""
+def _port_fields(port_info):
+    g = (lambda k, d=None: port_info.get(k, d)) if isinstance(port_info, dict) else (lambda k, d=None: getattr(port_info, k, d))
+    dev_raw = (g("device") or g("port") or "") if isinstance(port_info, dict) else g("device", port_info)
+    return extract_com_device(dev_raw), _parse_usb_hex_id(g("vid")), _parse_usb_hex_id(g("pid")), str(g("product") or ""), str(g("description") or ""), str(g("hwid") or "")
+def is_stm32_usb_cdc_port(port_info):
+    """Nhận diện cổng USB-C CDC-ACM của STM32H723 (VID=0x0483/PID=0x5740; loại trừ tuyệt đối ST-Link VCP)."""
+    if port_info is None: return False
+    if isinstance(port_info, str):
+        sl = port_info.lower()
+        if "stlink" in sl or "st-link" in sl: return False
+        if (m_pid := re.search(r"(?:vid_0483[&+]pid_|0483:)([0-9a-f]{4})", sl)) and m_pid.group(1) != "5740": return False
+        return any(tok in sl for tok in ("[usb-c", "stm32h723 robot 6-dof", "stmicroelectronics virtual com", "vid_0483&pid_5740", "0483:5740"))
+    _dev, vid, pid, prod, desc, hwid = _port_fields(port_info)
+    hwid_l, text_l = hwid.lower(), f"{prod} {desc}".lower()
+    if any(tok in text_l or tok in hwid_l for tok in ("stlink", "st-link")): return False
+    if vid == STM32_USB_CDC_VID and pid is not None and pid != STM32_USB_CDC_PID: return False
+    if (m_pid := re.search(r"(?:vid_0483[&+]pid_|0483:)([0-9a-f]{4})", hwid_l)) and m_pid.group(1) != "5740": return False
+    if (vid == STM32_USB_CDC_VID and pid == STM32_USB_CDC_PID) or ("vid_0483&pid_5740" in hwid_l) or ("0483:5740" in hwid_l): return True
+    if ("stm32h723 robot 6-dof" in text_l) or ("stmicroelectronics virtual com" in text_l): return True
+    return ("usb serial" in text_l) and (vid == STM32_USB_CDC_VID or ("vid_0483" in hwid_l) or ("0483:" in hwid_l))
+def format_port_label(device, is_usb_cdc):
+    """Định dạng nhãn cổng COM rõ kênh: 'COMx [USB-C STM32]' hoặc 'COMy [UART]'."""
+    return f"{dev} [USB-C STM32]" if (dev := extract_com_device(device)) and bool(is_usb_cdc) else (f"{dev} [UART]" if dev else "")
+def _port_natural_sort_key(dev):
+    return tuple((0, int(p)) if p.isdigit() else (1, p.lower()) for p in re.split(r"(\d+)", str(dev or "")) if p)
+def classify_serial_port(port_info):
+    """Phân loại 1 đối tượng cổng từ serial.tools.list_ports.comports() thành metadata chuẩn."""
+    dev, vid, pid, prod, desc, hwid = _port_fields(port_info)
+    is_usb, dl = is_stm32_usb_cdc_port(port_info), f"{prod} {desc}".lower()
+    if is_usb: score = 200
+    elif any(k in dl for k in ("ftdi", "ft232", "cp210", "ch340", "usb serial", "uart", "stlink", "st-link", "stm")): score = 60
+    else: score = 20 if (desc and desc.lower() != "n/a") else 0
+    return {"device": dev, "is_usb_cdc": is_usb, "transport": "USB-C" if is_usb else "UART", "label": format_port_label(dev, is_usb), "desc": desc, "product": prod, "vid": vid, "pid": pid, "hwid": hwid, "score": score}
+def scan_classified_com_ports(comports_fn=None):
+    """Quét và xếp hạng cổng COM dùng chung cho robot_control.py và vibration_test.py (ưu tiên USB-C STM32)."""
+    if comports_fn is None:
+        from serial.tools import list_ports as _lp
+        comports_fn = _lp.comports
+    by_dev = {}
+    for item in list(comports_fn()):
+        meta = classify_serial_port(item)
+        if (dev := meta["device"]) and ((prev := by_dev.get(dev)) is None or meta["score"] > prev["score"]): by_dev[dev] = meta
+    entries = sorted(by_dev.values(), key=lambda m: (0 if m["is_usb_cdc"] else 1, -int(m["score"]), _port_natural_sort_key(m["device"])))
+    pref = entries[0] if entries else None
+    return {"entries": entries, "labels": [m["label"] for m in entries], "devices": [m["device"] for m in entries], "meta_by_dev": {m["device"]: m for m in entries}, "preferred_label": pref["label"] if pref else None, "preferred_device": pref["device"] if pref else None, "has_usb_cdc": any(m["is_usb_cdc"] for m in entries)}
+def _resolve_port_is_usb_cdc(app, port_raw, port_dev, rg=None):
+    """Xác định kênh USB-C hay UART cho cổng đang chọn (khớp cả 'COM7' thô lẫn 'COM7 [USB-C STM32]')."""
+    meta_map = getattr(app, "_port_meta_by_dev", None)
+    if isinstance(meta_map, dict) and port_dev in meta_map: return bool(meta_map[port_dev].get("is_usb_cdc", False))
+    if "[usb-c" in str(port_raw or "").lower(): return True
+    if rg is not None and getattr(app, "_auto_scan", True) and not meta_map and port_dev:
+        with suppress(Exception):
+            scan = scan_classified_com_ports(comports_fn=rg._get_list_ports_module().comports)
+            app._port_meta_by_dev = dict(scan["meta_by_dev"])
+            if port_dev in scan["meta_by_dev"]: return bool(scan["meta_by_dev"][port_dev]["is_usb_cdc"])
+    return False
+def sync_baud_entry_for_port(app, rg=None):
+    """Đồng bộ ô BAUD theo cổng đang chọn/kết nối: USB-C -> '12 Mbps' (disabled), UART -> khôi phục baud số."""
+    baud_var, ent_baud = getattr(app, "baud_var", None), getattr(app, "ent_baud", None)
+    def_baud = str(int(getattr(rg, "DEFAULT_BAUD", getattr(app, "DEFAULT_BAUD", 460800)) or 460800))
+    is_conn, link = bool(getattr(app, "connected", False)), getattr(app, "link", None)
+    if is_conn and link is not None and getattr(link, "is_open", False):
+        is_usb = bool(getattr(link, "is_usb_cdc", False))
+    else:
+        port_raw = ""
+        if (pv := getattr(app, "port_var", None)) is not None:
+            with suppress(Exception): port_raw = str(pv.get() or "").strip()
+        is_usb = _resolve_port_is_usb_cdc(app, port_raw, extract_com_device(port_raw), rg=rg)
+    if baud_var is not None:
+        cur_b = ""
+        with suppress(Exception): cur_b = str(baud_var.get() or "").strip()
+        if valid_b := _pos_baud_str(cur_b):
+            app._saved_uart_baud = valid_b
+        elif is_usb and not getattr(app, "_saved_uart_baud", None):
+            app._saved_uart_baud = def_baud
+        if is_usb and cur_b != USB_C_BAUD_DISPLAY:
+            with suppress(Exception): baud_var.set(USB_C_BAUD_DISPLAY)
+        elif (not is_usb) and not valid_b:
+            restore_val = _pos_baud_str(getattr(app, "_saved_uart_baud", "")) or def_baud
+            with suppress(Exception): baud_var.set(restore_val)
+    if ent_baud is not None: _try_cfg(ent_baud, state="disabled" if (is_usb or is_conn) else "normal")
+    return is_usb
 _BG_LOCKED_CONTROLS = ("btn_import", "btn_check", "btn_compute", "btn_simulate", "btn_quick_compose", "btn_load_sample", "btn_refresh_samples", "btn_res_analyze", "btn_run_qd", "cmb_test_samples", "cmb_dh_d6", "btn_edit_d6", "ent_base_pad_mm", "cmb_ppr", "cmb_motor_ppr",)
 _BG_READONLY_COMBOS = frozenset(("cmb_test_samples", "cmb_ppr", "cmb_motor_ppr"))
 _BG_DH_PPR_CONTROLS = frozenset(("cmb_dh_d6", "btn_edit_d6", "ent_base_pad_mm", "cmb_ppr", "cmb_motor_ppr"))
@@ -147,7 +246,7 @@ def _load_last_connected_port(app):
     return ""
 def _remember_connected_port(app, port):
     global _LAST_COM_PORT_RAM
-    if not (p_s := str(port or "").strip()): return
+    if not (p_s := extract_com_device(port)): return
     app._last_connected_port = _LAST_COM_PORT_RAM = p_s
     if getattr(app, "_auto_scan", True) and (dst := _last_com_temp_path()):
         with suppress(OSError), open(dst, "w", encoding="utf-8") as fh:
@@ -261,7 +360,7 @@ def _clamp_target_steps_in_limits(angles_deg, scales):
     from modules import thong_so_robot as _tsr
     return tuple(max(math.ceil(float(_tsr.Q_MIN_DO[i]) * float(scales[i]) - 1e-9), min(math.floor(float(_tsr.Q_MAX_DO[i]) * float(scales[i]) + 1e-9), int(round(float(angles_deg[i]) * float(scales[i]))))) for i in range(6))
 def _plan_manual_safe(app, cur_q, target_q):
-    from modules.manual import plan_manual
+    from modules.manual import plan_manual, plan_manual_pvt
     from modules import thong_so_robot as _tsr
     _, _, rates, accels = app._read_motor_limits_steps()
     safe_r, safe_a = tuple(min(float(r), 50000.0) for r in rates), tuple(min(float(a), 20000.0) for a in accels)
@@ -275,7 +374,11 @@ def _plan_manual_safe(app, cur_q, target_q):
         else: raise ValueError(f"Vị trí chạy tay vượt giới hạn khớp K{i + 1} ({ci:.2f}° → {ti:.2f}°, biên [{lo:g}, {hi:g}]°)")
         cur_plan.append(ci)
         tgt_plan.append(max(lo, min(hi, float(tgt_steps[i]) / sc if int(round(ti * sc)) != tgt_steps[i] else ti)))
-    return plan_manual(cur_plan, tgt_plan, app.scales, vmax_deg, amax_deg, motor_rate_steps=safe_r, motor_accel_steps=safe_a, allow_above_hardware=False, **({"allow_recovery_from_oob": True} if has_oob else {}))
+    kw_oob = {"allow_recovery_from_oob": True} if has_oob else {}
+    if bool(getattr(app, "use_pvt_var", None) and app.use_pvt_var.get()):
+        adapt = bool(getattr(app, "use_adaptive_pvt_var", None) and app.use_adaptive_pvt_var.get())
+        return plan_manual_pvt(cur_plan, tgt_plan, app.scales, vmax_deg, amax_deg, motor_rate_steps=safe_r, motor_accel_steps=safe_a, allow_above_hardware=False, adaptive_coalesce=adapt, **kw_oob)
+    return plan_manual(cur_plan, tgt_plan, app.scales, vmax_deg, amax_deg, motor_rate_steps=safe_r, motor_accel_steps=safe_a, allow_above_hardware=False, **kw_oob)
 def _cfg_grid(parent, cols=(), rows=()):
     for spec in cols: parent.columnconfigure(spec[0], weight=spec[1], **({k: v for k, v in (("minsize", spec[2] if len(spec) > 2 else 0), ("uniform", spec[3] if len(spec) > 3 else "")) if v}))
     for ri, wt in rows: parent.rowconfigure(ri, weight=wt)
@@ -311,94 +414,164 @@ def app_show_disconnect_pose_dialog(app, stm32_pose = None, laptop_pose = None):
     return dlg
 def app_build_frame_ket_noi(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    frm, body = app._create_collapsible_section(parent, "KẾT NỐI", "btn_toggle_ket_noi", body_padding=(6, 3))
-    app.frm_ket_noi = _gw(frm, 0, 0, "ew", 0, (0, 2 if hi_dpi else (3 if cd else 4)))
-    _cfg_grid(body, tuple((ci, 1, 0, "k4") for ci in range(4)))
-    body.rowconfigure(0, minsize=25 if hi_dpi else 28)
-    body.rowconfigure(1, minsize=24 if hi_dpi else 26)
-    py_kn = (0, 2 if hi_dpi else (3 if cd else 4))
-    app.btn_scan = _gw(_hmi.make_btn(body, "QUÉT", app.scan_ports, role="neutral", compact=cd), 0, 0, "nsew", (0, 4), py_kn)
-    app.btn_connect = _gw(_hmi.make_btn(body, "KẾT NỐI", app.toggle_connection, role="primary", compact=cd), 0, 1, "nsew", (0, 4), py_kn, columnspan=2)
-    app.lbl_conn_status = _gw(tk.Label(body, textvariable=app.conn_status_var, text="CHƯA", font=_hmi.FONT_UI_SM_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_MUTED, relief="flat", bd=0, highlightthickness=1, highlightbackground=_hmi.ISA_BG_BTN_HOVER, padx=4, pady=1), 0, 3, "nsew", 0, py_kn)
-    r1_l = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "nsew", (0, 4), 0, columnspan=3)
-    r1_l.columnconfigure(1, weight=1)
-    r1_l.rowconfigure(0, weight=1)
-    _gw(ttk.Label(r1_l, text="CỔNG", style="Hdr.TLabel"), 0, 0, "w", (0, 6))
-    app.cmb_port = _gw(ttk.Combobox(r1_l, textvariable=app.port_var, width=8 if cd else 10, exportselection=0), 0, 1, "nsew")
-    r1_r = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 3, "nsew")
-    r1_r.columnconfigure(1, weight=1)
-    r1_r.rowconfigure(0, weight=1)
-    baud_tip = "Baud rate (bps): Tốc độ truyền dữ liệu UART giữa máy tính và STM32 (mặc định 460800 bps)."
-    lbl_baud = _gw(ttk.Label(r1_r, text="BAUD", style="Hdr.TLabel"), 0, 0, "w", (0, 4))
-    app.ent_baud = _gw(ttk.Entry(r1_r, textvariable=app.baud_var, width=7, justify="center", exportselection=0), 0, 1, "nsew")
+    def _build_kn_hdr(hdr):
+        app.lbl_conn_status = _hmi._pw(
+            tk.Label(hdr, textvariable=app.conn_status_var, text="CHƯA", font=_hmi.FONT_UI_SM_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_MUTED, relief="flat", bd=0, highlightthickness=1, highlightbackground=_hmi.ISA_BG_BTN_HOVER, padx=6, pady=0),
+            "right",
+            (4, 6 if not cd else 4),
+            1,
+        )
+    frm, body = app._create_collapsible_section(parent, "KẾT NỐI", "btn_toggle_ket_noi", body_padding=(6, 3), extra_header_builder=_build_kn_hdr)
+    app.frm_ket_noi = _gw(frm, 0, 0, "ew", 0, (0, 3))
+    body.columnconfigure(0, weight=1)
+    body.rowconfigure(0, minsize=23 if hi_dpi else 24, weight=0)
+    body.rowconfigure(1, minsize=25 if hi_dpi else 26, weight=0)
+
+    # Hàng 0: Chọn cổng & tốc độ Baud trước
+    r0 = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 0, "nsew", 0, (0, 2))
+    _cfg_grid(r0, ((0, 0), (1, 1), (2, 0), (3, 0)), ((0, 1),))
+    port_tip = f"Cổng kết nối STM32: ưu tiên [USB-C STM32] (CDC-ACM tốc độ cao) hoặc [UART].\n{USB_C_5V_SAFETY_HINT}."
+    lbl_port = _gw(tk.Label(r0, text="Cổng:", font=_hmi.FONT_UI_SM_BOLD, bg=_hmi.ISA_BG_CARD, fg=_hmi.ISA_TEXT_SECONDARY), 0, 0, "w", (0, 4))
+    app.cmb_port = _gw(ttk.Combobox(r0, textvariable=app.port_var, width=11 if cd else 13, exportselection=0), 0, 1, "nsew", (0, 6))
+    _hmi.attach_tooltip(lbl_port, port_tip)
+    _hmi.attach_tooltip(app.cmb_port, port_tip)
+    baud_tip = "Baud rate (bps): Tốc độ truyền dữ liệu UART giữa máy tính và STM32 (mặc định 460800 bps); khi chọn cổng [USB-C STM32] tự hiển thị '12 Mbps' (USB-FS CDC-ACM)."
+    lbl_baud = _gw(tk.Label(r0, text="Baud:", font=_hmi.FONT_UI_SM_BOLD, bg=_hmi.ISA_BG_CARD, fg=_hmi.ISA_TEXT_SECONDARY), 0, 2, "w", (0, 3))
+    app.ent_baud = _gw(ttk.Entry(r0, textvariable=app.baud_var, width=7, justify="center", exportselection=0), 0, 3, "nsew")
     _hmi.attach_tooltip(lbl_baud, baud_tip)
     _hmi.attach_tooltip(app.ent_baud, baud_tip)
+
+    # Hàng 1: Quét cổng (phụ) & Kết nối (chính duy nhất)
+    r1 = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "nsew", 0, 0)
+    _cfg_grid(r1, ((0, 1), (1, 2)), ((0, 1),))
+    app.btn_scan = _gw(_hmi.make_btn(r1, "QUÉT", app.scan_ports, role="neutral", compact=True), 0, 0, "nsew", (0, 4), 0)
+    app.btn_connect = _gw(_hmi.make_btn(r1, "KẾT NỐI", app.toggle_connection, role="primary", compact=True), 0, 1, "nsew", 0, 0)
+
+    def _on_port_selection_changed(_ev=None):
+        if getattr(app, "_closed", False): return
+        sync_baud_entry_for_port(app)
+        if not getattr(app, "connected", False) and callable(getattr(app, "_update_hw_status_line", None)):
+            with suppress(Exception): app._update_hw_status_line(None)
+    for ev_nm in ("<<ComboboxSelected>>", "<FocusOut>", "<Return>"):
+        app.cmb_port.bind(ev_nm, _on_port_selection_changed, add="+")
+    with suppress(Exception): app._port_var_trace_id = app.port_var.trace_add("write", lambda *_a: _on_port_selection_changed())
+    sync_baud_entry_for_port(app)
+
+
 def app_build_frame_quy_dao(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
     frm, body = app._create_collapsible_section(parent, "QUỸ ĐẠO", "btn_toggle_quy_dao", body_padding=(6, 3))
-    app.frm_quy_dao = _gw(frm, 1, 0, "ew", 0, (0, 2 if hi_dpi else (3 if cd else 4)))
-    _cfg_grid(body, tuple((ci, 1, 0, "q3") for ci in range(3)))
-    body.rowconfigure(0, minsize=25 if hi_dpi else 28)
-    for ri in (1, 2, 3): body.rowconfigure(ri, minsize=24 if hi_dpi else 26)
-    py_r = (0, 2 if hi_dpi else (3 if cd else 4))
-    for ci, (attr, txt, role_q, cmd) in enumerate((("btn_import", "NHẬP", "neutral", app.import_trajectory), ("btn_compute", "TÍNH", "primary", app.compute_trajectory), ("btn_clear", "XÓA", "neutral", app.clear_trajectory))):
-        setattr(app, attr, _gw(_hmi.make_btn(body, txt, cmd, role=role_q, compact=cd), 0, ci, "nsew", (0, 4) if ci < 2 else 0, py_r))
-    r1_l = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "nsew", 0, py_r, columnspan=3)
-    _cfg_grid(r1_l, ((0, 0), (1, 0), (2, 0), (3, 1)), ((0, 1),))
+    app.frm_quy_dao = _gw(frm, 1, 0, "ew", 0, (0, 3))
+    body.columnconfigure(0, weight=1)
+    for ri in (0, 1, 2):
+        body.rowconfigure(ri, minsize=22 if hi_dpi else 23, weight=0)
+    body.rowconfigure(3, minsize=25 if hi_dpi else 26, weight=0)
+
+    # Tầng 1 (Hàng 0-1): Nguồn dữ liệu (Ghép chữ nhanh + Mẫu / Nhập Excel) thẳng cột nhãn & thẳng mép phải nút
+    _hmi.build_quick_compose_row(app, body, row=0, include_import=True)
+
+    # Tầng 2 (Hàng 2): Tham số nội suy d (mm) & T(s) — nhãn width=8 thẳng dọc với Ghép chữ: & Mẫu (N):
+    r2_l = _gw(ttk.Frame(body, style="Card.TFrame"), 2, 0, "nsew", 0, (0, 2))
+    _cfg_grid(r2_l, ((0, 0), (1, 0), (2, 0), (3, 1)), ((0, 1),))
     d_tip = "Bước chia nội suy không gian d (mm): Khoảng cách giữa 2 điểm liên tiếp khi tạo quỹ đạo vẽ (nhỏ hơn → mượt hơn)."
     t_tip = "T(s): Thời gian chạy thủ công cho 3 đoạn d1, d2, d3 (giây); bỏ bật để tự tính tối ưu theo giới hạn động cơ."
-    lbl_d = _gw(tk.Label(r1_l, text="d (mm)", font=_hmi.FONT_UI, bg=_hmi.ISA_BG_CARD, fg=_hmi.ISA_TEXT_PRIMARY, width=8, anchor="w"), 0, 0, "w", (0, 4))
-    app.ent_step_mm = _gw(ttk.Entry(r1_l, textvariable=app.step_mm_var, width=5, justify="center", exportselection=0), 0, 1, "nsew", (0, 6))
+    lbl_d = _gw(tk.Label(r2_l, text="d (mm):", font=_hmi.FONT_UI_SM_BOLD, bg=_hmi.ISA_BG_CARD, fg=_hmi.ISA_TEXT_SECONDARY, width=8, anchor="w"), 0, 0, "w", (0, 4))
+    app.ent_step_mm = _gw(ttk.Entry(r2_l, textvariable=app.step_mm_var, width=4, justify="center", exportselection=0), 0, 1, "nsew", (0, 5))
     _hmi.attach_tooltip(lbl_d, d_tip)
     _hmi.attach_tooltip(app.ent_step_mm, d_tip)
-    app.chk_manual_time = _gw(_hmi.make_toggle_btn(r1_l, "T(s)", app.manual_time_var, command=app._on_manual_time_toggled, compact=True, tooltip=t_tip), 0, 2, "nsew", (0, 4))
-    app.ent_seg_times = _gw(ttk.Entry(r1_l, textvariable=app.seg_times_var, width=8 if hi_dpi else 10, exportselection=0), 0, 3, "nsew")
+    app.chk_manual_time = _gw(_hmi.make_toggle_btn(r2_l, "T(s)", app.manual_time_var, command=app._on_manual_time_toggled, compact=True, tooltip=t_tip), 0, 2, "nsew", (0, 4))
+    app.ent_seg_times = _gw(ttk.Entry(r2_l, textvariable=app.seg_times_var, width=7 if hi_dpi else 9, exportselection=0), 0, 3, "nsew")
     _hmi.attach_tooltip(app.ent_seg_times, t_tip)
-    _hmi.build_quick_compose_row(app, body, row=2)
+
+    # Tầng 3 (Hàng 3, đáy): Hành động chính duy nhất [TÍNH QUỸ ĐẠO] (primary) & [XÓA] (neutral)
+    r3_l = _gw(ttk.Frame(body, style="Card.TFrame"), 3, 0, "nsew", 0, 0)
+    _cfg_grid(r3_l, ((0, 3), (1, 1)), ((0, 1),))
+    app.btn_compute = _gw(_hmi.make_btn(r3_l, "TÍNH QUỸ ĐẠO", app.compute_trajectory, role="primary", compact=True), 0, 0, "nsew", (0, 4), 0)
+    app.btn_clear = _gw(_hmi.make_btn(r3_l, "XÓA", app.clear_trajectory, role="neutral", compact=True), 0, 1, "nsew", 0, 0)
+
+
 def app_build_frame_canh_bao(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
     def _build_cb_hdr(hdr):
         app.btn_reset_estop = _hmi.make_btn(hdr, "Xóa chốt E-STOP", app.clear_estop_latch, role="warning", compact=True, tooltip="Xóa chốt E-STOP / lỗi Encoder (0xC0): gửi CLEAR_HELD → bật EN1..6 → PHANH → ON.")
-        app.lbl_fault_latch_badge = tk.Label(hdr, text="", font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_ALARM_SOFT, fg=_hmi.ISA_ALARM_DARK, padx=4, pady=0, relief="flat", bd=0, highlightthickness=1, highlightbackground=_hmi.ISA_BORDER_CARD)
-    frm, body = app._create_collapsible_section(parent, "CẢNH BÁO", "btn_toggle_canh_bao", body_padding=(5, 2), extra_header_builder=_build_cb_hdr)
-    app.frm_canh_bao = _gw(frm, 2, 0, "ew", 0, (0, 1 if hi_dpi else (2 if cd else 3)))
-    _cfg_grid(body, ((0, 0), (1, 1)))
-    led_box = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 0, "nsw", (0, 6))
-    _cfg_grid(led_box, tuple((ci, 1, 0, "alm_led") for ci in range(6)), ((0, 1),))
-    app.alarm_leds = [_gw(tk.Label(led_box, text=f"K{idx + 1}", font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_PRIMARY, relief="flat", bd=0, highlightthickness=1, highlightbackground=_hmi.ISA_BORDER_CARD, width=3, padx=2, pady=1), 0, idx, "nsew", (0 if idx == 0 else 2, 0)) for idx in range(6)]
-    btn_box = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 1, "nsew")
-    _cfg_grid(btn_box, ((0, 1, 0, "alm_btn"), (1, 1, 0, "alm_btn")), ((0, 1),))
-    app.btn_bypass = _gw(_hmi.make_hw_btn(btn_box, "BỎ QUA", app.toggle_bypass, bg=_hmi.ISA_OFF_GRAY, padx=4, pady=1, tooltip="Bỏ qua tạm thời cảnh báo lỗi Driver ALM (K1..K6) khi cần kiểm tra kỹ thuật."), 0, 0, "nsew", (0, 3))
-    app.btn_estop_bypass = _gw(_hmi.make_hw_btn(btn_box, "BỎ E-STOP", app.toggle_estop_bypass, bg=_hmi.ISA_OFF_GRAY, padx=4, pady=1, tooltip="Bỏ qua tạm thời tín hiệu công tắc dừng khẩn E-STOP phần cứng khi thử nghiệm (CMD 0x14)."), 0, 1, "nsew", (3, 0))
+        app.lbl_fault_latch_badge = tk.Label(hdr, text="", font=_hmi.FONT_UI_SM_BOLD, bg=_hmi.ISA_ALARM_SOFT, fg=_hmi.ISA_ALARM_DARK, padx=4, pady=0, relief="flat", bd=0, highlightthickness=1, highlightbackground=_hmi.ISA_BORDER_CARD)
+    frm, body = app._create_collapsible_section(parent, "CẢNH BÁO", "btn_toggle_canh_bao", body_padding=(6, 3), extra_header_builder=_build_cb_hdr)
+    app.frm_canh_bao = _gw(frm, 2, 0, "ew", 0, (0, 3))
+    _cfg_grid(body, ((0, 0), (1, 0), (2, 1)), ((0, 0),))
+    body.rowconfigure(0, minsize=24 if hi_dpi else 25, weight=0)
+    led_box = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 0, "nsew", 0, 0)
+    _cfg_grid(led_box, tuple((ci, 1, 22 if cd else 23, "alm_led") for ci in range(6)), ((0, 1),))
+    app.alarm_leds = [
+        _gw(
+            tk.Label(led_box, text=f"K{idx + 1}", font=_hmi.FONT_UI_SM_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_PRIMARY, relief="flat", bd=0, highlightthickness=1, highlightbackground=_hmi.ISA_BORDER_CARD, width=2, padx=1, pady=1),
+            0,
+            idx,
+            "nsew",
+            (0 if idx == 0 else 2, 0),
+        )
+        for idx in range(6)
+    ]
+    _gw(tk.Frame(body, bg=_hmi.ISA_BORDER_CARD, width=1), 0, 1, "ns", 5, 1)
+    btn_box = _gw(ttk.Frame(body, style="Card.TFrame"), 0, 2, "nsew")
+    _cfg_grid(btn_box, ((0, 46), (1, 54)), ((0, 1),))
+    cb_kw = {"font": _hmi.FONT_UI_SM_BOLD, "pady": 0} if cd else {"pady": 1}
+    app.btn_bypass = _gw(_hmi.make_hw_btn(btn_box, "BỎ QUA", app.toggle_bypass, bg=_hmi.ISA_OFF_GRAY, padx=3, tooltip="Bỏ qua tạm thời cảnh báo lỗi Driver ALM (K1..K6) khi cần kiểm tra kỹ thuật.", **cb_kw), 0, 0, "nsew", (0, 3))
+    app.btn_estop_bypass = _gw(_hmi.make_hw_btn(btn_box, "BỎ E-STOP", app.toggle_estop_bypass, bg=_hmi.ISA_OFF_GRAY, padx=3, tooltip="Bỏ qua tạm thời tín hiệu công tắc dừng khẩn E-STOP phần cứng khi thử nghiệm (CMD 0x14).", **cb_kw), 0, 1, "nsew", (2, 0))
+
+
 def app_build_frame_thong_so(app, parent, default_v, default_a):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    frm, body = app._create_collapsible_section(parent, "THÔNG SỐ", "btn_toggle_thong_so", body_padding=(6, 4))
-    app.frm_thong_so = _gw(frm, 0, 0, "nsew")
-    _cfg_grid(body, ((0, 0, 22 if cd else 26), (1, 1, 0, "va_col"), (2, 1, 0, "va_col")))
-    for c_i, t_h, st_k in ((0, "", "w"), (1, "v/s", "n"), (2, "v/s²", "n")): _gw(ttk.Label(body, text=t_h, style="Hdr.TLabel"), 0, c_i, st_k, 0, (0, 2 if c_i else 0))
-    app.ent_v, app.ent_a, ry = [], [], (1 if hi_dpi else 2)
+    frm, body = app._create_collapsible_section(parent, "THÔNG SỐ", "btn_toggle_thong_so", body_padding=(6, 3), hdr_height=27 if cd else 28)
+    app.frm_thong_so = _gw(frm, 0, 0, "new")
+    hdr_r_h = 25 if cd else 24
+    rh_row = 33 if cd else 32
+    body.columnconfigure(0, weight=1)
+    body.rowconfigure(0, weight=0)
+    body.rowconfigure(1, minsize=36 if cd else 35, weight=0)
+
+    tbl = _gw(tk.Frame(body, bg=_hmi.ISA_BORDER_CARD, bd=0), 0, 0, "ew")
+    tbl.columnconfigure(0, weight=0, minsize=30 if cd else 32)
+    tbl.columnconfigure(1, weight=1, uniform="va_col")
+    tbl.columnconfigure(2, weight=1, uniform="va_col")
+    tbl.rowconfigure(0, minsize=hdr_r_h, weight=0)
+    for ci, htxt in enumerate(("Khớp", "v/s", "v/s²")):
+        _gw(tk.Label(tbl, text=htxt, font=_hmi.FONT_UI_SM_BOLD, bg=_hmi.ISA_BG_BTN_HOVER, fg=_hmi.ISA_TEXT_PRIMARY, anchor="center", padx=3, pady=1), 0, ci, "nsew", (1 if ci == 0 else 0, 1), (1, 1))
+
+    app.ent_v, app.ent_a = [], []
     for idx in range(6):
-        _gw(ttk.Label(body, text=f"K{idx + 1}", style="Hdr.TLabel"), idx + 1, 0, "w", (0, 3), ry)
-        for c_i, def_arr, lst in ((1, default_v, app.ent_v), (2, default_a, app.ent_a)):
-            ent = _gw(ttk.Entry(body, width=5 if cd else 6, justify="center", exportselection=0), idx + 1, c_i, "ew", 2, ry)
-            ent.insert(0, f"{def_arr[idx]:g}")
-            lst.append(ent)
-    spacer_ts = _gw(tk.Frame(body, bg=_hmi.ISA_BG_CARD, height=2, bd=0), 7, 0, "nsew", 0, 0, columnspan=3)
-    spacer_ts._vstretch_weight = 4
-    preset_box, prs_u = _gw(ttk.Frame(body, style="Card.TFrame"), 8, 0, "sew", 0, (4 if cd else 6, 0), columnspan=3), "prs_col"
-    preset_box._no_vstretch = True
-    _cfg_grid(preset_box, ((0, 1, 0, prs_u), (1, 1, 0, prs_u)))
-    preset_box.rowconfigure(0, minsize=26 if hi_dpi else 30)
+        r_idx = idx + 1
+        tbl.rowconfigure(r_idx, minsize=rh_row, weight=0)
+        r_bg = _hmi.ISA_BG_CARD if (r_idx % 2 == 1) else _hmi.ISA_BG_SURFACE
+        _gw(tk.Label(tbl, text=f"K{r_idx}", font=_hmi.FONT_UI_SM_BOLD, bg=r_bg, fg=_hmi.ISA_TEXT_SECONDARY, anchor="center", padx=3, pady=1), r_idx, 0, "nsew", (1, 1), (0, 1))
+
+        c_v = _gw(tk.Frame(tbl, bg=r_bg, bd=0, highlightthickness=0), r_idx, 1, "nsew", (0, 1), (0, 1))
+        c_v.columnconfigure(0, weight=1)
+        c_v.rowconfigure(0, weight=1)
+        ev = _gw(ttk.Entry(c_v, width=6, justify="center", exportselection=0), 0, 0, "ew", 4, 0)
+        ev.insert(0, f"{default_v[idx]:g}")
+        app.ent_v.append(ev)
+
+        c_a = _gw(tk.Frame(tbl, bg=r_bg, bd=0, highlightthickness=0), r_idx, 2, "nsew", (0, 1), (0, 1))
+        c_a.columnconfigure(0, weight=1)
+        c_a.rowconfigure(0, weight=1)
+        ea = _gw(ttk.Entry(c_a, width=6, justify="center", exportselection=0), 0, 0, "ew", 4, 0)
+        ea.insert(0, f"{default_a[idx]:g}")
+        app.ent_a.append(ea)
+
+    preset_box = _gw(ttk.Frame(body, style="Card.TFrame"), 1, 0, "nsew", 0, (5, 0))
+    _cfg_grid(preset_box, ((0, 53), (1, 47)), ((0, 1),))
     app.preset_buttons = {}
     for p_idx, (lbl_txt, attr_name, vals, reset_d) in enumerate(app.PRESET_DEFINITIONS):
         r_p, c_p = divmod(p_idx, 2)
         p_tip = "NEMA 23: Cấu hình vận tốc/gia tốc tối ưu theo giới hạn an toàn động cơ bước NEMA 23 nguồn 45V." if "NEMA 23" in lbl_txt else None
-        btn_p = _gw(_hmi.make_btn(preset_box, lbl_txt, lambda n=lbl_txt, v=vals, rd=reset_d: app.apply_preset(n, v, reset_step_d=rd), role="neutral", compact=True, tooltip=p_tip), r_p, c_p, "nsew", (0, 2) if c_p == 0 else (2, 0), 0)
+        btn_p = _gw(_hmi.make_btn(preset_box, lbl_txt, lambda n=lbl_txt, v=vals, rd=reset_d: app.apply_preset(n, v, reset_step_d=rd), role="neutral", compact=True, style="UI.NeutralTight.TButton", tooltip=p_tip), r_p, c_p, "nsew", (0, 2) if c_p == 0 else (2, 0), 0)
         setattr(app, attr_name, btn_p)
         app.preset_buttons[lbl_txt] = btn_p
+
+
 def app_build_feed_and_hw_strip(app, parent):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
-    strip = app.frm_feed_hw_strip = _gw(tk.Frame(parent, bg=_hmi.ISA_BG_CARD, highlightbackground=_hmi.ISA_BORDER_CARD, highlightthickness=1, padx=5 if cd else 7, pady=1 if hi_dpi else 2), 1, 0, "ew", 0, (0, 1 if hi_dpi else (2 if cd else 3)), columnspan=4)
+    strip = app.frm_feed_hw_strip = _gw(tk.Frame(parent, bg=_hmi.ISA_BG_CARD, highlightbackground=_hmi.ISA_BORDER_CARD, highlightthickness=1, padx=5 if cd else 7, pady=1 if hi_dpi else 2), 1, 0, "ew", 0, (0, 2), columnspan=2)
     strip.columnconfigure(0, weight=1)
     feed_row = _gw(ttk.Frame(strip, style="Card.TFrame"), 0, 0, "ew")
     feed_tip = "Feed Override (%): Tỉ lệ điều chỉnh nhanh tốc độ chạy quỹ đạo theo thời gian thực (10% – 150%)."
@@ -563,9 +736,47 @@ def app_load_selected_test_sample(app, sample_key = None, *, sync = None, on_don
     load_fn = app._load_raw_d2_file
     return _run_load_and_validate_d2(app, label=f"Đang nạp {fname}", tag="QUỸ ĐẠO", load_fn=lambda: load_fn(full_path), path_val=full_path, log_loaded_fn=lambda r: f"Đã nạp câu mẫu du_lieu_test\\{fname} ({len(r.get('P', ())) if isinstance(r, dict) else 0} điểm D2)", err_prefix=f"LỖI nạp {fname}", err_ctx=f"nạp tệp {fname}", sync=sync, on_done=on_done,)
 def app_compose_quick_vietnamese_text(app, text = None, *, sync = None, on_done=None):
-    if not (raw_txt := str(app.quick_compose_text_var.get() if text is None else text).strip()): return _fail(app, "Hãy nhập chuỗi ký tự tiếng Việt cần ghép (vd: VIỆT NAM)", "GHÉP CHỮ")
-    letter_dir = _hmi.get_default_letter_dir()
-    return _run_load_and_validate_d2(app, label=f"Đang ghép '{raw_txt[:16]}'", tag="GHÉP CHỮ", load_fn=lambda: __import__("modules.trajectory", fromlist=["compose_vietnamese_text_trajectory"]).compose_vietnamese_text_trajectory(raw_txt, letter_dir=letter_dir), path_val=f"<Ghép chữ: {raw_txt}>", log_loaded_fn=lambda rd2: f"ĐÃ GHÉP CHỮ '{raw_txt}': {len(rd2['P'])} điểm D2 từ {os.path.basename(letter_dir)}" + (f" (bỏ qua ký tự chưa có mẫu: {','.join(rd2['missing_chars'])})" if rd2.get("missing_chars") else ""), err_prefix=f"LỖI GHÉP CHỮ '{raw_txt}'", err_ctx="ghép chữ", sync=sync, on_done=on_done, return_chk_ok=True,)
+    raw_txt = str(app.quick_compose_text_var.get() if text is None else text).replace("\\n", "\n").strip()
+    if not raw_txt:
+        return _fail(app, "Hãy nhập chuỗi ký tự tiếng Việt cần ghép (vd: VIỆT NAM)", "GHÉP CHỮ")
+    from modules import hmi_ghep_chu_tab as _hgc
+    try:
+        params = _hgc.read_compose_params_from_app(app, override_text=raw_txt)
+    except Exception as exc:
+        return _fail(app, f"LỖI tham số ghép chữ: {_fmt_err_vi(app, exc, 'ghép chữ')}", "GHÉP CHỮ")
+    def _compose_in_ram():
+        import math as _m
+        from modules.ghep_chu.ti_le_chu_viet import tao_quy_dao_ti_le_chu_viet
+        qd = tao_quy_dao_ti_le_chu_viet(**params)
+        auto_note = ""
+        if not qd.meta.get("vua_tam_voi_va_ik", False):
+            cb = ((qd.meta.get("ti_le_chu_viet") or {}).get("canh_bao_tam_voi") or {})
+            u_max = cb.get("u_max_vua_tam_voi_mm")
+            if u_max is not None and _m.isfinite(float(u_max)) and float(u_max) >= 10.0 and float(u_max) < float(params["co_chu_mm"]):
+                u_fit = max(10.0, _m.floor(float(u_max) * 2.0) / 2.0 - 0.5)
+                qd2 = tao_quy_dao_ti_le_chu_viet(**{**params, "co_chu_mm": u_fit})
+                if qd2.meta.get("vua_tam_voi_va_ik", False):
+                    auto_note = f" · tự co 1u từ {float(params['co_chu_mm']):g}→{u_fit:g} mm cho vừa tầm với"
+                    qd = qd2
+        rd2 = qd.to_raw_d2()
+        rd2["_gc_quydao"] = qd
+        rd2["_gc_auto_note"] = auto_note
+        return rd2
+    def _log_composed(rd2):
+        qd = rd2.pop("_gc_quydao", None)
+        auto_note = str(rd2.pop("_gc_auto_note", "") or "")
+        u_used = float(params["co_chu_mm"])
+        if qd is not None:
+            app._gc_last_quydao = qd
+            u_used = float((qd.meta or {}).get("co_chu_mm", u_used))
+            if hasattr(app, "gc_text_var"):
+                with suppress(Exception): app.gc_text_var.set(raw_txt.replace("\n", "\\n"))
+            if hasattr(app, "gc_verdict_var") and hasattr(app, "txt_gc_info"):
+                with suppress(Exception): _hgc._update_info_and_verdict(app, qd)
+        disp_txt = raw_txt.replace("\n", " / ")
+        return f"ĐÃ GHÉP CHỮ QĐ 31/2002 '{disp_txt}': {len(rd2['P'])} điểm (1u={u_used:g} mm, 6-DOF + độ đậm nét){auto_note}"
+    disp_lbl = raw_txt.replace("\n", " / ")
+    return _run_load_and_validate_d2(app, label=f"Đang ghép '{disp_lbl[:16]}'", tag="GHÉP CHỮ", load_fn=_compose_in_ram, path_val=f"<Ghép chữ QĐ31: {disp_lbl}>", log_loaded_fn=_log_composed, err_prefix=f"LỖI GHÉP CHỮ '{disp_lbl}'", err_ctx="ghép chữ", sync=sync, on_done=on_done, return_chk_ok=True)
 def app_sync_lqr_vib_independent_state(app, *, send_if_open = False, mark_dirty = False, source = ""):
     """Đồng bộ 4 tổ hợp độc lập 100% (LQR 0/1 × Chống rung 0/1) khớp firmware v522 (0x30 + 0x32)."""
     lqr_on = bool(app.lqr_enabled_var.get()) if hasattr(app, "lqr_enabled_var") else True
@@ -581,6 +792,8 @@ def app_sync_lqr_vib_independent_state(app, *, send_if_open = False, mark_dirty 
     app.vib_mode_label_var.set(_hmi.VIB_MODE_CHOICES[shaper_mode])
     for fk, bit in _hmi._VIB_FLAG_BITS:
         if fk in app.vib_flag_vars: app.vib_flag_vars[fk].set(bool(vib_flags & bit))
+    if hasattr(app, "use_zvd_var"): app.use_zvd_var.set(bool(vib_on))
+    if hasattr(app, "shaper_mode_var"): app.shaper_mode_var.set("2-Mode ZVD" if vib_on else "Tắt")
     app.hdr_lqr_pill_var.set("LQR: BẬT" if lqr_on else "LQR: TẮT")
     app.hdr_vib_pill_var.set("Chống rung: BẬT" if vib_on else "Chống rung: TẮT")
     if send_if_open and app._is_link_open():
@@ -593,33 +806,41 @@ def app_sync_lqr_vib_independent_state(app, *, send_if_open = False, mark_dirty 
         app._lqr_cfg_dirty = app._vib_cfg_dirty = False
         if source: app._log(f"Cập nhật cục bộ ({source}): LQR={'BẬT' if lqr_on else 'TẮT'} (M{lqr_mode}, 0x{lqr_flags:02X}) · Chống rung={'BẬT' if vib_on else 'TẮT'} (S{shaper_mode}, 0x{vib_flags:02X})", "LQR")
     if callable(getattr(app, "_refresh_vib_vf_ui", None)): app._refresh_vib_vf_ui()
+    if callable(fn_r4 := getattr(app, "_tab4a_refresh_chart", None)):
+        with suppress(Exception): fn_r4(force=False, if_visible=False)
     if callable(getattr(app, "_sync_control_buttons_ui", None)): app._sync_control_buttons_ui()
-    return {"lqr_on": lqr_on, "vib_on": vib_on, "lqr_cfg": app.get_lqr_config_params(), "vib_cfg": app.get_vib_config_params()}
+    lqr_cfg, vib_cfg = app.get_lqr_config_params(), app.get_vib_config_params()
+    app._last_offline_lqr_sig = (int(lqr_cfg["mode"]), int(lqr_cfg["flags"]), round(float(lqr_cfg["gain_scale"]), 2), tuple(int(x) for x in lqr_cfg["axis_kp_milli"]))
+    app._last_vib_shaper_sig = (int(vib_cfg["shaper_mode"]), bool(int(vib_cfg["flags"]) & _hmi.VIB_FLAG_SHAPER), round(float(vib_cfg["fn1_hz"]), 3), round(float(vib_cfg["zeta1"]), 3), round(float(vib_cfg["fn2_hz"]), 3), round(float(vib_cfg["zeta2"]), 3), round(float(vib_cfg["notch_q"]), 1), bool(int(vib_cfg["flags"]) & _hmi.VIB_FLAG_ENC_STRICT))
+    return {"lqr_on": lqr_on, "vib_on": vib_on, "lqr_cfg": lqr_cfg, "vib_cfg": vib_cfg}
 def app_get_lqr_config_params(app):
     mode = 4
     with suppress(Exception): mode = int(str(app.lqr_mode_label_var.get() or "4:").split(":", 1)[0].strip())
-    return {"mode": max(0, min(4, mode)), "flags": _pack_bitmask(app.lqr_flag_vars, _hmi._LQR_FLAG_BITS), "gain_scale": app._parse_float_safe(app.lqr_gain_scale_var.get(), 1.20, 0.05, 4.0), "axis_kp_milli": tuple(int(round(app._parse_float_safe(app.lqr_kp_vars[i].get(), 1.0, 0.0, 4.0) * 1000.0)) for i in range(6))}
+    return {"mode": max(0, min(4, mode)), "flags": _pack_bitmask(app.lqr_flag_vars, _hmi._LQR_FLAG_BITS), "gain_scale": app._parse_float_safe(app.lqr_gain_scale_var.get(), 1.00, 0.05, 4.0), "axis_kp_milli": tuple(int(round(app._parse_float_safe(app.lqr_kp_vars[i].get(), 1.0, 0.0, 4.0) * 1000.0)) for i in range(6))}
 def app_reset_lqr_defaults(app):
-    _hmi._apply_lqr_vib_ui_values(app, 4, 1.20, 0xFF, (1.00,) * 6, 4, _hmi.VIB_FLAGS_V505_FULL, _hmi.PA7_FN1_HZ, _hmi.PA7_ZETA1, _hmi.PA7_FN2_HZ, _hmi.PA7_ZETA2, _hmi.PA7_NOTCH_Q)
+    _hmi._apply_lqr_vib_ui_values(app, 4, 1.00, 0xFF, (1.00,) * 6, 4, _hmi.VIB_FLAGS_V505_FULL, _hmi.PA7_FN1_HZ, _hmi.PA7_ZETA1, _hmi.PA7_FN2_HZ, _hmi.PA7_ZETA2, _hmi.PA7_NOTCH_Q)
+    if hasattr(app, "compliance_ff_var"): app.compliance_ff_var.set("Tắt (0%)")
+    for vd in getattr(app, "driver_delay_vars", ())[:6]: vd.set("0")
     app_sync_lqr_vib_independent_state(app, send_if_open=app._is_link_open())
-    app._log("Đã khôi phục mặc định: LQR BẬT (Gain 1.20, Kp=1.00) + Chống rung PA7 BẬT (fn1=12.252, fn2=14.539 Hz, Q=4.5)", "LQR")
+    app._log(f"Đã khôi phục mặc định: LQR BẬT (Gain 1.00, Kp=1.00, Bù đàn hồi=Tắt) + Chống rung PA7 BẬT (fn1={_hmi.PA7_FN1_HZ:.2f}, fn2={_hmi.PA7_FN2_HZ:.2f} Hz, Q={_hmi.PA7_NOTCH_Q:.1f})", "LQR")
 def app_reset_lqr_only_defaults(app):
     if hasattr(app, "lqr_enabled_var"): app.lqr_enabled_var.set(True)
     app._syncing_gain_slider = True
     try:
-        app.lqr_gain_scale_var.set("1.20")
-        if (sl_v := getattr(app, "lqr_gain_slider_var", None)) is not None: sl_v.set(1.20)
+        app.lqr_gain_scale_var.set("1.00")
+        if (sl_v := getattr(app, "lqr_gain_slider_var", None)) is not None: sl_v.set(1.00)
     finally: app._syncing_gain_slider = False
     for v_kp in app.lqr_kp_vars[:6]: v_kp.set("1.00")
     if hasattr(app, "compliance_ff_var"): app.compliance_ff_var.set("Tắt (0%)")
     if "enc_strict" in getattr(app, "vib_flag_vars", {}): app.vib_flag_vars["enc_strict"].set(False)
     app_sync_lqr_vib_independent_state(app, send_if_open=app._is_link_open())
-    app._log("Đã khôi phục mặc định LQR: BẬT (Gain 1.20, Kp=1.00, Bù đàn hồi=Tắt, Khóa Enc=TẮT)", "LQR")
+    app._log("Đã khôi phục mặc định LQR: BẬT (Gain 1.00, Kp=1.00, Bù đàn hồi=Tắt, Khóa Enc=TẮT)", "LQR")
 def app_reset_vib_defaults(app):
     if hasattr(app, "vib_enabled_var"): app.vib_enabled_var.set(True)
     for var, val, fmt in ((app.vib_fn1_var, _hmi.PA7_FN1_HZ, ".3f"), (app.vib_zeta1_var, _hmi.PA7_ZETA1, ".3f"), (app.vib_fn2_var, _hmi.PA7_FN2_HZ, ".3f"), (app.vib_zeta2_var, _hmi.PA7_ZETA2, ".3f"), (app.vib_notch_q_var, _hmi.PA7_NOTCH_Q, ".1f")): var.set(format(float(val), fmt))
+    for vd in getattr(app, "driver_delay_vars", ())[:6]: vd.set("0")
     app_sync_lqr_vib_independent_state(app, send_if_open=app._is_link_open())
-    app._log("Đã khôi phục mặc định Chống rung PA7: BẬT (fn1=12.252, fn2=14.539 Hz, Q=4.5)", "CHỐNG RUNG")
+    app._log(f"Đã khôi phục mặc định Chống rung PA7: BẬT (fn1={_hmi.PA7_FN1_HZ:.2f}, z1={_hmi.PA7_ZETA1:.3f}, fn2={_hmi.PA7_FN2_HZ:.2f}, z2={_hmi.PA7_ZETA2:.3f} Hz, Q={_hmi.PA7_NOTCH_Q:.1f}, trễ pha=0 ms)", "CHỐNG RUNG")
 def app_get_vib_config_params(app):
     shaper_mode, notch_q = 4, app._parse_float_safe(app.vib_notch_q_var.get(), _hmi.PA7_NOTCH_Q, 1.0, 20.0)
     with suppress(Exception): shaper_mode = int(str(app.vib_mode_label_var.get() or "4:").split(":", 1)[0].strip())
@@ -628,18 +849,23 @@ def app_on_vib_ui_changed(app, *, sync_tab1 = None, mark_dirty = True, auto_send
     vp = app.get_vib_config_params()
     sm, vfl = int(vp["shaper_mode"]), int(vp["flags"])
     shaper_eff = (sm != 0) and (bool(vfl & _hmi.VIB_FLAG_SHAPER) or sm == 5)
-    mode_map = {0: "Tắt", 1: "ZV (2 xung)", 2: "ZVD (16.6 Hz)" if abs(vp["fn1_hz"] - 16.6) < 0.05 else "ZVD (12.25 Hz)", 3: "EI 5% (PA7 chuẩn)", 4: "2-Mode ZVD (12.25/14.54)", 5: "Biquad Notch"}
-    cur_sig = (sm, bool(vfl & _hmi.VIB_FLAG_SHAPER), round(float(vp["fn1_hz"]), 3), round(float(vp["fn2_hz"]), 3), round(float(vp["notch_q"]), 1), bool(vfl & _hmi.VIB_FLAG_ENC_STRICT))
+    mode_map = {0: "Tắt", 1: "ZV (2 xung)", 2: "ZVD (3 xung)", 3: "EI 5% (PA7 chuẩn)", 4: "2-Mode ZVD", 5: "Biquad Notch"}
+    cur_sig = (sm, bool(vfl & _hmi.VIB_FLAG_SHAPER), round(float(vp["fn1_hz"]), 3), round(float(vp["zeta1"]), 3), round(float(vp["fn2_hz"]), 3), round(float(vp["zeta2"]), 3), round(float(vp["notch_q"]), 1), bool(vfl & _hmi.VIB_FLAG_ENC_STRICT))
     prev_sig = getattr(app, "_last_vib_shaper_sig", None)
     app._last_vib_shaper_sig = cur_sig
-    if sync_tab1 is True:
-        app.use_zvd_var.set(bool(shaper_eff))
-        app.shaper_mode_var.set(mode_map.get(sm, "2-Mode ZVD (12.25/14.54)") if shaper_eff else "Tắt")
+    if sync_tab1 is not False:
+        if hasattr(app, "use_zvd_var"): app.use_zvd_var.set(bool(shaper_eff))
+        if hasattr(app, "shaper_mode_var"): app.shaper_mode_var.set(mode_map.get(sm, "2-Mode ZVD") if shaper_eff else "Tắt")
     if mark_dirty and prev_sig is not None and app._is_link_open(): app._vib_cfg_dirty = True
     app.hdr_vib_pill_var.set("Chống rung: BẬT" if shaper_eff else "Chống rung: TẮT")
     if callable(getattr(app, "_refresh_vib_vf_ui", None)): app._refresh_vib_vf_ui()
+    if callable(fn_r4 := getattr(app, "_tab4a_refresh_chart", None)):
+        with suppress(Exception): fn_r4(force=False, if_visible=False)
     if mark_dirty and prev_sig is not None and callable(getattr(app, "_sync_control_buttons_ui", None)): app._sync_control_buttons_ui()
-    if auto_send and app._is_link_open() and callable(auto_fn := getattr(app, "_schedule_auto_send_vib", None)): auto_fn(0)
+    if auto_send:
+        if app._is_link_open() and callable(auto_fn := getattr(app, "_schedule_auto_send_vib", None)): auto_fn(0)
+        elif (not app._is_link_open()) and prev_sig is not None and cur_sig != prev_sig:
+            app._log(f"Cập nhật Chống rung cục bộ: Mode={sm}, flags=0x{vfl:02X}, fn1={float(vp['fn1_hz']):.3f}, z1={float(vp['zeta1']):.3f}, fn2={float(vp['fn2_hz']):.3f}, z2={float(vp['zeta2']):.3f}, Q={float(vp['notch_q']):.1f}, Khóa Enc={'BẬT' if (vfl & _hmi.VIB_FLAG_ENC_STRICT) else 'TẮT'}", "CHỐNG RUNG")
 def app_get_lqr_plot_snapshot(app):
     if (ring := app._ensure_lqr_vib_ring()) is not None and len(ring) >= 2 and (snap := ring.snapshot()).get("t_s") is not None and len(snap["t_s"]) >= 2: return snap
     return {}
@@ -681,41 +907,67 @@ def _resolve_calculated_pose_deg(app, home_angle, *, t_live=None, prefer_pts_sta
     return tuple(float(app.commanded[i]) / float(app.scales[i]) for i in range(6)) if (isinstance(getattr(app, "commanded", None), (tuple, list)) and len(app.commanded) == 6) else home_angle
 def app_open_3d_robot_window(app, home_angle):
     def _get_3d_telemetry():
-        pts, snap, m_mode, c_tr, t_c = _active_display_points(app), _live_hist_snapshot(getattr(app, "_live_chart_history", None)), getattr(app, "_active_motion_mode", None), None, None
+        pts = _active_display_points(app)
+        snap = _live_hist_snapshot(getattr(app, "_live_chart_history", None))
+        m_mode = getattr(app, "_active_motion_mode", None)
+        c_tr, t_c = None, None
         if pts:
             t_arr, _, xyz_arr, _ = app._compute_planned_xyz_rpy_cached(pts)
-            if xyz_arr is not None and len(xyz_arr) > 0: c_tr, t_c = xyz_arr, t_arr
+            if xyz_arr is not None and len(xyz_arr) > 0:
+                c_tr, t_c = xyz_arr, t_arr
         q_calc = _resolve_calculated_pose_deg(app, home_angle, prefer_pts_start=True)
-        q_enc = app.last_actual or q_calc
+        q_enc = app.last_actual if app.last_actual is not None else (home_angle if not app._is_link_open() else q_calc)
         e_tr, t_e = (snap["xyz_enc"], snap["t"]) if snap is not None else (None, None)
         has_tr = (c_tr is not None) or (e_tr is not None and len(e_tr) > 0)
-        return {"q_calc": q_calc, "q_stm": None, "q_enc": q_enc, "motion_mode": m_mode, "trails": {"calc": c_tr, "stm": None, "enc": e_tr} if has_tr else None, "trail_times": {"calc": t_c, "stm": None, "enc": t_e} if has_tr else None}
-    return _open_views_fn(app, "3D", "cửa sổ 3D Robot", "show_3d_robot", get_telemetry_cb=_get_3d_telemetry, singleton_key="show_3d_robot")
-def app_create_collapsible_section(app, parent, title, btn_attr, *, initial_open = True, body_padding=(6, 3), extra_header_builder=None):
+        return {
+            "q_calc": q_calc,
+            "q_stm": None,
+            "q_enc": q_enc,
+            "motion_mode": m_mode,
+            "trails": {"calc": c_tr, "stm": None, "enc": e_tr} if has_tr else None,
+            "trail_times": {"calc": t_c, "stm": None, "enc": t_e} if has_tr else None,
+        }
+    return _open_views_fn(
+        app,
+        "3D",
+        "cửa sổ 3D Robot",
+        "show_3d_robot",
+        get_telemetry_cb=_get_3d_telemetry,
+        get_trajectory_cb=lambda: (app.points or app.checked_points),
+        singleton_key="show_3d_robot",
+    )
+def app_create_collapsible_section(app, parent, title, btn_attr, *, initial_open = True, body_padding=(6, 3), extra_header_builder=None, display_title = None, hdr_height = None):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
+    disp = str(display_title).strip() if display_title else str(title)
     open_var = tk.BooleanVar(master=app.root, value=bool(initial_open))
     card = tk.Frame(parent, bg=_hmi.ISA_BG_CARD, highlightbackground=_hmi.ISA_BORDER_CARD, highlightthickness=1, bd=0)
     hdr = tk.Frame(card, bg=_hmi.ISA_BG_SURFACE, bd=0, highlightthickness=0)
+    if hdr_height:
+        hdr.configure(height=int(hdr_height))
+        hdr.pack_propagate(False)
     hdr.pack(side="top", fill="x")
-    btn_tog = tk.Button(hdr, text=f"{'▾' if initial_open else '▸'} {title}", font=_hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_PRIMARY, activebackground=_hmi.ISA_BG_BTN_HOVER, activeforeground=_hmi.ISA_TEXT_PRIMARY, relief="flat", bd=0, highlightthickness=0, takefocus=0, anchor="w", padx=6 if cd else 8, pady=1 if hi_dpi else (3 if cd else 4), cursor="hand2", command=lambda t=title: app.toggle_section(t))
-    btn_tog.pack(side="left")
+    btn_tog = tk.Button(hdr, text=f"{'▾' if initial_open else '▸'} {disp}", font=_hmi.FONT_UI_SM_BOLD if cd else _hmi.FONT_UI_BOLD, bg=_hmi.ISA_BG_SURFACE, fg=_hmi.ISA_TEXT_PRIMARY, activebackground=_hmi.ISA_BG_BTN_HOVER, activeforeground=_hmi.ISA_TEXT_PRIMARY, relief="flat", bd=0, highlightthickness=0, takefocus=0, anchor="w", padx=4 if (cd and hdr_height) else (5 if (cd or hdr_height) else 7), pady=0 if (hi_dpi or cd) else 1, cursor="hand2", command=lambda t=title: app.toggle_section(t))
+    btn_tog.pack(side="left", fill="y" if hdr_height else "none")
     if callable(extra_header_builder): extra_header_builder(hdr)
     sep = tk.Frame(card, bg=_hmi.ISA_BG_BTN_HOVER, height=1, bd=0, highlightthickness=0)
-    bp = (min(body_padding[0], 3), 1) if cd else body_padding
+    bp = (min(body_padding[0], 5), min(body_padding[1], 3)) if cd else body_padding
     body, spacer = ttk.Frame(card, style="Card.TFrame", padding=bp), tk.Frame(card, height=1, bg=_hmi.ISA_BG_CARD, bd=0, highlightthickness=0)
     if initial_open:
         sep.pack(side="top", fill="x")
         body.pack(side="top", fill="both", expand=True)
-    app.collapsible_frames[title] = {"title": title, "frame": card, "body": body, "sep": sep, "spacer": spacer, "button": btn_tog, "open_var": open_var}
+    app.collapsible_frames[title] = {"title": title, "display_title": disp, "frame": card, "body": body, "sep": sep, "spacer": spacer, "button": btn_tog, "open_var": open_var}
     app.section_toggle_buttons[title], app.section_bodies[title], app.section_open_vars[title] = btn_tog, body, open_var
     setattr(app, btn_attr, btn_tog)
     return card, body
+
+
 def app_toggle_section(app, title, open_state = None):
     info = app.collapsible_frames.get(title) or next((v for k, v in app.collapsible_frames.items() if k.upper() == str(title).strip().upper()), None)
     if info is None: raise KeyError(f"Không tìm thấy khung '{title}'")
     nxt, body, sep = ((not bool(info["open_var"].get())) if open_state is None else bool(open_state)), info["body"], info.get("sep")
     info["open_var"].set(nxt)
-    info["button"].configure(text=f"{'▾' if nxt else '▸'} {info['title']}")
+    disp = info.get("display_title") or info["title"]
+    info["button"].configure(text=f"{'▾' if nxt else '▸'} {disp}")
     if sep is not None: _pack_vis(sep, nxt, side="top", fill="x")
     _pack_vis(body, nxt, side="top", fill="both", expand=True)
     app_reflow_tab1(app)
@@ -723,35 +975,22 @@ def app_toggle_section(app, title, open_state = None):
         with suppress(Exception):
             app.root.update_idletasks()
             sash_fn()
-    if (not nxt) and (mp := getattr(app, "main_paned", None)) is not None and not getattr(app, "_log_expanded", False) and not getattr(app, "_user_dragged_log_sash", False) and str(info["title"]).upper() != "THÔNG BÁO":
-        with suppress(Exception):
-            panes = mp.panes()
-            if len(panes) == 2:
-                p0, p1 = mp.nametowidget(panes[0]), mp.nametowidget(panes[1])
-                mp.forget(p0)
-                mp.add(p0, before=p1, stretch="always", minsize=300 if getattr(app, "_compact_dpi", False) else 360)
+            app.root.after_idle(sash_fn)
     return nxt
-_NO_VSTRETCH = frozenset(("TEntry", "Entry", "TCombobox", "TScale", "TSeparator", "TProgressbar", "Text", "Scrollbar", "TScrollbar", "Canvas"))
-def _stretch_fill(w):
-    """Bố cục co giãn dọc: weight hàng = số hàng con, nút/nhãn sticky ns → các cột lấp đầy chiều cao."""
-    if w.winfo_class() in _NO_VSTRETCH or getattr(w, "_no_vstretch", False): return 0
-    if (packed := w.pack_slaves()): return sum(_stretch_fill(s) for s in packed if int(s.pack_info().get("expand", 0)))
-    if not (slaves := w.grid_slaves()): return int(getattr(w, "_vstretch_weight", 1) or 1)
-    rows = {}
-    for s in slaves:
-        gi, u = s.grid_info(), _stretch_fill(s)
-        if u and s.winfo_class() not in _NO_VSTRETCH and not getattr(s, "_no_vstretch", False): s.grid_configure(sticky="".join(sorted(set(str(gi.get("sticky", "")) + "ns"))))
-        if int(gi.get("rowspan", 1)) == 1: rows[int(gi["row"])] = max(rows.get(int(gi["row"]), 0), u)
-    for r_i, u in rows.items(): w.rowconfigure(r_i, weight=u)
-    return sum(rows.values())
+
+
 def app_reflow_tab1(app):
-    cols = getattr(app, "_tab1_cols", ())
-    for col_f in cols:
-        with suppress(Exception): _stretch_fill(col_f)
-    if cols and float(getattr(app, "_dpi_scale", 1.0)) >= 1.35:
-        with suppress(Exception):
-            for ri, wt in ((0, 1), (1, 1), (2, 2), (3, 6)):
-                if int(cols[0].rowconfigure(ri, "weight") or 0) > 0: cols[0].rowconfigure(ri, weight=wt)
+    """Khóa gọn bố cục Tab 1 v2_2 (weight=0 cho 4 cột & hàng K1..K6) — 0 kéo giãn khe trắng, 0 phình nút ở mọi độ phân giải."""
+    with suppress(Exception):
+        cols = getattr(app, "_tab1_cols", ())
+        if len(cols) >= 4:
+            for ri in range(4):
+                cols[0].rowconfigure(ri, weight=0)
+            cols[0].rowconfigure(4, weight=0)
+            for ci in (1, 2, 3):
+                cols[ci].rowconfigure(0, weight=0)
+
+
 def app_build_ui(app):
     cd, hi_dpi = bool(getattr(app, "_compact_dpi", False)), float(getattr(app, "_dpi_scale", 1.0)) >= 1.35
     if not isinstance(getattr(app, "_tooltips", None), dict): app._tooltips = {}
@@ -762,35 +1001,91 @@ def app_build_ui(app):
     nb_host = ttk.Frame(app.main_paned, style="App.TFrame")
     _cfg_grid(nb_host, ((0, 1),), ((0, 1),))
     app.notebook = _gw(ttk.Notebook(nb_host, style="HMI.TNotebook"), 0, 0, "nsew")
-    upper_pane = app.tab_control = ttk.Frame(app.notebook, style="App.TFrame", padding=(3, 2) if cd else (5, 4))
-    _cfg_grid(upper_pane, ((0, 34, 340), (1, 18, 190 if not hi_dpi else 225), (2, 26, 225), (3, 22, 195)) if cd else ((0, 34, 395), (1, 18, 200), (2, 26, 255), (3, 22, 215)), ((0, 1),))
-    cols = []
-    for ci, px, r0_w in ((0, (0, 3 if cd else 4), 0), (1, 3 if cd else 4, 1), (2, 3 if cd else 4, 1), (3, (3 if cd else 4, 0), 1)):
-        col_f = _gw(ttk.Frame(upper_pane, style="App.TFrame"), 0, ci, "nsew", px, (0, 2 if cd else 3))
-        _cfg_grid(col_f, ((0, 1),), ((0, r0_w),) if r0_w else ())
-        cols.append(col_f)
-    for fn, c_w in ((app._build_frame_ket_noi, cols[0]), (app._build_frame_quy_dao, cols[0]), (app._build_frame_canh_bao, cols[0]), (app._build_frame_dieu_khien, cols[0]), (app._build_frame_thong_so, cols[1]), (app._build_frame_chay_tay, cols[2]), (app._build_frame_goc, cols[3]), (app._build_feed_and_hw_strip, upper_pane), (app._build_frame_cau_hinh_nang_cao, upper_pane)):
+    upper_pane = app.tab_control = ttk.Frame(app.notebook, style="App.TFrame", padding=(4, 2) if cd else (6, 3))
+    _cfg_grid(
+        upper_pane,
+        ((0, 27, 336 if cd else 330), (1, 73, 926 if cd else 880)),
+        ((0, 0), (1, 0), (2, 0), (3, 1)),
+    )
+
+    gap_x = 3 if cd else 4
+    # CỘT TRÁI GỐC: KẾT NỐI -> QUỸ ĐẠO -> CẢNH BÁO -> ĐIỀU KHIỂN (chiều cao tự nhiên gọn chặt)
+    left_col = _gw(ttk.Frame(upper_pane, style="App.TFrame"), 0, 0, "new", (0, gap_x), (0, 3))
+    left_col.columnconfigure(0, weight=1)
+
+    # VÙNG PHẢI 2 TẦNG: trên = 3 cột song song khóa chiều cao từng dòng K1..K6 (weight=0), dưới = Card JOG KHÔNG GIAN TCP 50%|50% khớp đáy Cột 0
+    right_zone = _gw(ttk.Frame(upper_pane, style="App.TFrame"), 0, 1, "nsew", (gap_x, 0), (0, 3))
+    _cfg_grid(right_zone, ((0, 1),), ((0, 0), (1, 1)))
+
+    right_top = _gw(ttk.Frame(right_zone, style="App.TFrame"), 0, 0, "ew")
+    _cfg_grid(
+        right_top,
+        (
+            (0, 28 if cd else 26, 266 if cd else 242),
+            (1, 28 if cd else 27, 262 if cd else 244),
+            (2, 44 if cd else 47, 398 if cd else 394),
+        ),
+        ((0, 0),),
+    )
+    r_cols = []
+    for ci, px in ((0, (0, gap_x)), (1, (gap_x, gap_x)), (2, (gap_x, 0))):
+        cf = _gw(ttk.Frame(right_top, style="App.TFrame"), 0, ci, "new", px, 0)
+        cf.columnconfigure(0, weight=1)
+        r_cols.append(cf)
+
+    for fn, c_w in (
+        (app._build_frame_ket_noi, left_col),
+        (app._build_frame_quy_dao, left_col),
+        (app._build_frame_canh_bao, left_col),
+        (app._build_frame_dieu_khien, left_col),
+        (app._build_frame_thong_so, r_cols[0]),
+        (app._build_frame_chay_tay, r_cols[1]),
+        (app._build_frame_goc, r_cols[2]),
+    ):
         fn(c_w)
-    app._tab1_cols = tuple(cols)
+    _hmi.app_build_jog_tcp_strip(app, right_zone)
+    app._build_feed_and_hw_strip(upper_pane)
+    app._build_frame_cau_hinh_nang_cao(upper_pane)
+    _gw(tk.Frame(upper_pane, bg=_hmi.ISA_BG_WINDOW, height=1), 3, 0, "nsew", columnspan=2)
+    app._tab1_cols = (left_col, r_cols[0], r_cols[1], r_cols[2])
     app_reflow_tab1(app)
     app.tab_lqr = _hmi.build_tab_lqr_only(app, app.notebook)
     app.tab_vib = _hmi.build_tab_vibration_only(app, app.notebook)
     app.tab_analysis = _hmi.build_tab_vib_analysis(app, app.notebook)
-    for tab_w, tab_t in ((app.tab_control, "1. Điều khiển"), (app.tab_lqr, "2. Điều khiển LQR"), (app.tab_vib, "3. Chống rung"), (app.tab_analysis, "4. Phân tích dao động")): app.notebook.add(tab_w, text=tab_t)
+    from modules import hmi_ghep_chu_tab as _hgc
+    app.tab_ghep_chu = _hgc.build_tab_ghep_chu(app, app.notebook)
+    from modules import hmi_k6_speed_tab as _hk6
+    app.tab_k6_speed = _hk6.build_tab_k6_speed(app, app.notebook)
+    for tab_w, tab_t in ((app.tab_control, "1. Điều khiển"), (app.tab_lqr, "2. Điều khiển LQR"), (app.tab_vib, "3. Chống rung"), (app.tab_analysis, "4. Phân tích dao động"), (app.tab_ghep_chu, "5. Ghép chữ"), (app.tab_k6_speed, "6. Quay trục K6")): app.notebook.add(tab_w, text=tab_t)
     def _clear_entry_selections(_ev=None):
         with suppress(Exception):
-            for ent in (getattr(app, "ent_lqr_gain", None), getattr(app, "ent_baud", None), getattr(app, "ent_step_mm", None), getattr(app, "ent_quick_text", None), *(getattr(app, "lqr_kp_entries", ()) or ()), *(getattr(app, "vib_param_entries", ()) or ())):
+            for ent in (getattr(app, "ent_lqr_gain", None), getattr(app, "ent_baud", None), getattr(app, "ent_step_mm", None), getattr(app, "ent_quick_text", None), getattr(app, "ent_gc_text", None), *(getattr(app, "lqr_kp_entries", ()) or ()), *(getattr(app, "vib_param_entries", ()) or ()), *((getattr(app, "_gc_entries", None) or {}).values())):
                 if ent is not None and ent.winfo_exists(): ent.selection_clear()
             if (fw := app.root.focus_get()) is not None and fw.winfo_class() in ("Entry", "TEntry", "TCombobox"):
                 app.notebook.focus_set()
-            if callable(getattr(app, "_refresh_vib_vf_ui", None)): app._refresh_vib_vf_ui()
+            sel_tab = str(app.notebook.select())
+            if callable(fn_t2 := getattr(app, "_tab2_set_visible", None)):
+                fn_t2(sel_tab == str(app.tab_lqr))
+            if sel_tab == str(app.tab_vib) and callable(getattr(app, "_refresh_vib_vf_ui", None)):
+                app._refresh_vib_vf_ui()
+            if sel_tab == str(app.tab_analysis):
+                sub_nb = getattr(app, "vib_analysis_nb", None)
+                sel_sub = str(sub_nb.select()) if (sub_nb is not None and sub_nb.winfo_exists()) else ""
+                if callable(fn_t4a := getattr(app, "_tab4a_set_visible", None)):
+                    fn_t4a(sel_sub == str(getattr(app, "tab_vib_campbell", "")))
+                if sel_sub == str(getattr(app, "tab_vib_measure", "")) and callable(fn_vm := getattr(app, "_vib_measure_ensure_canvas", None)):
+                    fn_vm()
+            elif callable(fn_t4a := getattr(app, "_tab4a_set_visible", None)):
+                fn_t4a(False)
+            if callable(sash_fn := getattr(app, "_apply_paned_responsive_sash", None)) and getattr(app, "main_paned", None) is not None and app.main_paned.winfo_ismapped():
+                sash_fn()
     app.notebook.bind("<<NotebookTabChanged>>", _clear_entry_selections, add="+")
     with suppress(Exception): app.root.after_idle(_clear_entry_selections)
     bottom_pane = ttk.Frame(app.main_paned, style="App.TFrame")
     _cfg_grid(bottom_pane, ((0, 1),), ((0, 1),))
     app._build_frame_thong_bao(bottom_pane)
-    app.main_paned.add(nb_host, stretch="always", minsize=300 if cd else 360)
-    app.main_paned.add(bottom_pane, stretch="never", minsize=52 if cd else 56)
+    app.main_paned.add(nb_host, stretch="always", minsize=280 if cd else 320)
+    app.main_paned.add(bottom_pane, stretch="never", minsize=54 if cd else 56)
     app._user_dragged_log_sash, app._paned_autosized_tall, app._paned_cfg_after_id, app._paned_sash_inited = False, False, None, False
     def _on_paned_press(ev):
         with suppress(Exception):
@@ -799,13 +1094,29 @@ def app_build_ui(app):
         app._paned_cfg_after_id = None
         with suppress(Exception):
             if not app.main_paned.winfo_exists() or getattr(app, "_log_expanded", False) or getattr(app, "_user_dragged_log_sash", False): return
-            h_p, nb_req = int(app.main_paned.winfo_height()), int(nb_host.winfo_reqheight())
-            if h_p > 420 and nb_req > 50:
-                adv_open = bool((v_adv := app.section_open_vars.get("CẤU HÌNH NÂNG CAO")) is not None and v_adv.get())
-                log_min = 48 if (cd or adv_open) else 64
-                up_h = min(h_p - log_min, max(nb_req + (4 if adv_open else 12), int(h_p * 0.85)))
-                app.main_paned.sash_place(0, 0, max(300 if cd else 360, up_h))
-                app._paned_autosized_tall = up_h < h_p - 100
+            app.root.update_idletasks()
+            h_p = int(app.main_paned.winfo_height())
+            if h_p <= 380: return
+            sash_w = 4 if cd else 6
+            cur_tab = str(app.notebook.select() or "")
+            is_tab1 = (not cur_tab) or (cur_tab == str(app.tab_control))
+            adv_open = bool((v_adv := app.section_open_vars.get("CẤU HÌNH NÂNG CAO")) is not None and v_adv.get())
+            log_min = (56 if (cd or adv_open or h_p < 660) else 64) + sash_w
+            if is_tab1:
+                nb_h, tc_h = int(app.notebook.winfo_height()), int(app.tab_control.winfo_height())
+                tab_bar_h = (nb_h - tc_h) if (nb_h > 40 and tc_h > 20 and 18 <= (nb_h - tc_h) <= 48) else (28 if cd else 32)
+                r0_h = max(int(left_col.winfo_reqheight()), int(right_zone.winfo_reqheight()))
+                r1_h = int(app.frm_feed_hw_strip.winfo_reqheight())
+                r2_h = int(app.frm_cau_hinh_nang_cao.winfo_reqheight())
+                # Tổng chiều cao chính xác 3 hàng nội dung Tab 1 + padding upper_pane (KHÔNG kéo 85% tạo mảng xám trống!)
+                tc_exact = r0_h + r1_h + r2_h + (10 if cd else 12)
+                tab1_need = max(int(app.tab_control.winfo_reqheight()), tc_exact) + tab_bar_h + 2
+                up_h = min(h_p - log_min, max(280 if cd else 320, tab1_need))
+            else:
+                nb_req = int(nb_host.winfo_reqheight())
+                up_h = min(h_p - log_min, max(nb_req + 8, int(h_p * 0.85)))
+            app.main_paned.sash_place(0, 0, max(280 if cd else 320, up_h))
+            app._paned_autosized_tall = up_h < h_p - 100
     app._apply_paned_responsive_sash = _apply_paned_responsive_sash
     def _on_paned_configure(_ev=None):
         app._cancel_after("_paned_cfg_after_id")
@@ -918,7 +1229,8 @@ def app_simulate_trajectory(app, *, sync = None):
     win = _open_views_fn(app, "QUỸ ĐẠO", "mô phỏng 3D", "show_simulation", pts, lambda: app._log("Đã hoàn tất mô phỏng quỹ đạo 3D (không phát xung UART)", "QUỸ ĐẠO"), singleton_key="show_simulation")
     return _log_ok(app, "Đang mở cửa sổ mô phỏng quỹ đạo 3D...", "QUỸ ĐẠO", win) if win is not None else None
 def _arm_manual_or_home(app, pts, segs, arm_cmd, move_cmd, mode_name, planned_from, *, on_after_arm=None):
-    pts_copy, segs_copy = (list(pts) if pts is not None else None), (segs if pts is None else list(segs))
+    pts_copy = list(pts) if pts is not None else None
+    segs_copy = segs if (pts is None or getattr(segs, "_pvt_raw", None) is not None) else list(segs)
     if (seq := app._send_packet(arm_cmd, b"\x01")) is None: return None
     try:
         on_after_arm() if callable(on_after_arm) else (_restore_mcu_vib_shaper_if_suppressed(app) if mode_name in ("manual", "home") else None)
@@ -938,19 +1250,25 @@ def _compute_cur_q_deg(app, default = (0.0, 90.0, 0.0, 0.0, -90.0, 0.0)):
 def _cur_q_deg(app, default = (0.0, 90.0, 0.0, 0.0, -90.0, 0.0)):
     return fn() if callable(fn := getattr(app, "_get_current_robot_angles_deg", None)) else _compute_cur_q_deg(app, default)
 def _resolve_manual_stream_cmd(app, pts, segs, fallback_cmd, start_steps):
-    if not (bool(getattr(app, "use_pvt_var", None) and app.use_pvt_var.get()) and pts is not None and len(pts) >= 3 and segs is not None and len(segs) >= 2 and isinstance(start_steps, (tuple, list)) and len(start_steps) == 6):
+    if not (bool(getattr(app, "use_pvt_var", None) and app.use_pvt_var.get()) and pts is not None and len(pts) >= 2 and segs is not None and len(segs) >= 1 and isinstance(start_steps, (tuple, list)) and len(start_steps) == 6):
         return segs, fallback_cmd
     with suppress(Exception):
-        from modules import trajectory as _tr
         from modules import protocol as _pr
         adapt = bool(getattr(app, "use_adaptive_pvt_var", None) and app.use_adaptive_pvt_var.get())
         host_q46 = bool(getattr(app, "use_host_q46_var", None) and app.use_host_q46_var.get())
-        pvt_segs = _tr.to_pvt_segments(pts, app.scales, rest_endpoints=True, adaptive_coalesce=adapt, auto_subdivide=True)
-        end_s = tuple(int(x) for x in segs[-1][1])
-        exp_d = tuple(end_s[i] - int(start_steps[i]) for i in range(6))
-        if pvt_segs and all(any(int(d) != 0 for d in s[1]) for s in pvt_segs) and tuple(sum(int(s[1][j]) for s in pvt_segs) for j in range(6)) == exp_d:
-            cmd_k = getattr(_pr, "PVT_Q46", 0x2A) if host_q46 else (getattr(_pr, "PVT_BATCH", 0x29) if adapt else getattr(_pr, "PVT", 0x26))
-            return pvt_segs, cmd_k
+        cmd_k = getattr(_pr, "PVT_Q46", 0x2A) if host_q46 else (getattr(_pr, "PVT_BATCH", 0x29) if adapt else getattr(_pr, "PVT", 0x26))
+        if isinstance(segs[0], tuple) and len(segs[0]) == 4:
+            end_s = _clamp_target_steps_in_limits(pts[-1][1:7], app.scales)
+            exp_d = tuple(end_s[i] - int(start_steps[i]) for i in range(6))
+            if all(any(int(d) != 0 for d in s[1]) for s in segs) and tuple(sum(int(s[1][j]) for s in segs) for j in range(6)) == exp_d:
+                return segs, cmd_k
+        if len(pts) >= 3 and len(segs) >= 2 and isinstance(segs[0], tuple) and len(segs[0]) == 2:
+            from modules import trajectory as _tr
+            pvt_segs = _tr.to_pvt_segments(pts, app.scales, rest_endpoints=True, adaptive_coalesce=adapt, auto_subdivide=True)
+            end_s = tuple(int(x) for x in segs[-1][1])
+            exp_d = tuple(end_s[i] - int(start_steps[i]) for i in range(6))
+            if pvt_segs and all(any(int(d) != 0 for d in s[1]) for s in pvt_segs) and tuple(sum(int(s[1][j]) for s in pvt_segs) for j in range(6)) == exp_d:
+                return pvt_segs, cmd_k
     return segs, fallback_cmd
 def _launch_home_now(app, home_angle, arm_cmd, move_cmd):
     try:
@@ -1257,17 +1575,23 @@ def app_on_dh_d6_changed(app, tsr_mod, def_d6_fn, fmt_d6_fn):
     app.dh_profile_var.set(prev)
     return _fail(app, f"Độ dài Đầu bút d6 không hợp lệ ({raw_val!r}; cần chọn danh sách hoặc nhập số mm trong (0, 600]) — khôi phục {prev!r}", "CẤU HÌNH")
 def app_get_advanced_ui_config(app, vib_flag_notch, lqr_flag_notch):
+    vib_p, lqr_p = app.get_vib_config_params(), app.get_lqr_config_params()
+    vib_fl, lqr_fl = int(vib_p["flags"]), int(lqr_p["flags"])
     raw_sh = str(app.shaper_mode_var.get() or "")
     up_sh = raw_sh.upper()
-    shaper_code = "OFF" if (not app.use_zvd_var.get() or raw_sh == "Tắt" or up_sh.startswith("0:")) else next((code for toks, code in ((("2-MODE", "2MODE"), "2-MODE"), (("NOTCH",), "NOTCH"), (("EI",), "EI"), (("ZVD",), "ZVD"), (("ZV",), "ZV")) if any(t in up_sh for t in toks)), "EI")
-    vib_p, lqr_p = app.get_vib_config_params(), app.get_lqr_config_params()
-    fn1_val = 16.60 if "16.6" in raw_sh else (12.252 if "12.25" in raw_sh else float(vib_p["fn1_hz"]))
+    if (not app.use_zvd_var.get()) or raw_sh == "Tắt" or up_sh.startswith("0:"):
+        shaper_code = "OFF"
+    else:
+        shaper_code = next((code for toks, code in ((("2-MODE", "2MODE"), "2-MODE"), (("NOTCH",), "NOTCH"), (("EI",), "EI"), (("ZVD",), "ZVD"), (("ZV",), "ZV")) if any(t in up_sh for t in toks)), "2-MODE")
+    fn1_val = 16.60 if "16.6" in raw_sh else float(vib_p["fn1_hz"])
     base_pad_mm = app._parse_float_safe(app.base_pad_mm_var.get(), float(app._last_valid_base_pad_mm), 0.0, 200.0)
-    vib_fl, lqr_fl = int(vib_p["flags"]), int(lqr_p["flags"])
+    dd_vars = getattr(app, "driver_delay_vars", None) or ()
+    driver_delay_ms = tuple(app._parse_float_safe(dd_vars[i].get(), 0.0, -100.0, 100.0) for i in range(6)) if len(dd_vars) >= 6 else (0.0,) * 6
     mcu_notch = int(vib_p["shaper_mode"]) > 0 and bool(vib_fl & vib_flag_notch) and (int(lqr_p["mode"]) == 4 or int(lqr_p["mode"]) == 0 or bool(lqr_fl & lqr_flag_notch) or shaper_code == "NOTCH")
     raw_cfg = {
         "ppr": app.motor_ppr_var.get() or 4000, "k6_ppr": app.k6_ppr_var.get(),
         "pen_delay_mm": app._parse_float_safe(app.brush_lag_var.get(), 0.0, 0.0, 6.0),
+        "driver_delay_ms": driver_delay_ms,
         "use_pvt_0x26": bool(app.use_pvt_var.get()), "merge_pvt": bool(app.use_adaptive_pvt_var.get()), "precompute_q46_0x2a": bool(app.use_host_q46_var.get()),
         "pvt_period_mode": app.pvt_dt_var.get(), "input_shaper": shaper_code, "shaper_mode": shaper_code,
         "shaper_fn1_hz": fn1_val, "shaper_zeta1": float(vib_p["zeta1"]), "shaper_fn2_hz": float(vib_p["fn2_hz"]), "shaper_zeta2": float(vib_p["zeta2"]), "notch_q": float(vib_p["notch_q"]),
@@ -1381,28 +1705,34 @@ def app_sync_control_buttons_ui(app, colors, *, force = False):
     jog_st = "normal" if can_motion else "disabled"
     for b_j in tuple(getattr(app, "btn_minus", ())) + tuple(getattr(app, "btn_plus", ())) + tuple(getattr(app, "cart_jog_buttons", {}).values()): _try_cfg(b_j, state=jog_st)
 def app_scan_ports(app, rg, silent = False):
-    scan_fn, ports, preferred = getattr(rg._proto, "scan_com_ports", None), [], None
     try:
-        if callable(scan_fn):
-            info = scan_fn(include_details=True)
-            ports, preferred = list(info.get("ports") or ()), info.get("preferred")
-        else:
-            for item in list(rg._get_list_ports_module().comports()):
-                dev, desc = str(getattr(item, "device", item)), str(getattr(item, "description", "") or "").lower()
-                ports.append(dev)
-                if preferred is None and any(k in desc for k in ("stm", "stlink", "usb", "ch340", "cp210", "uart")): preferred = dev
-    except Exception as exc: return _fail(app, f"Không quét được cổng COM: {_fmt_err_vi(app, exc, 'quét cổng COM')}", "KẾT NỐI", []) if not silent else []
-    app.cmb_port["values"] = ports
-    last_p, dropped_p, cur, hint_note = _load_last_connected_port(app), str(getattr(app, "_dropped_com_port", "") or "").strip(), app.port_var.get().strip(), ""
-    if last_p and last_p in ports:
-        app.port_var.set(last_p)
-        hint_note = f" · Gợi ý cổng {'vừa mất kết nối' if last_p == dropped_p else 'gần nhất'}: {last_p} (đã chọn sẵn — không tự ON/nhả phanh)"
-    elif ports and (not cur or cur not in ports):
-        app.port_var.set(preferred or ports[0])
-        hint_note = f" · Cổng cũ ({last_p}) chưa cắm lại" if last_p else ""
-    elif last_p: hint_note = f" (gợi ý cổng cũ: {last_p})"
-    if not silent: app._log((f"Đã quét {len(ports)} cổng COM: {', '.join(ports)}" if ports else "Không tìm thấy cổng COM nào đang cắm") + hint_note, "KẾT NỐI")
-    return ports
+        scan = scan_classified_com_ports(comports_fn=rg._get_list_ports_module().comports)
+    except Exception as exc:
+        return _fail(app, f"Không quét được cổng COM: {_fmt_err_vi(app, exc, 'quét cổng COM')}", "KẾT NỐI", []) if not silent else []
+    labels, meta_by_dev = list(scan["labels"]), dict(scan["meta_by_dev"])
+    app._port_meta_by_dev, app.cmb_port["values"] = meta_by_dev, labels
+    last_dev, dropped_dev, cur_dev = extract_com_device(_load_last_connected_port(app)), extract_com_device(getattr(app, "_dropped_com_port", "")), extract_com_device(app.port_var.get().strip())
+    hint_note = ""
+    if cur_dev and cur_dev in meta_by_dev: app.port_var.set(meta_by_dev[cur_dev]["label"])
+    elif dropped_dev and dropped_dev in meta_by_dev:
+        app.port_var.set(meta_by_dev[dropped_dev]["label"])
+        hint_note = f" · Gợi ý cổng vừa mất kết nối: {meta_by_dev[dropped_dev]['label']} (không tự ON/nhả phanh)"
+    elif scan["has_usb_cdc"]:
+        pick_lbl = meta_by_dev[last_dev]["label"] if (last_dev and last_dev in meta_by_dev and meta_by_dev[last_dev]["is_usb_cdc"]) else (scan["preferred_label"] or labels[0])
+        app.port_var.set(pick_lbl)
+        hint_note = f" · Ưu tiên cổng USB-C STM32: {pick_lbl}"
+    elif last_dev and last_dev in meta_by_dev:
+        app.port_var.set(meta_by_dev[last_dev]["label"])
+        hint_note = f" · Gợi ý cổng gần nhất: {meta_by_dev[last_dev]['label']} (đã chọn sẵn — không tự ON/nhả phanh)"
+    elif labels:
+        app.port_var.set(scan["preferred_label"] or labels[0])
+        hint_note = f" · Cổng cũ ({last_dev}) chưa cắm lại" if last_dev else ""
+    elif last_dev: hint_note = f" (gợi ý cổng cũ: {last_dev})"
+    sync_baud_entry_for_port(app, rg)
+    if not getattr(app, "connected", False) and callable(getattr(app, "_update_hw_status_line", None)):
+        with suppress(Exception): app._update_hw_status_line(None)
+    if not silent: app._log((f"Đã quét {len(labels)} cổng COM: {', '.join(labels)}" if labels else "Không tìm thấy cổng COM nào đang cắm") + hint_note, "KẾT NỐI")
+    return labels
 def app_import_trajectory(app, file_path = None, *, sync = None, on_done=None):
     if app._is_motion_busy(): return _fail(app, "Không thể NHẬP quỹ đạo mới khi robot đang chạy hoặc đang tạm dừng", "QUỸ ĐẠO")
     if file_path is None:
@@ -1613,6 +1943,7 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
         _clear_estop_guard(app)
         if callable(ca := getattr(app, "_cancel_after", None)): ca("_lqr_resync_fallback_after_id")
         app._clear_motion_and_pause_state(send_unlock=False)
+        if callable(fn_fr := getattr(app, "_sync_feed_reset_on_mcu_stop", None)): fn_fr()
         rg.RealtimeGonApp._clear_pending_ctrl_maps(app, clear_link_all=True, restore_origin=True)
         rg._set_attrs(app, False, "estop_bypass _ppr_rehome_required _mcu_shaper_suppressed_for_pc_traj _soft_limits_sync_pending _deferred_resync_after_enc_fault _lqr_resync_awaiting_ver _axis_scale_nacked _axis_scale_auto_pushed _soft_limits_auto_pushed _soft_limits_nacked _v515_scale_limits_queried")
         app.app_version, app._encoder_origin_deg, app._raw_disconnect_pose_payload = None, rg.HOME_ANGLE, None
@@ -1637,9 +1968,14 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
         else: estop_guard = True
     elif (not st_on) and (not bool(st_br)) and getattr(app, "_estop_retry_after_id", None) is not None: _clear_estop_guard(app, clear_guard=False)
     app.queue_estimate, app.firmware_moving = (0, False) if estop_guard else (int(st.get("queued", 0)), st_mv)
+    if callable(fn_vm := getattr(app, "_vib_measure_on_status", None)):
+        with suppress(Exception): fn_vm(uptime_i, app._last_enc_raw)
+    if callable(fn_k6 := getattr(app, "_k6_speed_on_status", None)):
+        with suppress(Exception): fn_k6(uptime_i, int(app._last_enc_raw[5]), int(st.get("queued", 0)), flags_val, st_faults, st_on, bool(st_br))
     if (rec := getattr(app, "_diag_recorder", None)) is not None and rec.active:
         with suppress(Exception): rec.on_status(st, payload, app, stamp=stamp)
     app.commissioning_locked = bool(st.get("commissioning_locked", flags_val & 0x10))
+    prev_on_st = bool(app.on)
     if not estop_guard:
         if app.set_home_seq is None: app.homed = False if getattr(app, "_ppr_rehome_required", False) else bool(st.get("homed", flags_val & 0x02))
         if not on_mp and app.on_pending_seq is None and app.on_pending is None: app.on = st_on
@@ -1650,6 +1986,7 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
             prev_all_st, dm = (len(app.driver_states) == 6 and all(app.driver_states)), int(st["driver_mask"]) & 0x3F
             app.driver_states = [bool((dm >> i) & 1) for i in range(6)]
             _update_ts_flag(app, "_ena_all_acked_at", prev_all_st, all(app.driver_states))
+    if prev_on_st and (not app.on) and callable(fn_fr := getattr(app, "_sync_feed_reset_on_mcu_stop", None)): fn_fr()
     if st.get("alarm_bypassed") is not None and app.bypass_pending is None: app.bypass_warnings = bool(st["alarm_bypassed"])
     if (st_eb := st.get("estop_bypass", st.get("estop_bypassed"))) is not None and getattr(app, "estop_bypass_pending", None) is None: app.estop_bypass = bool(st_eb)
     turning_off = any(not bool(v[0]) for v in on_mp.values()) or bool(app.on_pending is not None and len(app.on_pending) >= 2 and not app.on_pending[1])
@@ -1702,7 +2039,7 @@ def _handle_status_packet(app, rg, payload, stamp, defer_status_ui):
         app._update_goc_table_ui(None, app.last_actual)
         if app.running or app.firmware_moving or app.paused: app._record_live_chart_sample(float(stamp))
         app._sync_theta_entries_from_live(force=False)
-    if app.firmware_moving and not app.running and not estop_guard: app._active_motion_mode = "trajectory"
+    if app.firmware_moving and not app.running and not estop_guard and not getattr(app, "_k6_speed_active", False): app._active_motion_mode = "trajectory"
     if app._awaiting_reconnect_pose_dialog and app.disconnect_pose_dialog is None:
         conn_ts = float(getattr(app, "_connected_at_ts", 0.0) or 0.0)
         if conn_ts <= 0.0 or (now_mono - conn_ts) >= 0.25:
@@ -1795,9 +2132,10 @@ def _handle_app_version_pkt(app, rg, payload):
     if len(payload) < 2: return
     ver, exp_ver = int(struct.unpack("<H", payload[:2])[0]), _hmi.get_expected_stm32_version(rg._THIS_DIR)
     app.app_version, is_old = ver, (exp_ver is not None and ver < int(exp_ver))
-    if hasattr(app, "hdr_fw_pill_var"): app.hdr_fw_pill_var.set(f"FW v{ver} ⚠ (cần v{exp_ver})" if is_old else f"FW v{ver} ✓")
+    ver_s, exp_s = _hmi.format_app_version(ver), _hmi.format_app_version(exp_ver)
+    if hasattr(app, "hdr_fw_pill_var"): app.hdr_fw_pill_var.set(f"FW {ver_s} ⚠ (cần {exp_s})" if is_old else f"FW {ver_s} ✓")
     _try_cfg(getattr(app, "lbl_hdr_fw_pill", None), bg=_hmi.ISA_WARN_BG if is_old else _hmi.ISA_BG_WINDOW, fg=_hmi.ISA_WARN_AMBER if is_old else _hmi.ISA_TEXT_SECONDARY)
-    app._log(f"CẢNH BÁO LỆCH PHIÊN BẢN FW: STM32 đang chạy v{ver} < v{exp_ver} — khuyến nghị nạp lại Firmware v{exp_ver}!" if is_old else f"STM32 xác nhận mã ứng dụng v{ver}", "STM32")
+    app._log(f"CẢNH BÁO LỆCH PHIÊN BẢN FW: STM32 đang chạy {ver_s} < {exp_s} — khuyến nghị nạp lại Firmware {exp_s}!" if is_old else f"STM32 xác nhận mã ứng dụng {ver_s}", "STM32")
     if ver >= 515 and bool(getattr(app, "lqr_enabled_var", None) and app.lqr_enabled_var.get()) and "enc_fb" in getattr(app, "lqr_flag_vars", {}) and not bool(app.lqr_flag_vars["enc_fb"].get()):
         app.lqr_flag_vars["enc_fb"].set(True)
         app._enc_fb_disabled_by_legacy_ppr_guard = False
@@ -1941,6 +2279,7 @@ def app_handle_packet(app, rg, kind, seq, payload, stamp, *, defer_status_ui = F
     sent_kind = int(lk_ent[0]) if (lk_ent is not None and (sent is None or not isinstance(sent[1], (int, float)) or float(lk_ent[1]) >= float(sent[1]))) else (sent[0] if sent is not None else None)
     aborted_k = _pop_link_map(link, "pop_aborted_stream_nack", "_aborted_stream_nacks", "_stream_lock", s_int)
     if aborted_k is None and sent_kind not in rg._MOTION_STREAM_KINDS and s_int not in app.link._unacked_move_seqs: app.link.ack_ctrl(s_int, resp_kind=kind)
+    if callable(fn_k6a := getattr(app, "_k6_speed_consume_ack_nack", None)) and fn_k6a(accepted, s_int, payload): return
     if sent_kind == rg.STOP or (getattr(app, "_estop_pending_seq", None) == s_int and sent_kind is None):
         if accepted: _clear_estop_guard(app, clear_guard=False)
         return
@@ -2064,18 +2403,28 @@ def app_load_saved_laptop_snapshot(app, rg):
         return app.laptop_disconnect_pose
     return None
 def app_connect(app, rg, *, query_disconnect_pose = True):
-    port, raw_baud = app.port_var.get().strip(), app.ent_baud.get().strip()
-    if not port: return _fail(app, "Chưa chọn cổng COM ở ô (2) để kết nối", "KẾT NỐI")
-    try:
-        if (baud := int(raw_baud)) <= 0: raise ValueError
-    except ValueError: return _fail(app, f"Tốc độ BAUD không hợp lệ ({raw_baud!r}); hãy nhập số nguyên dương (mặc định {rg.DEFAULT_BAUD})", "KẾT NỐI")
+    port_raw, raw_baud = app.port_var.get().strip(), app.ent_baud.get().strip()
+    if not (port_dev := extract_com_device(port_raw)): return _fail(app, "Chưa chọn cổng COM ở ô (2) để kết nối", "KẾT NỐI")
+    is_usb_cdc = _resolve_port_is_usb_cdc(app, port_raw, port_dev, rg=rg)
+    fallback_baud = int(_pos_baud_str(getattr(app, "_saved_uart_baud", "")) or rg.DEFAULT_BAUD)
+    if is_usb_cdc:
+        if rb_ok := _pos_baud_str(raw_baud): app._saved_uart_baud, baud = rb_ok, int(rb_ok)
+        else: baud = fallback_baud
+    else:
+        if raw_baud == USB_C_BAUD_DISPLAY:
+            raw_baud = str(fallback_baud)
+            with suppress(Exception): app.baud_var.set(raw_baud)
+        try:
+            if (baud := int(raw_baud)) <= 0: raise ValueError
+        except ValueError: return _fail(app, f"Tốc độ BAUD không hợp lệ ({raw_baud!r}); hãy nhập số nguyên dương (mặc định {rg.DEFAULT_BAUD})", "KẾT NỐI")
+        app._saved_uart_baud = str(baud)
     had_saved = app._load_saved_laptop_snapshot() is not None
     try:
         if app.link.is_open: app.disconnect(silent=True, save_disconnect_pose=False)
         app._reset_failsafe_state()
         now_t = time.monotonic()
-        app.link.open(port, baud)
-        _remember_connected_port(app, port)
+        app.link.open(port_dev, baud, is_usb_cdc=is_usb_cdc)
+        _remember_connected_port(app, port_dev)
         app._dropped_com_port, app._connected_at_ts, app._watchdog_miss_count, app._last_ping_tx_ts, app.last_status_ts, app.last_ping_ack_ts = "", now_t, 0, now_t, 0.0, 0.0
         app._last_mcu_uptime_ms = app._mcu_t0_ms = app._host_t0_s = app._mcu_pause_started_ms = None
         app._mcu_paused_total_ms, app._post_connect_resync_pending, app._awaiting_reconnect_pose_dialog = 0, True, bool(had_saved)
@@ -2083,13 +2432,22 @@ def app_connect(app, rg, *, query_disconnect_pose = True):
         app._sync_control_buttons_ui()
         if had_saved or query_disconnect_pose: app._send_packet(rg.GET_DISCONNECT_POSE, b"")
         app._update_hw_status_line()
-        return _log_ok(app, f"Đã kết nối {port} @ {baud} bps · chờ STATUS từ STM32", "KẾT NỐI")
+        if is_usb_cdc:
+            app._log(f"Đã kết nối {port_dev} [USB-C STM32] (CDC-ACM) · chờ STATUS từ STM32", "KẾT NỐI")
+            app._log(f"LƯU Ý AN TOÀN 5V: {USB_C_5V_SAFETY_HINT}", "AN TOÀN")
+            return True
+        return _log_ok(app, f"Đã kết nối {port_dev} [UART] @ {baud} bps · chờ STATUS từ STM32", "KẾT NỐI")
     except Exception as exc:
         if app.link is not None:
             with suppress(Exception): app.link.close()
         app._reset_failsafe_state()
-        return _fail(app, f"Không mở được cổng {port} @ {baud} bps: {_fmt_err_vi(app, exc, 'kết nối cổng COM')}", "KẾT NỐI")
+        tr_tag = "USB-C" if is_usb_cdc else f"UART @ {baud} bps"
+        return _fail(app, f"Không mở được cổng {port_dev} ({tr_tag}): {_fmt_err_vi(app, exc, 'kết nối cổng COM')}", "KẾT NỐI")
 def _teardown_link(app, rg, *, is_drop, reason = "", silent = False, save_disconnect_pose = None):
+    if callable(fn_k6s := getattr(app, "_k6_speed_force_stop", None)):
+        with suppress(Exception): fn_k6s(send_stop=False, restore_cfg=False)
+    if callable(fn_vms := getattr(app, "_vib_measure_stop", None)):
+        with suppress(Exception): fn_vms(reason="Đã dừng đo do ngắt kết nối COM.")
     app._invalidate_bg_jobs("link_drop" if is_drop else "disconnect")
     app._cancel_feed_send_timer()
     app._cancel_after("_lqr_autosend_after_id")
@@ -2098,7 +2456,7 @@ def _teardown_link(app, rg, *, is_drop, reason = "", silent = False, save_discon
     if callable(close_csv := getattr(app, "_close_telemetry_csv_writer", None)):
         with suppress(Exception): close_csv(fsync=True)
     if is_drop:
-        if drop_p := (str(getattr(app, "_last_connected_port", "") or "").strip() or app.port_var.get().strip()):
+        if drop_p := extract_com_device(str(getattr(app, "_last_connected_port", "") or "").strip() or app.port_var.get().strip()):
             app._dropped_com_port = drop_p
             _remember_connected_port(app, drop_p)
         app._preserve_pose_on_disconnect()
@@ -2174,11 +2532,17 @@ def app_run_trajectory(app, rg, *, sync = None):
         return (bool(app.compute_trajectory(sync=True)) and _arm_and_stream()) if _should_run_bg_sync(app, sync) else bool(app.compute_trajectory(sync=False, on_done=lambda ok: _arm_and_stream() if ok else False))
     return _arm_and_stream()
 def app_update_hw_status_line(app, rg, diag = None):
-    baud_now = app.link.active_baud if app._is_link_open() else rg.DEFAULT_BAUD
-    if not app._is_link_open():
-        with suppress(TypeError, ValueError):
-            if (b_i := int(str(app.baud_var.get() or rg.DEFAULT_BAUD).strip())) > 0: baud_now = b_i
+    is_open, link = bool(app._is_link_open()), getattr(app, "link", None)
+    baud_now = link.active_baud if (is_open and link is not None) else int(_pos_baud_str(getattr(app, "_saved_uart_baud", "")) or rg.DEFAULT_BAUD)
+    if not is_open:
+        with suppress(Exception):
+            if rb_ok := _pos_baud_str(app.baud_var.get()): baud_now = int(rb_ok)
     mode_tag = "Q46" if (app.use_pvt_var.get() and app.use_host_q46_var.get()) else ("PVT" if app.use_pvt_var.get() else "MOVE")
+    if is_open and link is not None: is_usb_now = bool(getattr(link, "is_usb_cdc", False))
+    else:
+        port_raw = ""
+        with suppress(Exception): port_raw = str(app.port_var.get() or "").strip()
+        is_usb_now = _resolve_port_is_usb_cdc(app, port_raw, extract_com_device(port_raw))
     if isinstance(diag, dict):
         clk_hz = float(diag.get("system_core_clock_hz") or diag.get("system_core_clock") or 550_000_000)
         clk_mhz, cyc_max = int(round(clk_hz / 1e6)), float(diag.get("fill_max_cycles", 0) or 0)
@@ -2188,8 +2552,15 @@ def app_update_hw_status_line(app, rg, diag = None):
         temp_s = f"{int(diag['mcu_temp_c'])}°C" if diag.get("mcu_temp_c") is not None else "--°C"
         vdda_s = f"{float(diag['vdda_mv']) / 1000.0:.2f}V" if diag.get("vdda_mv") is not None else "--V"
         hw_str = "·".join(lbl_h if diag.get(k_h) is True else (f"{lbl_h}:FAIL" if diag.get(k_h) is False else f"{lbl_h}:?") for lbl_h, k_h in (("CORDIC", "cordic_ok"), ("FMAC", "fmac_ok"), ("MDMA", "mdma_ok"), ("IOComp", "iocomp_ready")))
-    else: clk_mhz, dma_us, isr_pct, uart_err, temp_s, vdda_s, hw_str = 550, 0.0, 0.0, 0, "--°C", "--V", "HW: offline"
-    app.hw_status_var.set(f"H723 @ {clk_mhz}MHz | DMA fill: {dma_us:.1f} µs | ISR CPU: {isr_pct:.1f}% | UART: {baud_now} bps ({uart_err} err) | {temp_s} | {vdda_s} | {hw_str} | {mode_tag}")
+        if "usb" in str(diag.get("transport_label") or "").lower(): is_usb_now = True
+        if is_usb_now:
+            usb_parts = [s for cond, s in ((diag.get("usb_dtr") is not None, f"DTR:{1 if diag.get('usb_dtr') else 0}"), (diag.get("usb_rx_total") is not None, f"RX:{int(diag.get('usb_rx_total') or 0)}"), (diag.get("usb_tx_drops") is not None, f"{int(diag.get('usb_tx_drops') or 0)} drop")) if cond]
+            link_str = f"USB-C 12 Mbps ({', '.join(usb_parts)})" if usb_parts else "USB-C 12 Mbps"
+        else: link_str = f"UART: {baud_now} bps ({uart_err} err)"
+    else:
+        clk_mhz, dma_us, isr_pct, temp_s, vdda_s, hw_str = 550, 0.0, 0.0, "--°C", "--V", "HW: offline"
+        link_str = "USB-C 12 Mbps" if is_usb_now else f"UART: {baud_now} bps (0 err)"
+    app.hw_status_var.set(f"H723 @ {clk_mhz}MHz | DMA fill: {dma_us:.1f} µs | ISR CPU: {isr_pct:.1f}% | {link_str} | {temp_s} | {vdda_s} | {hw_str} | {mode_tag}")
 def app_record_tracking_sample(app, uptime_ms):
     if not (isinstance(app.last_target, (tuple, list)) and isinstance(app.last_actual, (tuple, list)) and len(app.last_target) == 6 and len(app.last_actual) == 6 and all(math.isfinite(float(v)) for v in (*app.last_target, *app.last_actual))): return
     diffs = [abs(float(app.last_target[i]) - float(app.last_actual[i])) for i in range(6)]
@@ -2251,8 +2622,10 @@ def app_poll_once(app, rg):
     init_up = -1 if getattr(app, "_last_mcu_uptime_ms", None) is None else int(app._last_mcu_uptime_ms)
     rec = getattr(app, "_diag_recorder", None)
     rec_on = bool(rec is not None and rec.active)
+    vib_rec_on = bool(callable(fn_va := getattr(app, "_vib_measure_is_active", None)) and fn_va())
+    keep_all_st = rec_on or vib_rec_on
     raw_evs = _drain_q(app.events)
-    evs = raw_evs if rec_on else _coalesce_status_events(raw_evs, _is_st, _st_key, init_up)
+    evs = raw_evs if keep_all_st else _coalesce_status_events(raw_evs, _is_st, _st_key, init_up)
     last_st_idx, t_poll0, st_handled, last_h_sig, last_h_up = next((i for i in range(len(evs) - 1, -1, -1) if _is_st(evs[i])), -1), time.perf_counter(), 0, None, init_up
     for idx_e, ev in enumerate(evs):
         tag = ev[0]
@@ -2272,7 +2645,7 @@ def app_poll_once(app, rg):
             _handle_stream_nack_ui(app, rg, int(ev[2]), ev[3], int(ev[6]) if len(ev) > 6 else rg.MOVE)
         elif tag == "packet" and app.connected and not _stale(ev, 5):
             is_st = int(ev[1]) == rg.STATUS
-            if is_st and not rec_on:
+            if is_st and not keep_all_st:
                 cur_sig, cur_up = _st_key(ev[3])
                 if idx_e != last_st_idx and (st_handled >= 64 or (st_handled > 0 and (time.perf_counter() - t_poll0) > 0.0045)) and cur_sig is not None and cur_sig == last_h_sig and cur_up + 100 >= last_h_up: continue
                 last_h_sig, last_h_up = cur_sig, cur_up
@@ -2285,6 +2658,8 @@ def app_poll_once(app, rg):
         elif tag == "stream_abort" and not _stale(ev, 2):
             if rec_on: rec.on_event("STREAM_ABORT", str(ev[1]))
             _abort_motion_ui(app, rg, str(ev[1]), "AN TOÀN")
+            msg_l, flt_i = str(ev[1]).lower(), int(getattr(app, "faults", 0) or 0)
+            if ((not app.on) or (not app.brake_released) or bool(flt_i & 0x40) or ("tắt on" in msg_l) or ("e-stop" in msg_l)) and callable(fn_fr := getattr(app, "_sync_feed_reset_on_mcu_stop", None)): fn_fr()
         elif tag == "ctrl_retry_exhausted" and not _stale(ev, 4):
             k_ex, s_ex = int(ev[1]), int(ev[2])
             if rec_on: rec.on_event("CTRL_TIMEOUT", f"kind=0x{k_ex:02X} seq={s_ex} retries={int(ev[3])}")

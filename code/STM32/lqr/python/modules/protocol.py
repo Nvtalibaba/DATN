@@ -6,7 +6,7 @@ _EXT_LOCK = _allocate_lock()
 SOF = b"\xA5\x5A"
 HEADER, _CRC_STRUCT = _S("<BBH"), _S("<H")
 _CORE_CONST = {
-    "MAX_PAYLOAD": 128, "MAX_FRAME_SIZE": 136, "MAX_BUFFER_BYTES": 262144,
+    "MAX_PAYLOAD": 132, "MAX_FRAME_SIZE": 140, "MAX_BUFFER_BYTES": 262144,
     "PING": 1, "ARM": 2, "HOME": 3, "MOVE": 4, "STOP": 5, "STATUS": 6, "ACK": 7, "NACK": 8,
     "DIAGNOSTIC": 10, "ENABLE": 11, "APP_VERSION_QUERY": 12, "APP_VERSION_REPLY": 13,
     "PAUSE": 15, "RESUME": 16, "CLEAR_HELD": 17, "BRAKE": 18, "BYPASS": 19, "ESTOP_BYPASS": 20, "CMD_ESTOP_BYPASS": 20,
@@ -25,7 +25,7 @@ def crc16(d): return _ch(d, 0xFFFF)
 def _is_bool_fast(v): t = type(v); return t is bool or (t.__name__ in ("bool", "bool_") and t.__module__.startswith("numpy"))
 def pack_frame_into(buf, off, kind, seq, payload=b""):
     p = len(payload)
-    if _is_bool_fast(off) or _is_bool_fast(kind) or _is_bool_fast(seq) or off < 0 or not (0 <= kind <= 255 and 0 <= seq <= 255 and p <= 128) or len(buf) < off + 8 + p: raise ValueError("frame")
+    if _is_bool_fast(off) or _is_bool_fast(kind) or _is_bool_fast(seq) or off < 0 or not (0 <= kind <= 255 and 0 <= seq <= 255 and p <= 132) or len(buf) < off + 8 + p: raise ValueError("frame")
     buf[off : off + 2] = SOF; HEADER.pack_into(buf, off + 2, kind, seq, p)
     if p: buf[off + 6 : off + 6 + p] = payload
     mv = buf if isinstance(buf, memoryview) else memoryview(buf)
@@ -34,7 +34,7 @@ def pack_frame_into(buf, off, kind, seq, payload=b""):
 def frame(kind, seq, payload=b"", *, out=None, offset=0):
     if _is_bool_fast(kind) or _is_bool_fast(seq) or _is_bool_fast(offset): raise ValueError("frame")
     if out is not None: return memoryview(out)[offset : offset + pack_frame_into(out, offset, kind, seq, payload)]
-    if not (0 <= kind <= 255 and 0 <= seq <= 255 and len(payload) <= 128): raise ValueError("frame")
+    if not (0 <= kind <= 255 and 0 <= seq <= 255 and len(payload) <= 132): raise ValueError("frame")
     b = HEADER.pack(kind, seq, len(payload)) + payload
     return SOF + b + _CRC_STRUCT.pack(_ch(b, 0xFFFF))
 _EXT_SRC = r'''
@@ -76,7 +76,7 @@ VIB_FLAGS_DEFAULT, VIB_FLAGS_V505_FULL, DEFAULT_BAUDRATE, ALL_DRIVERS_MASK = 0x0
 PVT_BATCH_RECORD_SIZE, PVT_BATCH_MAX_SEGS, PVT_Q46_PAYLOAD_SIZE, PVT_VEL_SCALE = 40, 3, 124, 0.16
 STATUS_FLAG_ON, STATUS_FLAG_HOMED, STATUS_FLAG_ENC_OVERRANGE, STATUS_FLAG_MOVING, STATUS_FLAG_UNCOMMISSIONED, STATUS_FLAG_BENCH = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 MIN_PAUSE_APP_VERSION, SUPERVISOR_TIMEOUT_MS, FAULT_ESTOP_BIT, FAULT_ENC_BIT, PFR1_MAGIC, PFR2_MAGIC = 29, 200.0, 0x40, 0x80, 0x31524650, 0x32524650
-_VALID_FRAME_LENS = (None, (0,), (1,), (0, 24), (16, 28), (0,), (56, 57), (0,), (0, 1), (0,), (0, 120), (1,), (0,), (2,), (1,), (0, 24), (0,), (0,), (1,), (1,), (1,))
+_VALID_FRAME_LENS = (None, (0,), (1,), (0, 24), (16, 28), (0,), (56, 57), (0,), (0, 1), (0,), (0, 120, 132), (1,), (0,), (2,), (1,), (0, 24), (0,), (0,), (1,), (1,), (1,))
 _FMTS = {"HOME_STRUCT": "<6i", "PAUSE_CAPS_STRUCT": "<6I", "_BYTE_STRUCT": "<B", "MOVE_STRUCT": "<I6i", "PVT_STRUCT": "<I6i6h6h", "PVT_BATCH_STRUCT": "<HH6h6h6h", "PVT_Q46_STRUCT": "<HH6h6h6I6h6I6h6i", "SET_BAUD_STRUCT": "<I", "FEED_OVERRIDE_STRUCT": "<H", "APP_VERSION_STRUCT": "<H", "STATUS_STRUCT": "<IBB6i6iHB", "LEGACY_STATUS_STRUCT": "<IBB6i6iH", "RX_DIAG_STRUCT": "<10I16s16I", "DISCONNECT_POSE_STRUCT": "<B6i6i", "LQR_CONFIG_STRUCT": "<BBf6H", "LQR_DIAG_STRUCT": "<BBHI6f6f6f6f6f", "VIB_CONFIG_STRUCT": "<BBH4f", "VIB_DIAG_STRUCT": "<BBHI6f6f", "AXIS_SCALE_CONFIG_STRUCT": "<BBH6H6H", "AXIS_SCALE_RESP_STRUCT": "<BBH6H6H6I", "SOFT_LIMITS_CONFIG_STRUCT": "<BBBBHH6i6i", "SOFT_LIMITS_RESP_STRUCT": "<BBBBHHBBBB6i6i"}
 _EXT_VALID_FRAME_LENS = {0x26: (52,), 0x27: (4,), 0x28: (2,), 0x29: (40, 80, 120), 0x2A: (124,), 0x2B: (0, 1, 2), 0x2D: (0,), 0x2E: (0,), 0x30: (18,), 0x31: (0,), 0x32: (20,), 0x33: (0,), 0x34: (28,), 0x35: (0,), 0x36: (56,), 0x37: (0,), 0x95: (49,), 0xB1: (128,), 0xB3: (56,), 0xB5: (52,), 0xB7: (60,)}
 _RX_ONLY_KINDS = frozenset((6, 7, 8, 10, 13, 0x95, 0xB1, 0xB3, 0xB5, 0xB7))
@@ -139,7 +139,7 @@ class Decoder:
                     if n - off < 8: break
                 kind, sz = data[off + 2], data[off + 4] | (data[off + 5] << 8)
                 v_lens = None if (vk is not None and kind not in vk) else (_VALID_FRAME_LENS[kind] if kind < 21 else _EXT_VALID_FRAME_LENS.get(kind))
-                if sz > 128 or v_lens is None or sz not in v_lens:
+                if sz > 132 or v_lens is None or sz not in v_lens:
                     self.bad_length += 1
                 else:
                     tot = 8 + sz
@@ -795,6 +795,22 @@ def unpack_rx_diagnostics_from(buf, off=0, *, strict_magic=False):
     sys_clk, sup_hz = float(r[19] or 550000000), float(sup_max_hz or sup_cur_hz or 1000)
     dma_fill_pct, sup_pct = 100.0 * float(r[18]) / max(1.0, sys_clk * 0.000320), 100.0 * float(r[17]) / max(1.0, sys_clk / sup_hz)
     dr, de, wl, wm = r[11] & 0xFFFF, r[12] & 0xFFFF, (r[11] >> 16) & 0xFFFF, (r[12] >> 16) & 0xFFFF
+    transport_mode, transport_label = 0, "UART"
+    usb_configured = usb_dtr = usb_suspended = False
+    usb_rx_total = usb_tx_drops = 0
+    if len(buf) - off >= 132:
+        u_flags, u_rx, u_drops = _st("<3I").unpack_from(buf, off + 120)
+        usb_magic_ok = (((u_flags >> 8) & 0xFF) == 0x55)
+        if strict_magic and not usb_magic_ok:
+            raise ValueError("usb_magic")
+        if usb_magic_ok:
+            transport_mode = 1 if (u_flags & 0x01) else 0
+            transport_label = "USB-C" if transport_mode == 1 else "UART"
+            usb_configured = bool(u_flags & 0x02)
+            usb_dtr = bool(u_flags & 0x04)
+            usb_suspended = bool(u_flags & 0x08)
+            usb_rx_total = int(u_rx)
+            usb_tx_drops = int(u_drops)
     d.update(
         usart1_brr=brr_raw & 0xFFFF, cordic_ok=(bool(brr_raw & 0x80000000) if bc else None), fmac_ok=(bool(brr_raw & 0x20000000) if bc else None),
         iocomp_ready=(bool(brr_raw & 0x10000000) if bc else None), mcu_temp_c=((int((brr_raw >> 20) & 0xFF) - 40) if ((brr_raw >> 20) & 0xFF) else None),
@@ -805,10 +821,13 @@ def unpack_rx_diagnostics_from(buf, off=0, *, strict_magic=False):
         tick_ms=r[14], system_core_clock_hz=r[19], pfr1_valid=p1, pfr2_valid=p2, dma_qualified=(dr == 1 and de == 1),
         run_aborted=(r[26] == 0xFFFFFFFF), run_clean_completion=(r[25] > 0 and r[26] == 1),
         dma_fill_cpu_pct=dma_fill_pct, supervisor_cpu_pct=sup_pct, isr_cpu_pct=min(100.0, dma_fill_pct + sup_pct),
+        transport_mode=transport_mode, transport_label=transport_label,
+        usb_configured=usb_configured, usb_dtr=usb_dtr, usb_suspended=usb_suspended,
+        usb_rx_total=usb_rx_total, usb_tx_drops=usb_tx_drops,
     )
     return d
 def parse_rx_diagnostics(p, *, strict_magic=False):
-    if len(p) != 120: raise ValueError("diag")
+    if len(p) not in (120, 132): raise ValueError("diag")
     return unpack_rx_diagnostics_from(p, 0, strict_magic=strict_magic)
 def _detect_status_record_size(mv, tl, record_size):
     if record_size in (56, 57): return int(record_size)
